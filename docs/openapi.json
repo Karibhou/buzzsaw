@@ -278,6 +278,14 @@
       },
       "Panel": {
         "properties": {
+          "attribution_coverage": {
+            "description": "merged_prs / merged_prs_seen, capped at 1.",
+            "type": "number"
+          },
+          "attribution_warning": {
+            "description": "Present when coverage is below 0.9.",
+            "type": "string"
+          },
           "branch": {
             "type": "string"
           },
@@ -288,6 +296,10 @@
             "type": "number"
           },
           "merged_prs": {
+            "type": "integer"
+          },
+          "merged_prs_seen": {
+            "description": "Merged PRs the GitHub API reports in the window.",
             "type": "integer"
           },
           "merges_per_hr": {

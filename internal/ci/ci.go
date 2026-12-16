@@ -93,3 +93,9 @@ type Adapter interface {
 	// PullRequestFiles returns the paths changed by a PR.
 	PullRequestFiles(ctx context.Context, number int) ([]string, error)
 }
+
+// MergeCounter is an optional Adapter capability: the number of PRs merged in
+// the query window, regardless of whether any run was attributed to them.
+type MergeCounter interface {
+	MergedPRCount(ctx context.Context, q Query) (int, error)
+}

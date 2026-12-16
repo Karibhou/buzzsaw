@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,5 +141,125 @@ func TestAttributePRsFallback(t *testing.T) {
 	// Run 2 is after the PR closed (branch name reuse) and run 3 has another branch.
 	if len(runs) != 1 || runs[0].ID != 1 || runs[0].PRs[0].Number != 9 {
 		t.Fatalf("unexpected: %+v", runs)
+	}
+}
+
+// cappedAPI emulates GitHub's run list: newest first, filtered by the created
+// range, at most 1000 results reachable, total_count reporting the full match.
+type cappedAPI struct{ runs []map[string]any }
+
+func (c *cappedAPI) Get(_ context.Context, path string, v any) error {
+	u, err := url.Parse(path)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(u.Path, "repos/o/r/actions/runs") || strings.Contains(u.Path, "/jobs") {
+		return json.Unmarshal([]byte(`{"jobs":[]}`), v)
+	}
+	lohi := strings.SplitN(u.Query().Get("created"), "..", 2)
+	var match []map[string]any
+	for _, r := range c.runs {
+		at, _ := time.Parse(time.RFC3339, r["created_at"].(string))
+		if lohi[0] != "*" {
+			if lo, _ := time.Parse(time.RFC3339, lohi[0]); at.Before(lo) {
+				continue
+			}
+		}
+		if lohi[1] != "*" {
+			if hi, _ := time.Parse(time.RFC3339, lohi[1]); at.After(hi) {
+				continue
+			}
+		}
+		match = append(match, r)
+	}
+	sort.Slice(match, func(i, j int) bool { return match[i]["created_at"].(string) > match[j]["created_at"].(string) })
+	page, _ := strconv.Atoi(u.Query().Get("page"))
+	lo, hi := min((page-1)*perPage, 1000), min(page*perPage, 1000, len(match))
+	if lo > hi {
+		lo = hi
+	}
+	b, _ := json.Marshal(map[string]any{"total_count": len(match), "workflow_runs": match[lo:hi]})
+	return json.Unmarshal(b, v)
+}
+
+func TestListRunsBeatsThousandResultCap(t *testing.T) {
+	base := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	api := &cappedAPI{}
+	add := func(id int, at time.Time, prs any) {
+		api.runs = append(api.runs, map[string]any{"id": id, "name": "t", "head_sha": fmt.Sprint("s", id), "created_at": at.Format(time.RFC3339), "pull_requests": prs})
+	}
+	// An early merged PR's run, buried under 1500 newer runs from a load generator.
+	add(1, base, []map[string]any{{"number": 7, "base": map[string]any{"ref": "v6"}}})
+	for i := 0; i < 1500; i++ {
+		add(100+i, base.Add(time.Hour+time.Duration(i)*time.Second), []map[string]any{{"number": 9000 + i, "base": map[string]any{"ref": "v6"}}})
+	}
+	runs, err := New("o/r", api, nil).ListRuns(context.Background(), ci.Query{Since: base.Add(-time.Hour), Until: base.Add(3 * time.Hour), Branch: "v6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1501 {
+		t.Fatalf("got %d runs, want 1501 (listing truncated at the 1000 cap)", len(runs))
+	}
+}
+
+type countingAPI struct {
+	API
+	jobCalls atomic.Int32
+}
+
+func (c *countingAPI) Get(ctx context.Context, path string, v any) error {
+	if strings.Contains(path, "/jobs?") {
+		c.jobCalls.Add(1)
+	}
+	return c.API.Get(ctx, path, v)
+}
+
+func TestListRunsJobBudget(t *testing.T) {
+	t.Setenv(JobBudgetEnv, "50")
+	base := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	inner := &cappedAPI{}
+	for i := 0; i < 2500; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		inner.runs = append(inner.runs, map[string]any{"id": i + 1, "name": "t", "head_sha": fmt.Sprint("s", i), "created_at": at.Format(time.RFC3339),
+			"run_started_at": at.Format(time.RFC3339), "updated_at": at.Add(time.Minute).Format(time.RFC3339), "conclusion": "success",
+			"pull_requests": []map[string]any{{"number": i, "base": map[string]any{"ref": "v6"}}}})
+	}
+	api := &countingAPI{API: inner}
+	ad := New("o/r", api, nil)
+	q := ci.Query{Since: base.Add(-time.Hour), Until: base.Add(2 * time.Hour), Branch: "v6"}
+	runs, err := ad.ListRuns(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2500 || api.jobCalls.Load() != 50 || ad.Estimated.Load() != 2450 {
+		t.Fatalf("runs=%d jobCalls=%d estimated=%d", len(runs), api.jobCalls.Load(), ad.Estimated.Load())
+	}
+	// Fetched jobs are held in memory, so a second refresh spends the budget on new runs only.
+	if _, err := ad.ListRuns(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.jobCalls.Load(); got != 100 {
+		t.Fatalf("second refresh job calls total %d, want 100", got)
+	}
+}
+
+func TestClientWaitsWhenRateLimitLow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "5")
+		w.Header().Set("X-RateLimit-Reset", "1030")
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	var slept []time.Duration
+	c := newTestClient(srv, &slept)
+	c.RateFloor = 10
+	var out struct{ OK bool }
+	for i := 0; i < 2; i++ {
+		if err := c.Get(context.Background(), "x", &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(slept) != 1 || slept[0] != 30*time.Second+rateLimitSlack {
+		t.Fatalf("slept=%v", slept)
 	}
 }

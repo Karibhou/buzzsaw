@@ -53,3 +53,16 @@ func TestBuildEmptyWindowIsSafe(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+func TestWithCoverageWarnsBelowThreshold(t *testing.T) {
+	p := Panel{MergedPRs: 7}
+	p.WithCoverage(46)
+	if p.AttributionWarning == "" || *p.AttributionCoverage >= MinAttributionCoverage {
+		t.Fatalf("want warning, got %+v", p)
+	}
+	q := Panel{MergedPRs: 45}
+	q.WithCoverage(46)
+	if q.AttributionWarning != "" {
+		t.Fatalf("unexpected warning: %s", q.AttributionWarning)
+	}
+}

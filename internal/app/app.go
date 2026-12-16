@@ -210,5 +210,12 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 			links, _ = IssueLinks(ctx, ghactions.NewClient(tok), s.Repo)
 		}
 	}
-	return panel.Build(rep, d, links), nil
+	pn := panel.Build(rep, d, links)
+	if mc, ok := ad.(ci.MergeCounter); ok {
+		// Best effort: a failure leaves coverage unreported.
+		if seen, merr := mc.MergedPRCount(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch}); merr == nil {
+			pn.WithCoverage(seen)
+		}
+	}
+	return pn, nil
 }

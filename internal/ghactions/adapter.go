@@ -5,26 +5,46 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
 )
 
 const (
-	perPage        = 100
-	defaultPages   = 50
-	maxJobPages    = 10
+	perPage      = 100
+	defaultPages = 50
+	maxJobPages  = 10
+	// apiPageCap is GitHub's 1000-result ceiling on the run list.
+	apiPageCap     = 10
 	fetchWorkers   = 12
 	runsListEvent  = "pull_request"
 	timeLayoutDate = time.RFC3339
+	// JobBudgetEnv overrides how many uncached per-run job fetches one ListRuns may make.
+	JobBudgetEnv     = "BUZZSAW_JOB_BUDGET"
+	defaultJobBudget = 300
 )
+
+// jobBudget reads the per-refresh job-fetch budget; invalid values fall back to the default.
+func jobBudget() int {
+	if n, err := strconv.Atoi(os.Getenv(JobBudgetEnv)); err == nil && n >= 0 {
+		return n
+	}
+	return defaultJobBudget
+}
 
 // Adapter reads Actions history for one repository.
 type Adapter struct {
 	repo  string
 	api   API
 	cache Cache
+	// mem keeps completed-run jobs (immutable) across refreshes in a long-lived server.
+	mem sync.Map
+	// Estimated counts runs in the last ListRuns whose jobs came from run-level timing.
+	Estimated atomic.Int64
 }
 
 // New binds an adapter to repo ("owner/name"). A nil cache disables caching.
@@ -48,6 +68,8 @@ type apiRun struct {
 	HeadSHA    string    `json:"head_sha"`
 	RunAttempt int       `json:"run_attempt"`
 	CreatedAt  time.Time `json:"created_at"`
+	StartedAt  time.Time `json:"run_started_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 	HeadBranch string    `json:"head_branch"`
 	HeadRepo   struct {
 		FullName string `json:"full_name"`
@@ -74,46 +96,38 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 	if pages <= 0 {
 		pages = defaultPages
 	}
-	rng := ""
-	if !q.Since.IsZero() || !q.Until.IsZero() {
-		since, until := "*", "*"
-		if !q.Since.IsZero() {
-			since = q.Since.UTC().Format(timeLayoutDate)
-		}
-		if !q.Until.IsZero() {
-			until = q.Until.UTC().Format(timeLayoutDate)
-		}
-		rng = "&created=" + url.QueryEscape(since+".."+until)
+	runs, err := a.listWindow(ctx, q.Since, q.Until, pages)
+	if err != nil {
+		return nil, err
 	}
-	var runs []apiRun
-	for page := 1; page <= pages; page++ {
-		var d struct {
-			WorkflowRuns []apiRun `json:"workflow_runs"`
-		}
-		path := fmt.Sprintf("repos/%s/actions/runs?event=%s&status=completed&per_page=%d&page=%d%s", a.repo, runsListEvent, perPage, page, rng)
-		if err := a.api.Get(ctx, path, &d); err != nil {
-			return nil, err
-		}
-		runs = append(runs, d.WorkflowRuns...)
-		if len(d.WorkflowRuns) < perPage {
-			break
-		}
-	}
+	runs = dedupeRuns(runs)
 
 	out := make([]ci.Run, len(runs))
 	errs := make([]error, len(runs))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, fetchWorkers)
+	budget := int64(jobBudget())
+	var spent atomic.Int64
+	a.Estimated.Store(0)
 	for i := range runs {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			jobs, err := a.jobs(ctx, runs[i].ID)
-			if err != nil {
-				errs[i] = err
-				return
+			jobs, ok := a.cachedJobs(runs[i].ID)
+			if !ok {
+				if spent.Add(1) > budget {
+					// Over budget: approximate with run-level timing instead of a jobs call.
+					a.Estimated.Add(1)
+					jobs = runLevelJobs(runs[i])
+				} else {
+					var err error
+					if jobs, err = a.jobs(ctx, runs[i].ID); err != nil {
+						errs[i] = err
+						return
+					}
+				}
 			}
 			out[i] = toRun(runs[i], jobs)
 		}()
@@ -143,6 +157,69 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 	return filtered, nil
 }
 
+// listWindow pages the run list for [since, until]. GitHub serves at most
+// apiPageCap pages (1000 runs) per query, newest first, so a busy window is
+// silently truncated to its newest runs. When the reported total exceeds what
+// was fetched, the window is bisected and each half listed on its own.
+func (a *Adapter) listWindow(ctx context.Context, since, until time.Time, pages int) ([]apiRun, error) {
+	rng := ""
+	if !since.IsZero() || !until.IsZero() {
+		lo, hi := "*", "*"
+		if !since.IsZero() {
+			lo = since.UTC().Format(timeLayoutDate)
+		}
+		if !until.IsZero() {
+			hi = until.UTC().Format(timeLayoutDate)
+		}
+		rng = "&created=" + url.QueryEscape(lo+".."+hi)
+	}
+	var runs []apiRun
+	total, fetched := 0, 0
+	for page := 1; page <= min(pages, apiPageCap); page++ {
+		var d struct {
+			TotalCount   int      `json:"total_count"`
+			WorkflowRuns []apiRun `json:"workflow_runs"`
+		}
+		path := fmt.Sprintf("repos/%s/actions/runs?event=%s&status=completed&per_page=%d&page=%d%s", a.repo, runsListEvent, perPage, page, rng)
+		if err := a.api.Get(ctx, path, &d); err != nil {
+			return nil, err
+		}
+		total = d.TotalCount
+		fetched += len(d.WorkflowRuns)
+		runs = append(runs, d.WorkflowRuns...)
+		if len(d.WorkflowRuns) < perPage {
+			break
+		}
+	}
+	if pages >= apiPageCap && total > fetched && !since.IsZero() && !until.IsZero() && until.Sub(since) >= 2*time.Second {
+		mid := since.Add(until.Sub(since) / 2).Truncate(time.Second)
+		first, err := a.listWindow(ctx, since, mid, pages)
+		if err != nil {
+			return nil, err
+		}
+		second, err := a.listWindow(ctx, mid.Add(time.Second), until, pages)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, first...)
+		runs = append(runs, second...)
+	}
+	return runs, nil
+}
+
+// dedupeRuns drops runs listed by two bisected windows (created is inclusive).
+func dedupeRuns(runs []apiRun) []apiRun {
+	seen := make(map[int64]bool, len(runs))
+	var out []apiRun
+	for _, r := range runs {
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func toRun(r apiRun, jobs []apiJob) ci.Run {
 	run := ci.Run{ID: r.ID, Workflow: r.Name, Conclusion: r.Conclusion, HeadSHA: r.HeadSHA, Attempt: max(r.RunAttempt, 1), CreatedAt: r.CreatedAt}
 	for _, p := range r.PullRequests {
@@ -152,6 +229,32 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt})
 	}
 	return run
+}
+
+// runLevelJobs approximates a run as one job spanning its own start and last update.
+func runLevelJobs(r apiRun) []apiJob {
+	start := r.StartedAt
+	if start.IsZero() {
+		start = r.CreatedAt
+	}
+	if r.UpdatedAt.IsZero() || r.UpdatedAt.Before(start) {
+		return nil
+	}
+	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, CreatedAt: start, StartedAt: start, CompletedAt: r.UpdatedAt}}
+}
+
+// cachedJobs returns jobs for a completed run from memory or the disk cache.
+func (a *Adapter) cachedJobs(runID int64) ([]apiJob, bool) {
+	if v, ok := a.mem.Load(runID); ok {
+		jobs, _ := v.([]apiJob)
+		return jobs, true
+	}
+	var jobs []apiJob
+	if a.cache.Load(fmt.Sprintf("jobs/%s/%d", a.repo, runID), &jobs) {
+		a.mem.Store(runID, jobs)
+		return jobs, true
+	}
+	return nil, false
 }
 
 // jobs fetches the jobs of a completed run, which are immutable and cached.
@@ -174,6 +277,7 @@ func (a *Adapter) jobs(ctx context.Context, runID int64) ([]apiJob, error) {
 		}
 	}
 	a.cache.Save(key, jobs)
+	a.mem.Store(runID, jobs)
 	return jobs, nil
 }
 
@@ -307,4 +411,41 @@ func (a *Adapter) attributePRs(ctx context.Context, out []ci.Run, raw []apiRun, 
 		}
 	}
 	return nil
+}
+
+// MergedPRCount implements ci.MergeCounter by listing recently updated PRs and
+// counting those merged inside the window onto the query branch.
+func (a *Adapter) MergedPRCount(ctx context.Context, q ci.Query) (int, error) {
+	n := 0
+	for page := 1; page <= maxPRPages; page++ {
+		var d []struct {
+			UpdatedAt time.Time  `json:"updated_at"`
+			MergedAt  *time.Time `json:"merged_at"`
+			Base      struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		}
+		path := fmt.Sprintf("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d&page=%d", a.repo, perPage, page)
+		if err := a.api.Get(ctx, path, &d); err != nil {
+			return 0, err
+		}
+		stop := false
+		for _, p := range d {
+			if !q.Since.IsZero() && p.UpdatedAt.Before(q.Since) {
+				stop = true
+				continue
+			}
+			if p.MergedAt == nil || (q.Branch != "" && p.Base.Ref != q.Branch) {
+				continue
+			}
+			if p.MergedAt.Before(q.Since) || (!q.Until.IsZero() && p.MergedAt.After(q.Until)) {
+				continue
+			}
+			n++
+		}
+		if stop || len(d) < perPage {
+			break
+		}
+	}
+	return n, nil
 }

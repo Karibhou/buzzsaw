@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,11 +65,57 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is replaceable in tests.
 	Now func() time.Time
+	// RateFloor is the remaining-request count at or below which calls wait for the reset.
+	RateFloor int
+
+	mu        sync.Mutex
+	remaining int
+	reset     time.Time
+	known     bool
+}
+
+// RateFloorEnv overrides the default rate-limit floor.
+const RateFloorEnv = "BUZZSAW_RATE_FLOOR"
+
+const defaultRateFloor = 100
+
+func rateFloor() int {
+	if n, err := strconv.Atoi(os.Getenv(RateFloorEnv)); err == nil && n >= 0 {
+		return n
+	}
+	return defaultRateFloor
+}
+
+// throttle waits for the rate-limit reset when the last response showed the
+// remaining budget at or below the floor, or fails if the reset is too far off.
+func (c *Client) throttle(ctx context.Context) error {
+	c.mu.Lock()
+	low := c.known && c.remaining <= c.RateFloor
+	wait := c.reset.Sub(c.Now()) + rateLimitSlack
+	c.mu.Unlock()
+	if !low || wait <= 0 {
+		return nil
+	}
+	if wait > maxRateLimitWait {
+		return fmt.Errorf("github rate limit nearly exhausted: reset in %s exceeds max wait %s", wait.Round(time.Second), maxRateLimitWait)
+	}
+	return c.Sleep(ctx, wait)
+}
+
+func (c *Client) observe(resp *http.Response) {
+	rem, err1 := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
+	reset, err2 := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	c.mu.Lock()
+	c.remaining, c.reset, c.known = rem, time.Unix(reset, 0), true
+	c.mu.Unlock()
 }
 
 // NewClient builds a client for api.github.com.
 func NewClient(token string) *Client {
-	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now}
+	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor()}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -86,6 +133,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (c *Client) Get(ctx context.Context, path string, v any) error {
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := c.throttle(ctx); err != nil {
+			return err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/"+strings.TrimPrefix(path, "/"), nil)
 		if err != nil {
 			return err
@@ -112,6 +162,7 @@ func (c *Client) Get(ctx context.Context, path string, v any) error {
 		}
 		switch {
 		case resp.StatusCode == http.StatusOK:
+			c.observe(resp)
 			return json.Unmarshal(body, v)
 		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == httpStatusLimited:
 			wait, limited := c.rateLimitWait(resp)

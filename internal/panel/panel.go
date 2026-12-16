@@ -3,6 +3,7 @@
 package panel
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 
 const (
 	SchemaVersion = "1"
+	// MinAttributionCoverage is the coverage below which the panel warns.
+	MinAttributionCoverage = 0.9
 	// Pace line for the default 250k merges per year profile (3x peak factor).
 	PaceAvgPerHr  = 28.5
 	PacePeakPerHr = 86.0
@@ -74,9 +77,15 @@ type Panel struct {
 	MinutesPerMergedPR  Dist      `json:"minutes_per_merged_pr"`
 	MinutesPerMergedAvg float64   `json:"minutes_per_merged_pr_mean"`
 	HeadsPerMergedPR    float64   `json:"heads_per_merged_pr"`
-	QueueSeconds        Dist      `json:"queue_seconds"`
-	Sinks               []Sink    `json:"sinks"`
-	Recommendations     []Card    `json:"recommendations"`
+	// MergedPRsSeen is merged PRs the API reports in the window; omitted when unknown.
+	MergedPRsSeen *int `json:"merged_prs_seen,omitempty"`
+	// AttributionCoverage is merged_prs / merged_prs_seen, capped at 1.
+	AttributionCoverage *float64 `json:"attribution_coverage,omitempty"`
+	// AttributionWarning is set when coverage is below MinAttributionCoverage.
+	AttributionWarning string `json:"attribution_warning,omitempty"`
+	QueueSeconds       Dist   `json:"queue_seconds"`
+	Sinks              []Sink `json:"sinks"`
+	Recommendations    []Card `json:"recommendations"`
 }
 
 // Build assembles the panel. issueURLs maps a recommendation ID to the URL of
@@ -116,4 +125,19 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 func round(f float64) float64 {
 	m := math.Pow(10, decimals)
 	return math.Round(f*m) / m
+}
+
+// WithCoverage records how many merged PRs the API saw in the window and flags
+// low attribution so a dashboard card can warn that the counts undercount.
+func (p *Panel) WithCoverage(seen int) {
+	p.MergedPRsSeen = &seen
+	if seen <= 0 {
+		return
+	}
+	c := math.Min(1, float64(p.MergedPRs)/float64(seen))
+	c = math.Round(c*1000) / 1000
+	p.AttributionCoverage = &c
+	if c < MinAttributionCoverage {
+		p.AttributionWarning = fmt.Sprintf("only %d of %d merged PRs in the window were attributed to runs; merged counts are understated", p.MergedPRs, seen)
+	}
 }
