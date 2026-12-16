@@ -20,7 +20,7 @@ bin/buzzsaw size     --merges-per-year 250000
 bin/buzzsaw serve    --addr 127.0.0.1:8088
 ```
 
-Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.yaml`).
+Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.json`, `docs/recommendation-schema.json`, `docs/using-buzzsaw-with-hive.md`).
 
 ## Tiers
 
