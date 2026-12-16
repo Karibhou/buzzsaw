@@ -1,0 +1,42 @@
+// Command buzzsaw measures, diagnoses and sizes CI.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/hivecommons/buzzsaw/internal/version"
+)
+
+const usage = `buzzsaw cuts CI minutes.
+
+Usage:
+  buzzsaw <command> [flags]
+
+Commands:
+  version   print the version
+
+Run "buzzsaw <command> -h" for command flags.
+`
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "version", "--version":
+		fmt.Println("buzzsaw", version.Version)
+		return 0
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", args[0], usage)
+		return 2
+	}
+}
