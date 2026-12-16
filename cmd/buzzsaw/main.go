@@ -16,6 +16,7 @@ Usage:
 Commands:
   diagnose  rank minute sinks, find waste, recommend fixes
   measure   measure CI cost and latency for a repository
+  size      size runners, nodes, cost and merge queue for a merge rate
   version   print the version
 
 Run "buzzsaw <command> -h" for command flags.
@@ -33,6 +34,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "diagnose":
 		return runDiagnose(args[1:], os.Stdout, os.Stderr)
+	case "size":
+		return runSize(args[1:], os.Stdout, os.Stderr)
 	case "measure":
 		return runMeasure(args[1:], os.Stdout, os.Stderr)
 	case "version", "--version":
