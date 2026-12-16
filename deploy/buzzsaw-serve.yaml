@@ -1,0 +1,81 @@
+# Buzzsaw serve for a Hive dashboard panel. Apply into the hive's namespace:
+#   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
+# Create the token secret first (read access to Actions on the target repo):
+#   kubectl -n <hive-namespace> create secret generic buzzsaw-github \
+#     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+# Then set HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088 on the hive.
+# Replace the image tag with a published sha-<short> tag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buzzsaw
+  labels:
+    app: buzzsaw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: buzzsaw
+  template:
+    metadata:
+      labels:
+        app: buzzsaw
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buzzsaw
+          image: ghcr.io/hivecommons/buzzsaw:sha-REPLACE
+          args: ["serve", "--addr", "0.0.0.0:8088", "--cache-dir", "/cache"]
+          env:
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: buzzsaw-github
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8088
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: buzzsaw
+  labels:
+    app: buzzsaw
+spec:
+  type: ClusterIP
+  selector:
+    app: buzzsaw
+  ports:
+    - name: http
+      port: 8088
+      targetPort: http
