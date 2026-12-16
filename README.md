@@ -18,7 +18,10 @@ bin/buzzsaw measure  --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --b
 bin/buzzsaw diagnose --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16
 bin/buzzsaw size     --merges-per-year 250000
 bin/buzzsaw serve    --addr 127.0.0.1:8088
+bin/buzzsaw queue shadow --repo OWNER/REPO --base main
 ```
+
+`queue` has three subcommands: `run` (live GitHub adapter, temporary branches), `shadow` (virtual queues, read-only against a live repo) and `report` (summarise an event log). See `docs/design-merge-queue.md`.
 
 Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.json`, `docs/recommendation-schema.json`, `docs/using-buzzsaw-with-hive.md`).
 
@@ -35,7 +38,7 @@ Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assum
 
 ## Status
 
-v0.1 is standalone: measure, diagnose, size, serve. A Hive dashboard panel consuming the JSON comes in v0.2, as does the Tekton adapter. See `docs/`.
+Standalone commands: measure, diagnose, size, serve and queue. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel (draft v0.3 notes in `docs/release-notes-v0.3.md`, no release tagged yet). The Tekton adapter is still planned. See `docs/`.
 
 ## License
 
