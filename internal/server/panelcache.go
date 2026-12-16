@@ -51,6 +51,7 @@ type panelEntry struct {
 	computedAt time.Time
 	lastErr    string
 	lastReq    time.Time
+	lastTry    time.Time
 	refreshing bool
 }
 
@@ -77,7 +78,7 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 		c.entries[key] = e
 	}
 	e.lastReq = time.Now()
-	if !e.refreshing && (e.p == nil || time.Since(e.computedAt) >= c.interval) {
+	if !e.refreshing && time.Since(e.lastTry) >= c.interval {
 		c.start(b, e)
 	}
 	return c.snapshot(e)
@@ -100,6 +101,7 @@ func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 // start must be called with c.mu held.
 func (c *panelCache) start(b Backend, e *panelEntry) {
 	e.refreshing = true
+	e.lastTry = time.Now()
 	first := e.p == nil
 	go func() {
 		ctx, cancel := context.WithTimeout(c.ctx, panelRefreshTimeout)

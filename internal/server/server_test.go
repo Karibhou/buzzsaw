@@ -196,3 +196,21 @@ func TestPanelCacheServesWarmingThenCached(t *testing.T) {
 		t.Fatalf("full pass: %+v calls=%d", p, calls.Load())
 	}
 }
+
+func TestPanelCacheDoesNotRetryFailedRefreshPerRequest(t *testing.T) {
+	var calls atomic.Int32
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		calls.Add(1)
+		return panel.Panel{}, os.ErrDeadlineExceeded
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	for i := 0; i < 20; i++ {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("backend called %d times, want 1", got)
+	}
+}
