@@ -1,0 +1,141 @@
+// Package forgetest is the conformance suite every forge adapter must pass.
+// An adapter's test supplies a Harness wired to a real or simulated host.
+package forgetest
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"testing"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+)
+
+// Harness gives the suite control of the host behind the adapter.
+type Harness struct {
+	Forge forge.Forge
+	Base  string
+	// AddQueuedPR creates a PR with the given files on top of base and admits it.
+	AddQueuedPR  func(number int, files map[string]string) string
+	SetHold      func(number int, hold bool)
+	ExternalPush func(files map[string]string)
+	// FinishCI makes every pending commit's CI complete.
+	FinishCI func()
+	Merged   func(number int) bool
+}
+
+// Run executes the suite; newHarness must return a fresh host per call.
+func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		fn   func(t *testing.T, h Harness)
+	}{
+		{"ListQueuedExactHeadsAndHold", func(t *testing.T, h Harness) {
+			head1 := h.AddQueuedPR(1, map[string]string{"a": "1"})
+			h.AddQueuedPR(2, map[string]string{"b": "1"})
+			h.SetHold(2, true)
+			got, err := h.Forge.ListQueued(ctx, h.Base)
+			if err != nil || len(got) != 2 {
+				t.Fatalf("ListQueued = %v, %v", got, err)
+			}
+			by := map[int]forge.PR{got[0].Number: got[0], got[1].Number: got[1]}
+			if by[1].HeadSHA != head1 || by[1].Hold || !by[2].Hold {
+				t.Fatalf("head or hold wrong: %+v", by)
+			}
+		}},
+		{"TempRefMergesLandsAndMergesPRs", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			h.AddQueuedPR(2, map[string]string{"b": "1"})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t1", tip, prs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if now, _ := h.Forge.BaseTip(ctx, h.Base); now != tip {
+				t.Fatal("creating a temp ref must not move base")
+			}
+			st, _ := h.Forge.RefStatus(ctx, "buzzsaw/queue/t1", sha)
+			if st.State != forge.Pending {
+				t.Fatalf("fresh commit must be pending, got %v", st.State)
+			}
+			h.FinishCI()
+			if st, _ = h.Forge.RefStatus(ctx, "buzzsaw/queue/t1", sha); st.State != forge.Success {
+				t.Fatalf("want success, got %v", st)
+			}
+			if err := h.Forge.FastForward(ctx, h.Base, sha); err != nil {
+				t.Fatal(err)
+			}
+			if !h.Merged(1) || !h.Merged(2) {
+				t.Fatal("fast-forward must leave both PRs merged")
+			}
+			if err := h.Forge.DeleteRef(ctx, "buzzsaw/queue/t1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Forge.DeleteRef(ctx, "buzzsaw/queue/t1"); err != nil {
+				t.Fatalf("DeleteRef must be idempotent: %v", err)
+			}
+		}},
+		{"FailingCommitReportsFailure", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"bad": fake.FailMarker})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t2", tip, prs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.FinishCI()
+			if st, _ := h.Forge.RefStatus(ctx, "buzzsaw/queue/t2", sha); st.State != forge.Failure {
+				t.Fatalf("want failure, got %v", st)
+			}
+		}},
+		{"ConflictNamesPRAndCleansUp", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"x": "one"})
+			h.AddQueuedPR(2, map[string]string{"x": "two"})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			_, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t3", tip, prs)
+			var ce *forge.ConflictError
+			if !errors.As(err, &ce) || ce.PR != 2 {
+				t.Fatalf("want ConflictError for PR 2, got %v", err)
+			}
+			if _, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t3", tip, prs[:1]); err != nil {
+				t.Fatalf("a conflict must delete its temp ref: %v", err)
+			}
+		}},
+		{"FastForwardRefusesWhenBaseMoved", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, _ := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t4", tip, prs)
+			h.ExternalPush(map[string]string{"ext": "1"})
+			if err := h.Forge.FastForward(ctx, h.Base, sha); !errors.Is(err, forge.ErrBaseMoved) {
+				t.Fatalf("want ErrBaseMoved, got %v", err)
+			}
+		}},
+		{"DequeueRemovesAdmissionAndComments", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			if err := h.Forge.Comment(ctx, 1, "hello"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Forge.Dequeue(ctx, 1, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := h.Forge.ListQueued(ctx, h.Base); len(got) != 0 {
+				t.Fatalf("dequeued PR still listed: %v", got)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.fn(t, newHarness(t)) })
+	}
+}
+
+// sorted returns the queued PRs by number: ListQueued order is unspecified.
+func sorted(h Harness) []forge.PR {
+	prs, _ := h.Forge.ListQueued(context.Background(), h.Base)
+	sort.Slice(prs, func(i, j int) bool { return prs[i].Number < prs[j].Number })
+	return prs
+}

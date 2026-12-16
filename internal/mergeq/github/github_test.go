@@ -1,0 +1,189 @@
+package github_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forgetest"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
+)
+
+const repoPath = "/api/v3/repos/o/r"
+
+// mock serves the GitHub REST subset the adapter uses, backed by the fake git model.
+func mock(f *fake.Forge) http.Handler {
+	re := func(p string) *regexp.Regexp { return regexp.MustCompile("^" + repoPath + p + "$") }
+	var (
+		refGet  = re(`/git/ref/heads/(.+)`)
+		refs    = re(`/git/refs`)
+		refMut  = re(`/git/refs/heads/(.+)`)
+		merges  = re(`/merges`)
+		status  = re(`/commits/([0-9a-f]+)/status`)
+		checks  = re(`/commits/([0-9a-f]+)/check-runs`)
+		pulls   = re(`/pulls`)
+		cmts    = re(`/issues/(\d+)/comments`)
+		labels  = re(`/issues/(\d+)/labels`)
+		labelDe = re(`/issues/(\d+)/labels/(.+)`)
+	)
+	out := func(w http.ResponseWriter, code int, v any) {
+		w.WriteHeader(code)
+		if v != nil {
+			_ = json.NewEncoder(w).Encode(v)
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s := func(k string) string { v, _ := body[k].(string); return v }
+		switch {
+		case r.Method == "GET" && refGet.MatchString(p):
+			sha, ok := f.RefSHA(refGet.FindStringSubmatch(p)[1])
+			if !ok {
+				out(w, 404, nil)
+				return
+			}
+			out(w, 200, map[string]any{"object": map[string]string{"sha": sha}})
+		case r.Method == "POST" && refs.MatchString(p):
+			name := s("ref")[len("refs/heads/"):]
+			if !f.CreateRef(name, s("sha")) {
+				out(w, 422, map[string]string{"message": "Reference already exists"})
+				return
+			}
+			out(w, 201, nil)
+		case r.Method == "PATCH" && refMut.MatchString(p):
+			if err := f.FastForward(context.Background(), refMut.FindStringSubmatch(p)[1], s("sha")); err != nil {
+				out(w, 422, map[string]string{"message": "Update is not a fast forward"})
+				return
+			}
+			out(w, 200, nil)
+		case r.Method == "DELETE" && refMut.MatchString(p):
+			_ = f.DeleteRef(context.Background(), refMut.FindStringSubmatch(p)[1])
+			out(w, 204, nil)
+		case r.Method == "POST" && merges.MatchString(p):
+			before, _ := f.RefSHA(s("base"))
+			sha, ok := f.MergeInto(s("base"), s("head"))
+			switch {
+			case !ok:
+				out(w, 409, map[string]string{"message": "Merge conflict"})
+			case sha == before:
+				out(w, 204, nil)
+			default:
+				out(w, 201, map[string]string{"sha": sha})
+			}
+		case status.MatchString(p):
+			st := f.StatusOf(status.FindStringSubmatch(p)[1])
+			state := map[int]string{0: "pending", 1: "success", 2: "failure"}[int(st.State)]
+			out(w, 200, map[string]any{"state": state, "total_count": 1, "statuses": []map[string]string{{"context": "ci", "state": state}}})
+		case checks.MatchString(p):
+			out(w, 200, map[string]any{"total_count": 0, "check_runs": []any{}})
+		case r.Method == "GET" && pulls.MatchString(p):
+			var list []map[string]any
+			for _, st := range f.PRStates(r.URL.Query().Get("base")) {
+				var ls []map[string]string
+				if st.Queued {
+					ls = append(ls, map[string]string{"name": "queue"})
+				}
+				if st.Failed {
+					ls = append(ls, map[string]string{"name": "queue/failed"})
+				}
+				if st.Hold {
+					ls = append(ls, map[string]string{"name": "hold"})
+				}
+				if st.Priority > 0 {
+					ls = append(ls, map[string]string{"name": "queue/hotfix"})
+				}
+				list = append(list, map[string]any{"number": st.Number, "head": map[string]string{"sha": st.Head}, "labels": ls})
+			}
+			out(w, 200, list)
+		case r.Method == "POST" && cmts.MatchString(p):
+			n, _ := strconv.Atoi(cmts.FindStringSubmatch(p)[1])
+			_ = f.Comment(context.Background(), n, s("body"))
+			out(w, 201, nil)
+		case r.Method == "POST" && labels.MatchString(p):
+			n, _ := strconv.Atoi(labels.FindStringSubmatch(p)[1])
+			f.MarkFailed(n)
+			out(w, 200, nil)
+		case r.Method == "DELETE" && labelDe.MatchString(p):
+			n, _ := strconv.Atoi(labelDe.FindStringSubmatch(p)[1])
+			f.SetQueued(n, false)
+			out(w, 200, nil)
+		default:
+			out(w, 404, map[string]string{"message": r.Method + " " + p})
+		}
+	})
+}
+
+type env struct {
+	f   *fake.Forge
+	gh  *github.Forge
+	now *time.Time
+}
+
+func newEnv(t *testing.T) env {
+	now := time.Unix(0, 0)
+	f := fake.New("main", func() time.Time { return now }, 12*time.Minute)
+	srv := httptest.NewServer(mock(f))
+	t.Cleanup(srv.Close)
+	// A GHE-style base URL proves the adapter is not hard-wired to api.github.com.
+	gh := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", Token: "t", PriorityLabels: map[string]int{"queue/hotfix": 100}})
+	return env{f, gh, &now}
+}
+
+func TestGitHubAdapterConforms(t *testing.T) {
+	forgetest.Run(t, func(t *testing.T) forgetest.Harness {
+		e := newEnv(t)
+		return forgetest.Harness{
+			Forge: e.gh, Base: "main",
+			AddQueuedPR: func(n int, files map[string]string) string {
+				h := e.f.AddPR(n, "main", files, 0)
+				e.f.Enqueue(n)
+				return h
+			},
+			SetHold:      func(n int, hold bool) { e.f.SetHold(n, hold) },
+			ExternalPush: func(files map[string]string) { e.f.ExternalPush("main", files) },
+			FinishCI:     func() { *e.now = e.now.Add(time.Hour) },
+			Merged:       func(n int) bool { return e.f.Merged(n, "main") },
+		}
+	})
+}
+
+// TestQueueThroughGitHubAdapter drives the real queue core over the REST adapter,
+// including a bisect, with no merge_group and no native queue involved.
+func TestQueueThroughGitHubAdapter(t *testing.T) {
+	e := newEnv(t)
+	for i := 1; i <= 4; i++ {
+		files := map[string]string{"f" + strconv.Itoa(i): "x"}
+		if i == 3 {
+			files["bad"] = fake.FailMarker
+		}
+		e.f.AddPR(i, "main", files, 0)
+		e.f.Enqueue(i)
+	}
+	q := mergeq.New(e.gh, mergeq.Config{Base: "main", BatchSize: 4, Depth: 2, Now: func() time.Time { return *e.now }})
+	for i := 0; i < 600; i++ {
+		if err := q.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		*e.now = e.now.Add(30 * time.Second)
+	}
+	for _, n := range []int{1, 2, 4} {
+		if !e.f.Merged(n, "main") {
+			t.Fatalf("PR %d not merged", n)
+		}
+	}
+	if e.f.Merged(3, "main") || !e.f.Failed(3) {
+		t.Fatal("bad PR must be ejected and labelled failed")
+	}
+	if _, ok := e.f.BaseFiles("main")["bad"]; ok {
+		t.Fatal("failing change reached base")
+	}
+}
