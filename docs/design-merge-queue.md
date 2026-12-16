@@ -1,0 +1,147 @@
+# Design: forge-neutral merge queue
+
+Status: draft with a v0 slice in `internal/mergeq`. Goal: any team on any git host
+can sustain a high merge rate with few extra CI minutes per merge, and can turn the
+queue off instantly. GitHub's native queue is one optional backend, not a dependency.
+
+## Why not only the native queue
+
+| Limit | Effect |
+|---|---|
+| Needs GitHub (org-owned repos on Team or Enterprise Cloud) | Personal repos get HTTP 403 when creating a `merge_queue` rule (verified). No GitLab, Forgejo, Gitea, plain git. GHE Server only on versions that ship it. |
+| Sized by `merge_group` builds | Without batching each merge costs one full build (135 runner min for Hive). Ceiling is `builds in parallel * 60 / CI wall`, so 5 merges/hr per concurrent build at 12 min. |
+| Policy bound to merge commits | Hive's `native-queue-policy` proves each member head is an ancestor of the group head. Squash queues never contain the PR head, so the check fails by design (and forward-merge PRs must be merge commits). |
+
+The queue here uses only: temporary branches, CI status of a commit, and a
+non-force ref update. Every forge can do those.
+
+## Components
+
+```
+            admission (label, API, Hive)           CI (any system)
+                    |                                   ^
+                    v                                   | push or webhook
+   +--------+  ListQueued   +-----------+ CreateTempRef +-----------+
+   | Forge  |<------------->| mergeq    |-------------->| citrigger |
+   | adapter|  RefStatus    | (core)    |   Trigger     +-----------+
+   |        |<--------------| Tick()    |
+   |        |  FastForward  | batching, |
+   +--------+<--------------| speculate,|
+                            | bisect    |
+                            +-----------+
+```
+
+### 1. Queue core (`internal/mergeq`)
+
+Deterministic: no agents, no randomness, time injected through `Config.Now`.
+
+* **Batching.** Up to `BatchSize` (B) admitted PRs per batch; a short batch flushes after
+  `MaxWait`, or at once if the lead PR has priority > 0 (hotfix).
+* **Speculative pipeline.** Up to `Depth` (D) batches build at once, each stacked on the
+  previous batch's commit. Only the head batch can land, by fast-forward of a commit CI
+  already tested, so the base never holds an untested tree.
+* **Bisect.** A red batch of n members is split in halves retried at the front of the line
+  (frozen membership); a red single member is ejected with a comment and a failed label.
+  Batches stacked behind a red batch contain it and are discarded and rebuilt.
+* **Invalidation.** Hold or withdrawal of a member, a pushed new head, a moved base, or a
+  conflict discards the affected batch and everything behind it. A conflicting PR is
+  ejected with a "rebase and re-queue" comment.
+* **Priority and hold.** Order is priority, admission time, number. Holds exclude a PR and
+  invalidate any batch that includes it.
+
+Extra CI cost per merge is `M * builds_per_merge`, where M is the full-suite minutes per
+build (Hive: 135). Measured in the simulation below.
+
+### 2. Forge interface (`internal/mergeq/forge`)
+
+```go
+Kind() string
+ListQueued(ctx, base) ([]PR, error)            // admitted open PRs: exact head SHA, hold, priority
+BaseTip(ctx, base) (string, error)
+CreateTempRef(ctx, name, parent, members) (sha, error) // *ConflictError names the PR
+RefStatus(ctx, name, sha) (Status, error)      // Pending | Success | Failure
+FastForward(ctx, base, sha) error              // ErrBaseMoved if not a fast-forward
+DeleteRef(ctx, name) error                     // idempotent
+Comment(ctx, number, body) error
+Dequeue(ctx, number, reason) error
+```
+
+Optional `Notifier.Wake()` lets a webhook receiver wake the loop early; polling remains
+the source of truth, so a lost event costs latency only.
+
+Adapters:
+
+| Adapter | Temp ref | CI status | Land | State |
+|---|---|---|---|---|
+| GitHub and GHE (`mergeq/github`) | `POST /git/refs` + `POST /merges` per member | combined status + check runs | `PATCH /git/refs/heads/<base>` with `force:false` | v0 |
+| Forgejo and Gitea | same endpoints (Gitea/Forgejo expose refs, merges via PR API or git push) | commit statuses | branch update API or git push | planned |
+| GitLab | branch API + merge via git push | pipelines for a ref | push fast-forward (merge-train API optional) | planned |
+| Plain git remote | local clone `git merge --no-ff`, `git push` of temp branch | hook or file the CI writes | `git push` (non-force) | planned |
+
+The GitHub adapter does not use `merge_group`, so it also works on GHE and on repos where
+a native queue rule cannot be created. The queue identity needs push access to the base
+(ruleset bypass actor, or an unprotected base). Merge method is merge commit: PR heads
+stay ancestors of the base, so authorship, DCO trailers and the "merged" state survive.
+
+### 3. Sharing a contract with Hive's `src/pkg/forge`
+
+Hive already has `forge.Forge` with GitHub, Gitea, Forgejo and GitLab implementations
+plus `Merger`, `CommitStatusReader` and `IssueWriter`. The queue interface reuses those
+names and semantics (`CombinedStatus` is `RefStatus`, comment and label calls are the same).
+To avoid duplicated forge clients:
+
+1. Buzzsaw keeps the contract and the conformance suite (`internal/mergeq/forgetest`)
+   in its own module with no dependency on Hive (Hive needs go 1.26, Buzzsaw 1.24).
+2. Hive adds a `QueueForge` interface equal to `mergeq/forge.Forge`, implemented by thin
+   methods on its existing GitHub/Gitea/Forgejo/GitLab types, and runs the same
+   conformance suite in its tests (copy of the suite or a small shared module `forgecontract`).
+3. Until then Buzzsaw's adapters are minimal REST clients; they are replaceable by Hive's
+   clients behind the same interface with no core change.
+
+### 4. CI trigger abstraction (`internal/mergeq/citrigger`)
+
+`Trigger(ctx, Target{Ref, SHA, Base, PRs})`. `Noop` for push-triggered CI (GitHub
+Actions on `buzzsaw/queue/**`, GitLab CI, Forgejo Actions, Tekton Pipelines as Code).
+`Webhook` for Tekton EventListeners, Jenkins and custom systems (JSON, HMAC-SHA256 header
+`X-Buzzsaw-Signature-256`). CI reports back through commit statuses or check runs on the
+temp commit; adapters read it with `RefStatus`.
+
+### 5. Conformance suite (`internal/mergeq/forgetest`)
+
+Every adapter runs `forgetest.Run` against a host harness: exact head SHAs and holds;
+temp ref merges, does not move base, lands by fast-forward and leaves PRs merged;
+pending then success then failure states; conflicts name the PR and clean up;
+`ErrBaseMoved`; idempotent delete; dequeue and comment. The in-memory fake and the
+GitHub adapter (against a REST mock backed by the same git model) pass it in v0.
+
+### 6. Tiers (per `buzzsaw-plan`)
+
+| Tier | Offered load | Queue shape | Notes |
+|---|---|---|---|
+| 250k/yr | 28.5/hr avg, 86/hr peak | one lane, B=6, D=5 (simulated 80/hr, 0.24 builds per merge) | v0 |
+| 1M/yr | 114 avg, 342 peak | one lane, deeper speculation (D about 11) and B about 8; bisect fan-out; failure-aware batch size | needs the planned improvements below |
+| 5M/yr | 571 avg, 1,712 peak | about 20 partitioned lanes (path or CODEOWNERS), each a 250k lane, plus an integration lane; lanes target separate integration branches | partitioning is a policy layer over many `Queue` instances |
+
+## Simulation (v0, `go test ./internal/mergeq -run Simulate -v`)
+
+Fake forge, CI wall 12 min, arrivals every 42 s for 3 h (86/hr), 1% of PRs fail after
+PR-level CI (the failures the queue exists to catch), 30 s tick:
+
+| Config | Merges/hr | Builds per merge | Extra min per merge at 135 min per build | p90 wait |
+|---|---|---|---|---|
+| B=1, D=4 | 19.7 (capped at D*60/12=20) | 1.00 | 135 | queue grows |
+| B=6, D=5 | 80.3 | 0.24 | 32 | 1 h 13 min |
+
+At a 3% post-CI failure rate the same queue falls to about 50 merges/hr: each bad PR
+costs about log2(B) build cycles of isolation and discards everything stacked behind it.
+Keeping post-CI failures near 1% (green PR checks required before admission, flaky-test
+quarantine) matters more than any queue tuning. Planned: parallel isolation of bisect halves,
+failure-aware B (halve on red, grow on green), per-lane culprit memory.
+
+## Non-goals and risks
+
+* Not a CI engine or a git host. Policy (who may be admitted, reviews, DCO) stays with the
+  caller; the queue only consumes an admission signal.
+* Squash landing is out of v0. It needs git-data-API commits per member and a tree proof
+  (see rollout doc for the proof validated on GitHub).
+* Base-branch push rights for the queue identity are a security decision per host.
