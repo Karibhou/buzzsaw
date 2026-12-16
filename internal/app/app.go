@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 )
@@ -129,4 +130,18 @@ func Measure(ctx context.Context, s Source, now time.Time) (measure.Report, erro
 	rep, err := measure.Compute(ctx, runs, ad)
 	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
 	return rep, err
+}
+
+// Diagnose runs measure then diagnose over one fetch of runs.
+func Diagnose(ctx context.Context, s Source, now time.Time, opts diagnose.Options) (diagnose.Diagnosis, error) {
+	ad, runs, since, until, err := s.Fetch(ctx, now)
+	if err != nil {
+		return diagnose.Diagnosis{}, err
+	}
+	rep, err := measure.Compute(ctx, runs, ad)
+	if err != nil {
+		return diagnose.Diagnosis{}, err
+	}
+	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
+	return diagnose.Diagnose(ctx, ad, runs, rep, opts)
 }

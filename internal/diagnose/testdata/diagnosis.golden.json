@@ -1,0 +1,115 @@
+{
+  "schema_version": "1",
+  "backend": "fake",
+  "repo": "acme/widgets",
+  "since": "0001-01-01T00:00:00Z",
+  "until": "0001-01-01T00:00:00Z",
+  "heads": 5,
+  "minutes_per_head_mean": 23.8,
+  "sinks": [
+    {
+      "name": "tests",
+      "kind": "workflow",
+      "minutes_per_head": 21.4,
+      "share_of_total": 0.8992
+    },
+    {
+      "name": "docker",
+      "kind": "workflow",
+      "minutes_per_head": 2.4,
+      "share_of_total": 0.1008
+    },
+    {
+      "name": "tests / unit (1)",
+      "kind": "job",
+      "minutes_per_head": 11,
+      "share_of_total": 0.4622
+    },
+    {
+      "name": "tests / unit (2)",
+      "kind": "job",
+      "minutes_per_head": 8,
+      "share_of_total": 0.3361
+    },
+    {
+      "name": "docker / build",
+      "kind": "job",
+      "minutes_per_head": 2.4,
+      "share_of_total": 0.1008
+    },
+    {
+      "name": "tests / lint",
+      "kind": "job",
+      "minutes_per_head": 2.4,
+      "share_of_total": 0.1008
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "bz-60a7a2314159",
+      "rule": "docs-only-skip",
+      "title": "Skip \"unit\" (tests) on docs-only changes",
+      "evidence": {
+        "summary": "Across the last 3 merged PRs, \"unit\" passed on 2 heads of PRs whose final diff touched only documentation and never failed there. Heads are attributed using each PR's final diff, so early heads of a PR that later became docs-only can be overcounted.",
+        "metrics": [
+          {
+            "name": "passes on docs-only heads",
+            "value": 2,
+            "unit": "jobs"
+          },
+          {
+            "name": "docs-only PRs",
+            "value": 1,
+            "unit": "PRs"
+          },
+          {
+            "name": "minutes spent on docs-only heads",
+            "value": 20,
+            "unit": "min"
+          },
+          {
+            "name": "heads in window",
+            "value": 5,
+            "unit": "heads"
+          }
+        ]
+      },
+      "proposed_change": {
+        "kind": "path_filter",
+        "description": "Add a paths-ignore (or a changes-detection gate) so job \"unit\" in workflow \"tests\" does not run when every changed file is documentation (docs/, *.md, *.rst, *.txt, LICENSE).",
+        "target": {
+          "workflow": "tests",
+          "job": "unit"
+        }
+      },
+      "outcome": "Docs-only PRs stop consuming about 4.0 runner minutes per head on average across all heads.",
+      "acceptance_criteria": [
+        "Job \"unit\" does not run on a PR that only changes documentation.",
+        "Job \"unit\" still runs on any PR that changes a non-documentation file.",
+        "If the job is a required check, a skipped result is accepted by branch protection or the merge queue."
+      ],
+      "est_minutes_saved_per_head": {
+        "value": 4,
+        "label": "measured",
+        "basis": "Observed runner minutes of this job on docs-only heads divided by all heads in the window; no assumed factor."
+      },
+      "safety_check": {
+        "description": "Replay the proposed docs-only filter over the last merged PRs: the job must never have failed on a docs-only diff, so skipping it could not have hidden a failure.",
+        "replay": {
+          "status": "pass",
+          "prs_checked": 3,
+          "prs_affected": 1,
+          "violations": [],
+          "detail": "1 docs-only PRs would skip the job; 0 failures would have been masked."
+        }
+      },
+      "rollback": "Revert the paths-ignore or gate change; the job runs on every PR again.",
+      "size": "S",
+      "labels": [
+        "buzzsaw",
+        "ci-cost",
+        "docs-only-skip"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+Buzzsaw diagnose: acme/widgets (fake), 5 heads, 23.8 runner min per head
+
+Top minute sinks:
+   21.4 min/head   89.9%  [workflow] tests
+    2.4 min/head   10.1%  [workflow] docker
+   11.0 min/head   46.2%  [job] tests / unit (1)
+    8.0 min/head   33.6%  [job] tests / unit (2)
+    2.4 min/head   10.1%  [job] docker / build
+    2.4 min/head   10.1%  [job] tests / lint
+
+Recommendations (1), by estimated minutes saved per head:
+
+1. Skip "unit" (tests) on docs-only changes  [docs-only-skip, size S]
+   id bz-60a7a2314159 | saves 4.00 min/head (measured)
+   Across the last 3 merged PRs, "unit" passed on 2 heads of PRs whose final diff touched only documentation and never failed there. Heads are attributed using each PR's final diff, so early heads of a PR that later became docs-only can be overcounted.
+   safety replay: pass (3 PRs checked, 1 affected)

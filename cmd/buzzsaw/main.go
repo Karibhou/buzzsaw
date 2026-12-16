@@ -14,6 +14,7 @@ Usage:
   buzzsaw <command> [flags]
 
 Commands:
+  diagnose  rank minute sinks, find waste, recommend fixes
   measure   measure CI cost and latency for a repository
   version   print the version
 
@@ -30,6 +31,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "diagnose":
+		return runDiagnose(args[1:], os.Stdout, os.Stderr)
 	case "measure":
 		return runMeasure(args[1:], os.Stdout, os.Stderr)
 	case "version", "--version":

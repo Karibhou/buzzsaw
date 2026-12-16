@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hivecommons/buzzsaw/docs/recommendation-schema.json",
+  "title": "Buzzsaw Recommendation",
+  "description": "The contract between Buzzsaw core and any consumer (human, issue tracker, dashboard, optional agent). Produced by deterministic code. Safety is decided by safety_check.replay, never by an agent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "rule", "title", "evidence", "proposed_change", "outcome", "acceptance_criteria", "est_minutes_saved_per_head", "safety_check", "rollback", "size", "labels"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^bz-[0-9a-f]{12}$", "description": "Stable: hash of repo, rule and target workflow/job."},
+    "rule": {"type": "string", "enum": ["docs-only-skip", "duplicate-lanes", "shard-imbalance", "cancelled-waste", "high-rerun-rate", "retry-inflated-heads"]},
+    "title": {"type": "string"},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "metrics"],
+      "properties": {
+        "summary": {"type": "string"},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}}
+      }
+    },
+    "proposed_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "description", "target"],
+      "properties": {
+        "kind": {"type": "string"},
+        "description": {"type": "string"},
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"workflow": {"type": "string"}, "job": {"type": "string"}}
+        }
+      }
+    },
+    "outcome": {"type": "string"},
+    "acceptance_criteria": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "est_minutes_saved_per_head": {"$ref": "#/$defs/saving"},
+    "est_wall_minutes_saved_per_head": {"$ref": "#/$defs/saving"},
+    "safety_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "replay"],
+      "properties": {
+        "description": {"type": "string"},
+        "replay": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "prs_checked", "prs_affected", "violations", "detail"],
+          "properties": {
+            "status": {"type": "string", "enum": ["pass", "fail", "not_applicable", "insufficient_data"]},
+            "prs_checked": {"type": "integer", "minimum": 0, "description": "Last N merged PRs replayed."},
+            "prs_affected": {"type": "integer", "minimum": 0},
+            "violations": {"type": "array", "items": {"type": "string"}},
+            "detail": {"type": "string"}
+          }
+        }
+      }
+    },
+    "rollback": {"type": "string"},
+    "size": {"type": "string", "enum": ["S", "M", "L"]},
+    "labels": {"type": "array", "items": {"type": "string"}, "contains": {"const": "buzzsaw"}}
+  },
+  "$defs": {
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value", "unit"],
+      "properties": {"name": {"type": "string"}, "value": {"type": "number"}, "unit": {"type": "string"}}
+    },
+    "saving": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "label", "basis"],
+      "properties": {
+        "value": {"type": "number"},
+        "label": {"type": "string", "enum": ["estimate", "measured"]},
+        "basis": {"type": "string"}
+      }
+    }
+  }
+}
