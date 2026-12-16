@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-882e3b0
+          image: ghcr.io/hivecommons/buzzsaw:sha-12bdfad
           args: ["serve", "--addr", "0.0.0.0:8088", "--cache-dir", "/cache"]
           env:
             - name: GH_TOKEN
