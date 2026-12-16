@@ -1,0 +1,115 @@
+{
+  "schema_version": "1",
+  "repo": "hivecommons/hive",
+  "branch": "v6",
+  "since": "2026-12-15T22:47:45.603874209Z",
+  "until": "2026-12-16T22:47:45.603874209Z",
+  "window_hours": 24,
+  "heads": 548,
+  "merged_prs": 115,
+  "merges_per_hr": 4.79,
+  "pace": {
+    "avg_per_hr": 28.5,
+    "peak_per_hr": 86,
+    "profile": "250k"
+  },
+  "minutes_per_merged_pr": {
+    "p50": 172,
+    "p90": 397.43
+  },
+  "minutes_per_merged_pr_mean": 197.83,
+  "heads_per_merged_pr": 2.67,
+  "merged_prs_seen": 148,
+  "attribution_coverage": 0.777,
+  "attribution_warning": "only 115 of 148 merged PRs in the window were attributed to runs; merged counts are understated",
+  "queue_seconds": {
+    "p50": 0,
+    "p90": 0
+  },
+  "sinks": [
+    {
+      "name": "v2 CI",
+      "kind": "workflow",
+      "minutes_per_head": 12.06,
+      "share_of_total": 0.1409
+    },
+    {
+      "name": "v2 Tests",
+      "kind": "workflow",
+      "minutes_per_head": 11.92,
+      "share_of_total": 0.1392
+    },
+    {
+      "name": "Mutation (advisory)",
+      "kind": "workflow",
+      "minutes_per_head": 11.01,
+      "share_of_total": 0.1286
+    },
+    {
+      "name": "Go Security Analysis",
+      "kind": "workflow",
+      "minutes_per_head": 9.82,
+      "share_of_total": 0.1147
+    },
+    {
+      "name": "Warning-budget ratchet",
+      "kind": "workflow",
+      "minutes_per_head": 6.75,
+      "share_of_total": 0.0788
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "bz-6fd1b313ffe1",
+      "title": "Reduce heads per merged PR (stale-base reruns)",
+      "rule": "retry-inflated-heads",
+      "size": "L",
+      "est_minutes_saved_per_head": {
+        "value": 45.53,
+        "label": "estimate"
+      },
+      "evidence_summary": "Merged PRs needed 2.67 heads on average, so each merged PR costs 198 runner minutes instead of about 86 for a single head. Pushes and rebases against a moving base multiply cost.",
+      "replay_status": "not_applicable"
+    },
+    {
+      "id": "bz-52b1ee626905",
+      "title": "Reduce cancelled work in \"v2 CI\"",
+      "rule": "cancelled-waste",
+      "size": "M",
+      "est_minutes_saved_per_head": {
+        "value": 1.25,
+        "label": "estimate"
+      },
+      "evidence_summary": "21% of the runner minutes of \"v2 CI\" ended cancelled, typically from superseded pushes. Cancelled minutes are paid for and produce no result.",
+      "replay_status": "not_applicable"
+    },
+    {
+      "id": "bz-90938a5a80f4",
+      "title": "Reduce cancelled work in \"Go Security Analysis\"",
+      "rule": "cancelled-waste",
+      "size": "M",
+      "est_minutes_saved_per_head": {
+        "value": 1.03,
+        "label": "estimate"
+      },
+      "evidence_summary": "21% of the runner minutes of \"Go Security Analysis\" ended cancelled, typically from superseded pushes. Cancelled minutes are paid for and produce no result.",
+      "replay_status": "not_applicable"
+    },
+    {
+      "id": "bz-571e20163ef2",
+      "title": "Reduce cancelled work in \"v2 Tests\"",
+      "rule": "cancelled-waste",
+      "size": "M",
+      "est_minutes_saved_per_head": {
+        "value": 0.65,
+        "label": "estimate"
+      },
+      "evidence_summary": "11% of the runner minutes of \"v2 Tests\" ended cancelled, typically from superseded pushes. Cancelled minutes are paid for and produce no result.",
+      "replay_status": "not_applicable"
+    }
+  ],
+  "state": "fresh",
+  "phase": "quick",
+  "computed_at": "2026-12-16T22:57:29.064614564Z",
+  "refreshing": true
+}

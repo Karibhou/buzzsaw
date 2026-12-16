@@ -66,3 +66,11 @@ func TestWithCoverageWarnsBelowThreshold(t *testing.T) {
 		t.Fatalf("unexpected warning: %s", q.AttributionWarning)
 	}
 }
+
+func TestWithCoverageUsesAPIMergedCount(t *testing.T) {
+	p := Panel{MergedPRs: 115, Since: time.Unix(0, 0), Until: time.Unix(0, 0).Add(24 * time.Hour)}
+	p.WithCoverage(148)
+	if p.MergedPRs != 148 || *p.MergedPRsAttributed != 115 || p.MergesPerHr != round(148.0/24) {
+		t.Fatalf("%+v", p)
+	}
+}

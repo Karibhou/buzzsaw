@@ -79,6 +79,8 @@ type Panel struct {
 	HeadsPerMergedPR    float64   `json:"heads_per_merged_pr"`
 	// MergedPRsSeen is merged PRs the API reports in the window; omitted when unknown.
 	MergedPRsSeen *int `json:"merged_prs_seen,omitempty"`
+	// MergedPRsAttributed is merged PRs with at least one run in the window (the sample behind the per-PR averages).
+	MergedPRsAttributed *int `json:"merged_prs_attributed,omitempty"`
 	// AttributionCoverage is merged_prs / merged_prs_seen, capped at 1.
 	AttributionCoverage *float64 `json:"attribution_coverage,omitempty"`
 	// AttributionWarning is set when coverage is below MinAttributionCoverage.
@@ -140,10 +142,19 @@ func (p *Panel) WithCoverage(seen int) {
 	if seen <= 0 {
 		return
 	}
-	c := math.Min(1, float64(p.MergedPRs)/float64(seen))
+	attributed := p.MergedPRs
+	p.MergedPRsAttributed = &attributed
+	// The API count is authoritative for throughput; runs only feed per-PR averages.
+	if seen > p.MergedPRs {
+		p.MergedPRs = seen
+		if h := p.Until.Sub(p.Since).Hours(); h > 0 {
+			p.MergesPerHr = round(float64(seen) / h)
+		}
+	}
+	c := math.Min(1, float64(attributed)/float64(seen))
 	c = math.Round(c*1000) / 1000
 	p.AttributionCoverage = &c
 	if c < MinAttributionCoverage {
-		p.AttributionWarning = fmt.Sprintf("only %d of %d merged PRs in the window were attributed to runs; merged counts are understated", p.MergedPRs, seen)
+		p.AttributionWarning = fmt.Sprintf("only %d of %d merged PRs in the window had runs to attribute; per-PR averages cover that subset", attributed, seen)
 	}
 }

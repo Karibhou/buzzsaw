@@ -305,6 +305,10 @@
           "merged_prs": {
             "type": "integer"
           },
+          "merged_prs_attributed": {
+            "description": "Merged PRs with runs in the window; merged_prs uses the API count when larger.",
+            "type": "integer"
+          },
           "merged_prs_seen": {
             "description": "Merged PRs the GitHub API reports in the window.",
             "type": "integer"
