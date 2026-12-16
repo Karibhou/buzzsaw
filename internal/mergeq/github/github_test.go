@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,5 +289,29 @@ func TestRefStatusIgnoresCancelledDuplicate(t *testing.T) {
 	runs = `[{"name":"ci-gate","status":"completed","conclusion":"cancelled"}]`
 	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Pending {
 		t.Fatalf("only a cancelled run is no verdict: %+v", st)
+	}
+}
+
+func TestRefStatusFailureInCancelledSuite(t *testing.T) {
+	suiteConclusion := "cancelled"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"statuses":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/check-suites"):
+			_, _ = w.Write([]byte(`{"check_suites":[{"id":1,"status":"completed","conclusion":"` + suiteConclusion + `"},{"id":2,"status":"completed","conclusion":"success"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"check_runs":[{"name":"ci-gate","status":"completed","conclusion":"failure","check_suite":{"id":1}}]}`))
+		}
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", RequiredChecks: []string{"ci-gate"}})
+	ctx := context.Background()
+	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Pending {
+		t.Fatalf("a failure inside a cancelled run is no verdict: %+v", st)
+	}
+	suiteConclusion = "failure"
+	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Failure {
+		t.Fatalf("a failure in a finished run is a failure: %+v", st)
 	}
 }

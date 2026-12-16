@@ -298,6 +298,9 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			Name       string `json:"name"`
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
+			CheckSuite struct {
+				ID int64 `json:"id"`
+			} `json:"check_suite"`
 		} `json:"check_runs"`
 	}
 	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/check-runs?per_page="+fmt.Sprint(perPage), nil, &cr); err != nil {
@@ -319,6 +322,10 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 	// then cancels) a second run there. A cancelled run is not a verdict.
 	type verdict struct{ ok, cancelled, running bool }
 	byName := map[string]*verdict{}
+	// A run cancelled by its concurrency group still reports its always() jobs
+	// as failed, so a failure only counts when its whole workflow run (check
+	// suite) finished and was not cancelled.
+	var suites map[int64]string
 	for _, c := range cr.CheckRuns {
 		seen[c.Name] = true
 		v := byName[c.Name]
@@ -336,7 +343,20 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 		case "cancelled":
 			v.cancelled = true
 		default:
-			return forge.Status{State: forge.Failure, Detail: c.Name + " " + c.Conclusion}, nil
+			if suites == nil {
+				var err error
+				if suites, err = g.suiteConclusions(ctx, sha); err != nil {
+					return forge.Status{}, err
+				}
+			}
+			switch suites[c.CheckSuite.ID] {
+			case "cancelled":
+				v.cancelled = true
+			case "":
+				v.running = true
+			default:
+				return forge.Status{State: forge.Failure, Detail: c.Name + " " + c.Conclusion}, nil
+			}
 		}
 	}
 	for _, v := range byName {
@@ -353,6 +373,28 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 		return forge.Status{State: forge.Pending}, nil
 	}
 	return forge.Status{State: forge.Success}, nil
+}
+
+// suiteConclusions maps check suite ids on a commit to their conclusion, empty
+// while the suite is still running.
+func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]string, error) {
+	var out struct {
+		CheckSuites []struct {
+			ID         int64  `json:"id"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"check_suites"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/check-suites?per_page="+fmt.Sprint(perPage), nil, &out); err != nil {
+		return nil, err
+	}
+	m := map[int64]string{}
+	for _, s := range out.CheckSuites {
+		if s.Status == "completed" {
+			m[s.ID] = s.Conclusion
+		}
+	}
+	return m, nil
 }
 
 func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
