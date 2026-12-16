@@ -1,0 +1,36 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"io"
+	"os"
+	"os/signal"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/app"
+)
+
+// sourceFlags registers the flags shared by measure and diagnose.
+func sourceFlags(fs *flag.FlagSet, s *app.Source) {
+	fs.StringVar(&s.Repo, "repo", "", "repository as OWNER/REPO (required)")
+	fs.StringVar(&s.Since, "since", "", "window start, YYYY-MM-DD or RFC3339 (default: until minus 24h)")
+	fs.StringVar(&s.Until, "until", "", "window end, YYYY-MM-DD or RFC3339 (default: now)")
+	fs.StringVar(&s.Branch, "branch", "", "only PRs targeting this base branch (default: all)")
+	fs.IntVar(&s.MaxPages, "max-pages", 0, "max run-list pages of 100 (default 50)")
+	fs.StringVar(&s.CacheDir, "cache-dir", "", "cache directory (default: user cache dir)")
+	fs.BoolVar(&s.NoCache, "no-cache", false, "disable the local cache")
+}
+
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func now() time.Time { return time.Now().UTC() }

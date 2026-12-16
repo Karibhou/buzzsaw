@@ -1,0 +1,110 @@
+// Package testutil has shared fakes and fixtures for tests.
+package testutil
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ci"
+)
+
+// Epoch is the fixed base time for fixtures.
+var Epoch = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+// Job builds a job that waited q seconds then ran for mins minutes, starting
+// startMin minutes after Epoch.
+func Job(name, conclusion string, startMin, mins float64, queueSec float64) ci.Job {
+	start := Epoch.Add(time.Duration(startMin * float64(time.Minute)))
+	return ci.Job{Name: name, Conclusion: conclusion,
+		CreatedAt:   start.Add(-time.Duration(queueSec * float64(time.Second))),
+		StartedAt:   start,
+		CompletedAt: start.Add(time.Duration(mins * float64(time.Minute)))}
+}
+
+// FakeAdapter is an in-memory ci.Adapter.
+type FakeAdapter struct {
+	RepoName string
+	Runs     []ci.Run
+	Merged   map[int]bool
+	Files    map[int][]string
+}
+
+// Name implements ci.Adapter.
+func (f *FakeAdapter) Name() string { return "fake" }
+
+// Repo implements ci.Adapter.
+func (f *FakeAdapter) Repo() string { return f.RepoName }
+
+// ListRuns implements ci.Adapter.
+func (f *FakeAdapter) ListRuns(context.Context, ci.Query) ([]ci.Run, error) { return f.Runs, nil }
+
+// PullRequest implements ci.Adapter.
+func (f *FakeAdapter) PullRequest(_ context.Context, n int) (ci.PullRequest, error) {
+	return ci.PullRequest{Number: n, Merged: f.Merged[n]}, nil
+}
+
+// PullRequestFiles implements ci.Adapter.
+func (f *FakeAdapter) PullRequestFiles(_ context.Context, n int) ([]string, error) {
+	return f.Files[n], nil
+}
+
+// Fixture is a small deterministic history: 3 merged PRs (one with a rerun
+// head and cancelled work) and one unmerged PR.
+func Fixture() *FakeAdapter {
+	pr := func(n int) []ci.PRRef { return []ci.PRRef{{Number: n, BaseRef: "main"}} }
+	run := func(id int64, wf, concl, sha string, n int, attempt int, jobs ...ci.Job) ci.Run {
+		return ci.Run{ID: id, Workflow: wf, Conclusion: concl, HeadSHA: sha, Attempt: attempt, CreatedAt: Epoch, PRs: pr(n), Jobs: jobs}
+	}
+	var runs []ci.Run
+	id := int64(0)
+	add := func(r ci.Run) { id++; r.ID = id; runs = append(runs, r) }
+	// PR 1: docs-only, one head, tests and docs checks.
+	add(run(0, "tests", "success", "a1", 1, 1, Job("unit (1)", "success", 0, 10, 20), Job("unit (2)", "success", 0, 10, 30), Job("lint", "success", 0, 2, 5)))
+	add(run(0, "docker", "success", "a1", 1, 1, Job("build", "success", 1, 6, 40)))
+	// PR 2: two heads; first head cancelled midway by a push.
+	add(run(0, "tests", "cancelled", "b1", 2, 1, Job("unit (1)", "cancelled", 10, 4, 15), Job("unit (2)", "cancelled", 10, 4, 25), Job("lint", "success", 10, 2, 5)))
+	add(run(0, "tests", "success", "b2", 2, 1, Job("unit (1)", "success", 20, 12, 10), Job("unit (2)", "success", 20, 6, 12), Job("lint", "success", 20, 2, 5)))
+	add(run(0, "docker", "success", "b2", 2, 2, Job("build", "success", 21, 6, 60)))
+	// PR 3: failure then rerun success on the same head.
+	add(run(0, "tests", "failure", "c1", 3, 1, Job("unit (1)", "failure", 30, 9, 10), Job("unit (2)", "success", 30, 10, 12), Job("lint", "success", 30, 2, 5)))
+	add(run(0, "tests", "success", "c1", 3, 2, Job("unit (1)", "success", 45, 10, 10), Job("unit (2)", "skipped", 45, 0, 0), Job("lint", "success", 45, 2, 5)))
+	// PR 4: never merged.
+	add(run(0, "tests", "success", "d1", 4, 1, Job("unit (1)", "success", 50, 10, 9), Job("unit (2)", "success", 50, 10, 9), Job("lint", "success", 50, 2, 5)))
+	return &FakeAdapter{
+		RepoName: "acme/widgets",
+		Runs:     runs,
+		Merged:   map[int]bool{1: true, 2: true, 3: true},
+		Files:    map[int][]string{1: {"docs/a.md", "README.md"}, 2: {"src/x.go"}, 3: {"src/y.go"}},
+	}
+}
+
+// Golden compares got with testdata/name, rewriting it when UPDATE_GOLDEN=1.
+func Golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := "testdata/" + name
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden %s: %v (run with UPDATE_GOLDEN=1)", path, err)
+	}
+	if strings.TrimSpace(string(want)) != strings.TrimSpace(got) {
+		t.Errorf("golden %s mismatch\n--- want\n%s\n--- got\n%s", name, want, got)
+	}
+}
+
+// Must fails the test on error.
+func Must[T any](t *testing.T, v T, err error) T {
+	t.Helper()
+	if err != nil {
+		t.Fatal(fmt.Sprint(err))
+	}
+	return v
+}

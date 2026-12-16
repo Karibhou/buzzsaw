@@ -1,0 +1,109 @@
+{
+  "label": "measured",
+  "backend": "fake",
+  "repo": "acme/widgets",
+  "since": "0001-01-01T00:00:00Z",
+  "until": "0001-01-01T00:00:00Z",
+  "heads": 5,
+  "runs": 8,
+  "jobs": 19,
+  "runs_per_head": 1.6,
+  "jobs_per_head": 3.8,
+  "minutes_per_head_mean": 23.8,
+  "minutes_per_head_p50": 26,
+  "total_minutes": 119,
+  "wall_minutes_p50": 10,
+  "wall_minutes_p90": 25,
+  "queue_seconds": {
+    "p50": 10,
+    "p90": 40,
+    "max": 60,
+    "n": 19
+  },
+  "job_failure_rate": 0.05,
+  "job_cancel_rate": 0.11,
+  "run_failure_rate": 0.13,
+  "run_cancel_rate": 0.13,
+  "cancelled_minutes_share": 0.07,
+  "merged_prs": {
+    "count": 3,
+    "heads_per_pr_mean": 1.33,
+    "minutes_per_pr_mean": 32.33,
+    "minutes_per_pr_p50": 33,
+    "minutes_per_pr_p90": 36
+  },
+  "workflow_sinks": [
+    {
+      "name": "tests",
+      "total_minutes": 107,
+      "minutes_per_head": 21.4,
+      "jobs": 17,
+      "mean_minutes": 6.29,
+      "p50_minutes": 6,
+      "p90_minutes": 10,
+      "failure_rate": 0.06,
+      "cancelled_minutes": 8
+    },
+    {
+      "name": "docker",
+      "total_minutes": 12,
+      "minutes_per_head": 2.4,
+      "jobs": 2,
+      "mean_minutes": 6,
+      "p50_minutes": 6,
+      "p90_minutes": 6,
+      "failure_rate": 0,
+      "cancelled_minutes": 0
+    }
+  ],
+  "job_sinks": [
+    {
+      "name": "unit (1)",
+      "workflow": "tests",
+      "total_minutes": 55,
+      "minutes_per_head": 11,
+      "jobs": 6,
+      "mean_minutes": 9.17,
+      "p50_minutes": 10,
+      "p90_minutes": 12,
+      "failure_rate": 0.17,
+      "cancelled_minutes": 4
+    },
+    {
+      "name": "unit (2)",
+      "workflow": "tests",
+      "total_minutes": 40,
+      "minutes_per_head": 8,
+      "jobs": 5,
+      "mean_minutes": 8,
+      "p50_minutes": 10,
+      "p90_minutes": 10,
+      "failure_rate": 0,
+      "cancelled_minutes": 4
+    },
+    {
+      "name": "build",
+      "workflow": "docker",
+      "total_minutes": 12,
+      "minutes_per_head": 2.4,
+      "jobs": 2,
+      "mean_minutes": 6,
+      "p50_minutes": 6,
+      "p90_minutes": 6,
+      "failure_rate": 0,
+      "cancelled_minutes": 0
+    },
+    {
+      "name": "lint",
+      "workflow": "tests",
+      "total_minutes": 12,
+      "minutes_per_head": 2.4,
+      "jobs": 6,
+      "mean_minutes": 2,
+      "p50_minutes": 2,
+      "p90_minutes": 2,
+      "failure_rate": 0,
+      "cancelled_minutes": 0
+    }
+  ]
+}

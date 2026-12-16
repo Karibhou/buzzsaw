@@ -1,0 +1,132 @@
+// Package app wires adapters to the core so the CLI and HTTP server share one code path.
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/measure"
+)
+
+const (
+	// DefaultWindow is the lookback when --since is not given.
+	DefaultWindow = 24 * time.Hour
+	dateLayout    = "2006-01-02"
+)
+
+// Source selects a repository and window.
+type Source struct {
+	Repo     string
+	Since    string
+	Until    string
+	Branch   string
+	MaxPages int
+	CacheDir string
+	NoCache  bool
+	Backend  string // "github-actions" (default)
+	// Adapter overrides adapter construction; used by tests.
+	Adapter ci.Adapter
+}
+
+// ParseTime accepts YYYY-MM-DD or RFC3339.
+func ParseTime(s string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse(dateLayout, s)
+	if err != nil {
+		return t, fmt.Errorf("invalid time %q: want YYYY-MM-DD or RFC3339", s)
+	}
+	return t, nil
+}
+
+// Window resolves Since and Until with defaults relative to now.
+func (s Source) Window(now time.Time) (time.Time, time.Time, error) {
+	until := now
+	if s.Until != "" {
+		t, err := ParseTime(s.Until)
+		if err != nil {
+			return until, until, err
+		}
+		until = t
+	}
+	since := until.Add(-DefaultWindow)
+	if s.Since != "" {
+		t, err := ParseTime(s.Since)
+		if err != nil {
+			return since, until, err
+		}
+		since = t
+	}
+	if !since.Before(until) {
+		return since, until, fmt.Errorf("--since %s must be before --until %s", since.Format(time.RFC3339), until.Format(time.RFC3339))
+	}
+	return since, until, nil
+}
+
+// DefaultCacheDir is the per-user cache location.
+func DefaultCacheDir() string {
+	if d, err := os.UserCacheDir(); err == nil {
+		return filepath.Join(d, "buzzsaw")
+	}
+	return ".buzzsaw-cache"
+}
+
+// NewAdapter builds the adapter for the source.
+func (s Source) NewAdapter() (ci.Adapter, error) {
+	if s.Adapter != nil {
+		return s.Adapter, nil
+	}
+	if strings.Count(s.Repo, "/") != 1 || strings.HasPrefix(s.Repo, "/") || strings.HasSuffix(s.Repo, "/") {
+		return nil, fmt.Errorf("--repo must be OWNER/REPO, got %q", s.Repo)
+	}
+	switch s.Backend {
+	case "", "github-actions":
+	default:
+		return nil, fmt.Errorf("unsupported backend %q (tekton arrives in v0.2)", s.Backend)
+	}
+	tok, err := ghactions.Token()
+	if err != nil {
+		return nil, err
+	}
+	var cache ghactions.Cache = ghactions.NopCache{}
+	if !s.NoCache {
+		dir := s.CacheDir
+		if dir == "" {
+			dir = DefaultCacheDir()
+		}
+		cache = ghactions.DirCache{Dir: dir}
+	}
+	return ghactions.New(s.Repo, ghactions.NewClient(tok), cache), nil
+}
+
+// Fetch lists runs for the source window.
+func (s Source) Fetch(ctx context.Context, now time.Time) (ci.Adapter, []ci.Run, time.Time, time.Time, error) {
+	since, until, err := s.Window(now)
+	if err != nil {
+		return nil, nil, since, until, err
+	}
+	ad, err := s.NewAdapter()
+	if err != nil {
+		return nil, nil, since, until, err
+	}
+	runs, err := ad.ListRuns(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch, MaxPages: s.MaxPages})
+	return ad, runs, since, until, err
+}
+
+// Measure runs the measure pipeline.
+func Measure(ctx context.Context, s Source, now time.Time) (measure.Report, error) {
+	ad, runs, since, until, err := s.Fetch(ctx, now)
+	if err != nil {
+		return measure.Report{}, err
+	}
+	rep, err := measure.Compute(ctx, runs, ad)
+	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
+	return rep, err
+}

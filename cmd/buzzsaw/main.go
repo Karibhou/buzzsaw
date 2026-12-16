@@ -14,6 +14,7 @@ Usage:
   buzzsaw <command> [flags]
 
 Commands:
+  measure   measure CI cost and latency for a repository
   version   print the version
 
 Run "buzzsaw <command> -h" for command flags.
@@ -29,6 +30,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "measure":
+		return runMeasure(args[1:], os.Stdout, os.Stderr)
 	case "version", "--version":
 		fmt.Println("buzzsaw", version.Version)
 		return 0
