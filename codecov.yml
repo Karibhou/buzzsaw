@@ -1,0 +1,31 @@
+# Coverage gate for Buzzsaw.
+#
+# Codecov reads this file when CI uploads a Go coverage profile, for example
+# one produced by `go test -p 2 -race -coverprofile=coverage.out ./...`.
+# Total statement coverage measured on main at the time this file was added:
+# 61.9%.
+#
+# project: fail a pull request that lowers total coverage by more than 1%.
+# patch:   require 70% coverage on the lines a pull request changes.
+coverage:
+  precision: 1
+  round: down
+  range: "60...90"
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+    patch:
+      default:
+        target: 70%
+
+ignore:
+  - "cmd/**"
+  - "internal/testutil/**"
+  - "internal/mergeq/forgetest/**"
+  - "**/*_test.go"
+
+comment:
+  layout: "diff, files"
+  require_changes: true
