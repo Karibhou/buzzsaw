@@ -10,8 +10,16 @@ Per-run speedups are not enough at high merge rates. The metric that matters is 
 
 ## Quickstart
 
+Only `buzzsaw version` and `buzzsaw help` are implemented today. The `measure`, `diagnose`, `size` and `serve` commands below are the planned v0.1 interface and are not available yet.
+
 ```sh
 make build
+bin/buzzsaw version
+```
+
+Planned interface:
+
+```sh
 export GH_TOKEN=$(gh auth token)   # or rely on `gh auth token` automatically
 
 bin/buzzsaw measure  --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --branch main
@@ -20,7 +28,7 @@ bin/buzzsaw size     --merges-per-year 250000
 bin/buzzsaw serve    --addr 127.0.0.1:8088
 ```
 
-Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.yaml`).
+Every planned command will take `--json` for machine output, and `serve` will expose the same JSON over HTTP.
 
 ## Tiers
 
@@ -31,11 +39,11 @@ Every command takes `--json` for machine output. `serve` exposes the same JSON o
 | Peak runners / nodes (plan defaults) | 138 / 70 | 422 / 211 | 1,589 / 795 |
 | Compute per year | about $11k | about $33k | about $125k |
 
-Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assumptions**, except the 135 runner minutes per head measured on Hive. Replace them with your own `measure` output.
+Once `size` lands, use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assumptions**, except the 135 runner minutes per head measured on Hive. Replace them with your own `measure` output.
 
 ## Status
 
-v0.1 is standalone: measure, diagnose, size, serve. A Hive dashboard panel consuming the JSON comes in v0.2, as does the Tekton adapter. See `docs/`.
+v0.1 targets a standalone tool: measure, diagnose, size, serve (not yet implemented; see Quickstart). A Hive dashboard panel consuming the JSON comes in v0.2, as does the Tekton adapter.
 
 ## License
 
