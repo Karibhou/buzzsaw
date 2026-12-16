@@ -21,6 +21,9 @@ spec:
       labels:
         app: buzzsaw
     spec:
+      # The image is published for linux/amd64 only.
+      nodeSelector:
+        kubernetes.io/arch: amd64
       securityContext:
         runAsNonRoot: true
         seccompProfile:
