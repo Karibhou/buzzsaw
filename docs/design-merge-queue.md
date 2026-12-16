@@ -138,6 +138,18 @@ Keeping post-CI failures near 1% (green PR checks required before admission, fla
 quarantine) matters more than any queue tuning. Planned: parallel isolation of bisect halves,
 failure-aware B (halve on red, grow on green), per-lane culprit memory.
 
+## Running it
+
+```
+buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-batch 6 -depth 5] -events queue.jsonl
+buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -admit-labels lgtm,approved -variants 6:5:0,1:4:0,6:5:0.02 -ci-wall 12m -events shadow.jsonl
+buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
+```
+
+* `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
+* `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. Not modelled: conflicts between members, real CI flakiness, and reviewers.
+* Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
+
 ## Non-goals and risks
 
 * Not a CI engine or a git host. Policy (who may be admitted, reviews, DCO) stays with the

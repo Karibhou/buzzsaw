@@ -3,6 +3,7 @@ package github_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgetest"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
 )
@@ -185,5 +187,33 @@ func TestQueueThroughGitHubAdapter(t *testing.T) {
 	}
 	if _, ok := e.f.BaseFiles("main")["bad"]; ok {
 		t.Fatal("failing change reached base")
+	}
+}
+
+func TestDryRunRefusesWrites(t *testing.T) {
+	var writes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes++
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true})
+	ctx := context.Background()
+	if tip, err := g.BaseTip(ctx, "main"); err != nil || tip != "abc" {
+		t.Fatalf("reads must work: %q %v", tip, err)
+	}
+	if _, err := g.CreateTempRef(ctx, "t", "abc", []forge.PR{{Number: 1, HeadSHA: "x"}}); !errors.Is(err, github.ErrDryRun) {
+		t.Fatalf("want github.ErrDryRun, got %v", err)
+	}
+	for _, err := range []error{g.FastForward(ctx, "main", "x"), g.Comment(ctx, 1, "hi"), g.Dequeue(ctx, 1, "r")} {
+		if !errors.Is(err, github.ErrDryRun) {
+			t.Fatalf("want github.ErrDryRun, got %v", err)
+		}
+	}
+	if writes != 0 {
+		t.Fatalf("%d writes reached the server", writes)
 	}
 }

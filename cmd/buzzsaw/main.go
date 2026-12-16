@@ -16,6 +16,7 @@ Usage:
 Commands:
   diagnose  rank minute sinks, find waste, recommend fixes
   measure   measure CI cost and latency for a repository
+  queue     run, shadow or report on the forge-neutral merge queue
   serve     serve measure, diagnose and size over HTTP
   size      size runners, nodes, cost and merge queue for a merge rate
   version   print the version
@@ -35,6 +36,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "diagnose":
 		return runDiagnose(args[1:], os.Stdout, os.Stderr)
+	case "queue":
+		return runQueue(args[1:], os.Stdout, os.Stderr)
 	case "serve":
 		return runServe(args[1:], os.Stdout, os.Stderr)
 	case "size":

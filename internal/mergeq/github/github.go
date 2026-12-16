@@ -47,8 +47,17 @@ type Config struct {
 	PriorityLabels map[string]int
 	// RequiredChecks, when set, must all be present and green on a commit.
 	RequiredChecks []string
-	HTTPClient     *http.Client
+	// AdmitLabels, when set, replaces QueueLabel: a PR is admitted when it
+	// carries every one of these labels (for example lgtm and approved).
+	AdmitLabels []string
+	// DryRun refuses every non-GET request, so the adapter can watch a live
+	// repository without any chance of writing to it.
+	DryRun     bool
+	HTTPClient *http.Client
 }
+
+// ErrDryRun is returned for a write attempted with Config.DryRun set.
+var ErrDryRun = errors.New("github: dry run, write refused")
 
 // Forge is the GitHub adapter.
 type Forge struct{ c Config }
@@ -84,6 +93,9 @@ type apiError struct {
 func (e *apiError) Error() string { return fmt.Sprintf("github: HTTP %d: %s", e.status, e.body) }
 
 func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, error) {
+	if g.c.DryRun && method != http.MethodGet {
+		return 0, ErrDryRun
+	}
 	var rd io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -154,7 +166,9 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 		for _, p := range prs {
 			pr := forge.PR{Number: p.Number, HeadSHA: p.Head.SHA, Hold: p.Draft}
 			queued, failed := false, false
+			have := map[string]bool{}
 			for _, l := range p.Labels {
+				have[l.Name] = true
 				queued = queued || l.Name == g.c.QueueLabel
 				failed = failed || l.Name == g.c.FailedLabel
 				for _, h := range g.c.HoldLabels {
@@ -162,6 +176,12 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 				}
 				if v, ok := g.c.PriorityLabels[l.Name]; ok && v > pr.Priority {
 					pr.Priority = v
+				}
+			}
+			if len(g.c.AdmitLabels) > 0 {
+				queued = true
+				for _, a := range g.c.AdmitLabels {
+					queued = queued && have[a]
 				}
 			}
 			if queued && !failed {
@@ -296,3 +316,68 @@ func (g *Forge) Dequeue(ctx context.Context, number int, reason string) error {
 }
 
 var _ forge.Forge = (*Forge)(nil)
+
+// PRInfo is the read-only state of one pull request.
+type PRInfo struct {
+	Number    int
+	State     string
+	Merged    bool
+	HeadSHA   string
+	CreatedAt time.Time
+	MergedAt  time.Time
+}
+
+type prJSON struct {
+	Number    int        `json:"number"`
+	State     string     `json:"state"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	MergedAt  *time.Time `json:"merged_at"`
+	Head      struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
+func (p prJSON) info() PRInfo {
+	i := PRInfo{Number: p.Number, State: p.State, HeadSHA: p.Head.SHA, CreatedAt: p.CreatedAt}
+	if p.MergedAt != nil {
+		i.Merged, i.MergedAt = true, *p.MergedAt
+	}
+	return i
+}
+
+// PRInfo reads one pull request.
+func (g *Forge) PRInfo(ctx context.Context, number int) (PRInfo, error) {
+	var p prJSON
+	if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
+		return PRInfo{}, err
+	}
+	return p.info(), nil
+}
+
+// MergedSince lists PRs merged into base at or after since, newest update first.
+func (g *Forge) MergedSince(ctx context.Context, base string, since time.Time) ([]PRInfo, error) {
+	var out []PRInfo
+	for page := 1; page <= maxPages; page++ {
+		var prs []prJSON
+		q := url.Values{"state": {"closed"}, "base": {base}, "sort": {"updated"}, "direction": {"desc"},
+			"per_page": {fmt.Sprint(perPage)}, "page": {fmt.Sprint(page)}}
+		if _, err := g.do(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+			return nil, err
+		}
+		older := false
+		for _, p := range prs {
+			if p.UpdatedAt.Before(since) {
+				older = true
+				continue
+			}
+			if i := p.info(); i.Merged && !i.MergedAt.Before(since) {
+				out = append(out, i)
+			}
+		}
+		if older || len(prs) < perPage {
+			break
+		}
+	}
+	return out, nil
+}

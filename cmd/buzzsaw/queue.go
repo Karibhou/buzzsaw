@@ -1,0 +1,341 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/shadow"
+)
+
+const queueUsage = `Usage:
+  buzzsaw queue run     -repo OWNER/REPO -base BRANCH   run the queue for real (GitHub adapter, temp branches)
+  buzzsaw queue shadow  -repo OWNER/REPO -base BRANCH   run virtual queues read-only against a live repo
+  buzzsaw queue report  -events FILE                    summarise an event log (optionally compare with real merges)
+
+Run "buzzsaw queue <sub> -h" for flags.
+`
+
+const (
+	defaultPoll      = 30 * time.Second
+	defaultMaxWait   = 2 * time.Minute
+	defaultCIWall    = 12 * time.Minute
+	defaultCIMinutes = 135.0
+	statsEvery       = time.Minute
+	defaultCacheTTL  = 20 * time.Second
+	variantFields    = 3
+)
+
+func runQueue(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, queueUsage)
+		return 2
+	}
+	switch args[0] {
+	case "run":
+		return runQueueLive(args[1:], stdout, stderr)
+	case "shadow":
+		return runQueueShadow(args[1:], stdout, stderr)
+	case "report":
+		return runQueueReport(args[1:], stdout, stderr)
+	}
+	fmt.Fprint(stderr, queueUsage)
+	return 2
+}
+
+type queueFlags struct {
+	repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
+	batch, depth                                                                int
+	poll, maxWait, duration                                                     time.Duration
+}
+
+func (q *queueFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&q.repo, "repo", "", "repository as OWNER/REPO (required)")
+	fs.StringVar(&q.base, "base", "main", "base branch the queue lands on")
+	fs.StringVar(&q.tokenEnv, "token-env", "GITHUB_TOKEN", "environment variable holding the API token")
+	fs.StringVar(&q.apiURL, "api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3)")
+	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
+	fs.StringVar(&q.label, "label", "queue", "admission label")
+	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label)")
+	fs.StringVar(&q.required, "required-checks", "", "comma list of check names that must exist and pass on a build")
+	fs.StringVar(&q.holds, "hold-labels", "hold", "comma list of labels that hold a PR")
+	fs.StringVar(&q.prefix, "ref-prefix", "buzzsaw/queue", "temporary branch prefix")
+	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
+	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
+	fs.DurationVar(&q.poll, "poll", defaultPoll, "reconcile interval")
+	fs.DurationVar(&q.maxWait, "max-wait", defaultMaxWait, "flush a short batch after its oldest PR waited this long")
+	fs.DurationVar(&q.duration, "duration", 0, "stop after this long (0 runs until interrupted)")
+}
+
+func split(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (q *queueFlags) adapter(dry bool) (*github.Forge, error) {
+	if q.repo == "" {
+		return nil, fmt.Errorf("-repo is required")
+	}
+	return github.New(github.Config{
+		BaseURL: q.apiURL, Token: os.Getenv(q.tokenEnv), Repo: q.repo, QueueLabel: q.label,
+		AdmitLabels: split(q.admit), RequiredChecks: split(q.required), HoldLabels: split(q.holds), DryRun: dry,
+	}), nil
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
+	if path == "-" {
+		return &lockedWriter{w: stdout}, func() {}, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &lockedWriter{w: f}, func() { f.Close() }, nil
+}
+
+// loop ticks q until ctx ends. Transient errors are logged and retried.
+func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
+	nextStats := time.Time{}
+	for {
+		if err := q.Tick(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "%s tick: %v\n", rec.Variant, err)
+		}
+		if now := time.Now(); !now.Before(nextStats) {
+			s := q.Stats()
+			rec.Log(obs.Event{Ev: obs.EvStats, Detail: fmt.Sprintf(
+				"inflight=%d builds=%d landed=%d ejected=%d bisects=%d invalidations=%d moved=%d",
+				q.InFlight(), s.BatchesBuilt, s.Landed, s.Ejected, s.Bisects, s.Invalidations, s.BaseMovedCount)})
+			nextStats = now.Add(statsEvery)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(poll):
+		}
+	}
+}
+
+func withDuration(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d > 0 {
+		return context.WithTimeout(ctx, d)
+	}
+	return context.WithCancel(ctx)
+}
+
+func runQueueLive(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("queue run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var qf queueFlags
+	qf.register(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	f, err := qf.adapter(false)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 2
+	}
+	w, closeFn, err := openEvents(qf.events, stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 1
+	}
+	defer closeFn()
+	rec := obs.NewRecorder(f, w, "live")
+	q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: qf.batch, Depth: qf.depth, MaxWait: qf.maxWait,
+		RefPrefix: qf.prefix, Now: time.Now})
+	ctx, stop := signalContext()
+	defer stop()
+	ctx, cancel := withDuration(ctx, qf.duration)
+	defer cancel()
+	loop(ctx, q, rec, qf.poll, stderr)
+	return 0
+}
+
+type variant struct {
+	name     string
+	b, d     int
+	failRate float64
+}
+
+// parseVariants reads "B:D:failrate" triples, for example "6:5:0,1:4:0,6:5:0.02".
+func parseVariants(s string) ([]variant, error) {
+	var out []variant
+	for _, v := range split(s) {
+		p := strings.Split(v, ":")
+		if len(p) != variantFields {
+			return nil, fmt.Errorf("variant %q: want B:D:failrate", v)
+		}
+		b, e1 := strconv.Atoi(p[0])
+		d, e2 := strconv.Atoi(p[1])
+		fr, e3 := strconv.ParseFloat(p[2], 64)
+		if e1 != nil || e2 != nil || e3 != nil || b < 1 || d < 1 || fr < 0 || fr > 1 {
+			return nil, fmt.Errorf("variant %q is invalid", v)
+		}
+		out = append(out, variant{name: fmt.Sprintf("B%dD%df%s", b, d, p[2]), b: b, d: d, failRate: fr})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no variants")
+	}
+	return out, nil
+}
+
+func runQueueShadow(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("queue shadow", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var qf queueFlags
+	qf.register(fs)
+	variants := fs.String("variants", "6:5:0,1:4:0", "comma list of B:D:failrate virtual queues")
+	ciWall := fs.Duration("ci-wall", defaultCIWall, "wall time of one virtual build")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	vs, err := parseVariants(*variants)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue shadow:", err)
+		return 2
+	}
+	f, err := qf.adapter(true)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue shadow:", err)
+		return 2
+	}
+	w, closeFn, err := openEvents(qf.events, stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue shadow:", err)
+		return 1
+	}
+	defer closeFn()
+	ctx, stop := signalContext()
+	defer stop()
+	ctx, cancel := withDuration(ctx, qf.duration)
+	defer cancel()
+	src := shadow.NewSource(f, defaultCacheTTL)
+	var wg sync.WaitGroup
+	for _, v := range vs {
+		sf := shadow.New(src, shadow.Config{CIWall: *ciWall, FailRate: v.failRate})
+		rec := obs.NewRecorder(sf, w, v.name)
+		q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: v.b, Depth: v.d, MaxWait: qf.maxWait,
+			RefPrefix: qf.prefix, Now: time.Now})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			loop(ctx, q, rec, qf.poll, stderr)
+		}()
+	}
+	wg.Wait()
+	return 0
+}
+
+func runQueueReport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("queue report", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	events := fs.String("events", "", "event log file (required)")
+	ciMin := fs.Float64("ci-minutes", defaultCIMinutes, "runner minutes of one full build")
+	repo := fs.String("repo", "", "compare with PRs actually merged in OWNER/REPO")
+	base := fs.String("base", "main", "base branch for the comparison")
+	tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "environment variable holding the API token")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *events == "" {
+		fmt.Fprintln(stderr, "queue report: -events is required")
+		return 2
+	}
+	fh, err := os.Open(*events)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue report:", err)
+		return 1
+	}
+	defer fh.Close()
+	evs, err := obs.Read(fh)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue report:", err)
+		return 1
+	}
+	var sums []obs.Summary
+	for _, v := range obs.Variants(evs) {
+		sums = append(sums, obs.Summarize(evs, v, *ciMin))
+	}
+	fmt.Fprint(stdout, obs.Markdown(sums))
+	if *repo == "" || len(evs) == 0 {
+		return 0
+	}
+	first, last := evs[0].T, evs[len(evs)-1].T
+	f := github.New(github.Config{Token: os.Getenv(*tokenEnv), Repo: *repo, DryRun: true})
+	ctx, stop := signalContext()
+	defer stop()
+	merged, err := f.MergedSince(ctx, *base, first)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue report:", err)
+		return 1
+	}
+	fmt.Fprint(stdout, compare(sums, merged, first, last))
+	return 0
+}
+
+// compare lines the virtual landings up against what was really merged.
+func compare(sums []obs.Summary, merged []github.PRInfo, first, last time.Time) string {
+	hours := last.Sub(first).Hours()
+	actual := map[int]time.Time{}
+	var inWindow int
+	for _, m := range merged {
+		if m.MergedAt.After(last) {
+			continue
+		}
+		actual[m.Number] = m.MergedAt
+		inWindow++
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nActual merges into the base in the window: %d (%.1f/hr over %.2f h)\n\n", inWindow, float64(inWindow)/hours, hours)
+	b.WriteString("| Variant | PRs landed in both | Virtual earlier | Virtual later | Median virtual minus actual | Actual TTM p50 | Actual TTM p90 |\n|---|---|---|---|---|---|---|\n")
+	for _, s := range sums {
+		var deltas, ttm []time.Duration
+		var early, late int
+		for n, l := range s.LandTimes {
+			a, ok := actual[n]
+			if !ok {
+				continue
+			}
+			d := l.Sub(a)
+			deltas = append(deltas, d)
+			if d < 0 {
+				early++
+			} else {
+				late++
+			}
+			if ad, ok := s.AdmitTimes[n]; ok && !a.Before(ad) {
+				ttm = append(ttm, a.Sub(ad))
+			}
+		}
+		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", s.Variant, len(deltas), early, late,
+			obs.Percentile(deltas, 50).Round(time.Second), obs.Percentile(ttm, 50).Round(time.Second),
+			obs.Percentile(ttm, 90).Round(time.Second))
+	}
+	return b.String()
+}
