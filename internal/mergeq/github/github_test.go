@@ -241,3 +241,52 @@ func TestHeadGreenNamedChecks(t *testing.T) {
 		t.Fatal("an absent named check must block")
 	}
 }
+
+func TestRateLimitWaitsForReset(t *testing.T) {
+	var calls int
+	reset := time.Now().Add(1 * time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix()+1, 10))
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	ctx := context.Background()
+	if _, err := g.BaseTip(ctx, "main"); err == nil {
+		t.Fatal("first call is rate limited")
+	}
+	start := time.Now()
+	if tip, err := g.BaseTip(ctx, "main"); err != nil || tip != "abc" {
+		t.Fatalf("%q %v", tip, err)
+	}
+	if time.Since(start) < 500*time.Millisecond {
+		t.Fatal("second call must wait for the reset instead of hitting the API")
+	}
+}
+
+func TestRefStatusIgnoresCancelledDuplicate(t *testing.T) {
+	runs := `[{"name":"ci-gate","status":"completed","conclusion":"success"},{"name":"ci-gate","status":"completed","conclusion":"cancelled"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if regexp.MustCompile(`/status$`).MatchString(r.URL.Path) {
+			_, _ = w.Write([]byte(`{"statuses":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"check_runs":` + runs + `}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", RequiredChecks: []string{"ci-gate"}})
+	ctx := context.Background()
+	if st, err := g.RefStatus(ctx, "r", "sha"); err != nil || st.State != forge.Success {
+		t.Fatalf("a superseded cancelled run must not fail the commit: %+v %v", st, err)
+	}
+	runs = `[{"name":"ci-gate","status":"completed","conclusion":"cancelled"}]`
+	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Pending {
+		t.Fatalf("only a cancelled run is no verdict: %+v", st)
+	}
+}

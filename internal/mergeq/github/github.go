@@ -18,7 +18,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -60,7 +62,11 @@ type Config struct {
 var ErrDryRun = errors.New("github: dry run, write refused")
 
 // Forge is the GitHub adapter.
-type Forge struct{ c Config }
+type Forge struct {
+	c     Config
+	mu    sync.Mutex
+	until time.Time // do not call the API before this: the rate limit is spent
+}
 
 // New fills defaults.
 func New(c Config) *Forge {
@@ -115,12 +121,16 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if err := g.waitRateLimit(ctx); err != nil {
+		return 0, err
+	}
 	resp, err := g.c.HTTPClient.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
+	g.noteRateLimit(resp)
 	if resp.StatusCode >= 300 {
 		msg := string(body)
 		if len(msg) > maxErrBody {
@@ -134,6 +144,53 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+const (
+	maxRateWait    = 15 * time.Minute
+	rateLimitSlack = 2 * time.Second
+)
+
+// noteRateLimit records when a spent limit resets, so every later call waits
+// instead of burning requests that can only fail.
+func (g *Forge) noteRateLimit(resp *http.Response) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return
+	}
+	var until time.Time
+	if ra, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+		until = time.Now().Add(time.Duration(ra) * time.Second)
+	} else if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			until = time.Unix(reset, 0).Add(rateLimitSlack)
+		}
+	}
+	if until.IsZero() {
+		return
+	}
+	if max := time.Now().Add(maxRateWait); until.After(max) {
+		until = max
+	}
+	g.mu.Lock()
+	if until.After(g.until) {
+		g.until = until
+	}
+	g.mu.Unlock()
+}
+
+func (g *Forge) waitRateLimit(ctx context.Context) error {
+	g.mu.Lock()
+	d := time.Until(g.until)
+	g.mu.Unlock()
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
@@ -257,16 +314,34 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			pending = true
 		}
 	}
+	// Several workflow runs can report the same check name on one commit: a
+	// stacked batch ref is created at its parent's commit, which starts (and
+	// then cancels) a second run there. A cancelled run is not a verdict.
+	type verdict struct{ ok, cancelled, running bool }
+	byName := map[string]*verdict{}
 	for _, c := range cr.CheckRuns {
 		seen[c.Name] = true
+		v := byName[c.Name]
+		if v == nil {
+			v = &verdict{}
+			byName[c.Name] = v
+		}
 		if c.Status != "completed" {
-			pending = true
+			v.running = true
 			continue
 		}
 		switch c.Conclusion {
 		case "success", "neutral", "skipped":
+			v.ok = true
+		case "cancelled":
+			v.cancelled = true
 		default:
 			return forge.Status{State: forge.Failure, Detail: c.Name + " " + c.Conclusion}, nil
+		}
+	}
+	for _, v := range byName {
+		if v.running || (!v.ok && v.cancelled) {
+			pending = true
 		}
 	}
 	for _, r := range g.c.RequiredChecks {
