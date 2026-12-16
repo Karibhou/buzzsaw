@@ -1,0 +1,806 @@
+{
+  "components": {
+    "parameters": {
+      "branch": {
+        "description": "Only PRs targeting this base branch",
+        "in": "query",
+        "name": "branch",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "max_pages": {
+        "in": "query",
+        "name": "max_pages",
+        "schema": {
+          "default": 50,
+          "type": "integer"
+        }
+      },
+      "repo": {
+        "description": "OWNER/REPO",
+        "in": "query",
+        "name": "repo",
+        "required": true,
+        "schema": {
+          "pattern": "^[^/]+/[^/]+$",
+          "type": "string"
+        }
+      },
+      "since": {
+        "description": "YYYY-MM-DD or RFC3339; default until minus 24h",
+        "in": "query",
+        "name": "since",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "until": {
+        "description": "YYYY-MM-DD or RFC3339; default now",
+        "in": "query",
+        "name": "until",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "error"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "description": "Error"
+      }
+    },
+    "schemas": {
+      "Diagnosis": {
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "heads": {
+            "type": "integer"
+          },
+          "minutes_per_head_mean": {
+            "type": "number"
+          },
+          "recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/Recommendation"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sinks": {
+            "items": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "workflow",
+                    "job"
+                  ],
+                  "type": "string"
+                },
+                "minutes_per_head": {
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "share_of_total": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "repo",
+          "sinks",
+          "recommendations"
+        ],
+        "type": "object"
+      },
+      "Issue": {
+        "properties": {
+          "body": {
+            "description": "Markdown with a hidden \u003c!-- buzzsaw:id=... --\u003e marker for dedupe.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "body",
+          "labels"
+        ],
+        "type": "object"
+      },
+      "MeasureReport": {
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "cancelled_minutes_share": {
+            "type": "number"
+          },
+          "heads": {
+            "type": "integer"
+          },
+          "job_cancel_rate": {
+            "type": "number"
+          },
+          "job_failure_rate": {
+            "type": "number"
+          },
+          "job_sinks": {
+            "items": {
+              "$ref": "#/components/schemas/Sink"
+            },
+            "type": "array"
+          },
+          "jobs": {
+            "type": "integer"
+          },
+          "jobs_per_head": {
+            "type": "number"
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "merged_prs": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "heads_per_pr_mean": {
+                "type": "number"
+              },
+              "minutes_per_pr_mean": {
+                "type": "number"
+              },
+              "minutes_per_pr_p50": {
+                "type": "number"
+              },
+              "minutes_per_pr_p90": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "minutes_per_head_mean": {
+            "type": "number"
+          },
+          "minutes_per_head_p50": {
+            "type": "number"
+          },
+          "queue_seconds": {
+            "properties": {
+              "max": {
+                "type": "number"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "p50": {
+                "type": "number"
+              },
+              "p90": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_cancel_rate": {
+            "type": "number"
+          },
+          "run_failure_rate": {
+            "type": "number"
+          },
+          "runs": {
+            "type": "integer"
+          },
+          "runs_per_head": {
+            "type": "number"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total_minutes": {
+            "type": "number"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wall_minutes_p50": {
+            "type": "number"
+          },
+          "wall_minutes_p90": {
+            "type": "number"
+          },
+          "workflow_sinks": {
+            "items": {
+              "$ref": "#/components/schemas/Sink"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Recommendation": {
+        "additionalProperties": false,
+        "description": "The contract between Buzzsaw core and any consumer (human, issue tracker, dashboard, optional agent). Produced by deterministic code. Safety is decided by safety_check.replay, never by an agent.",
+        "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "est_minutes_saved_per_head": {
+            "$ref": "#/components/schemas/saving"
+          },
+          "est_wall_minutes_saved_per_head": {
+            "$ref": "#/components/schemas/saving"
+          },
+          "evidence": {
+            "additionalProperties": false,
+            "properties": {
+              "metrics": {
+                "items": {
+                  "$ref": "#/components/schemas/metric"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "summary",
+              "metrics"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "description": "Stable: hash of repo, rule and target workflow/job.",
+            "pattern": "^bz-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "labels": {
+            "contains": {
+              "const": "buzzsaw"
+            },
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "proposed_change": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "target": {
+                "additionalProperties": false,
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "workflow": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "kind",
+              "description",
+              "target"
+            ],
+            "type": "object"
+          },
+          "rollback": {
+            "type": "string"
+          },
+          "rule": {
+            "enum": [
+              "docs-only-skip",
+              "duplicate-lanes",
+              "shard-imbalance",
+              "cancelled-waste",
+              "high-rerun-rate",
+              "retry-inflated-heads"
+            ],
+            "type": "string"
+          },
+          "safety_check": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "replay": {
+                "additionalProperties": false,
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "prs_affected": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "prs_checked": {
+                    "description": "Last N merged PRs replayed.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "status": {
+                    "enum": [
+                      "pass",
+                      "fail",
+                      "not_applicable",
+                      "insufficient_data"
+                    ],
+                    "type": "string"
+                  },
+                  "violations": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "status",
+                  "prs_checked",
+                  "prs_affected",
+                  "violations",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "description",
+              "replay"
+            ],
+            "type": "object"
+          },
+          "size": {
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rule",
+          "title",
+          "evidence",
+          "proposed_change",
+          "outcome",
+          "acceptance_criteria",
+          "est_minutes_saved_per_head",
+          "safety_check",
+          "rollback",
+          "size",
+          "labels"
+        ],
+        "title": "Buzzsaw Recommendation",
+        "type": "object"
+      },
+      "Sink": {
+        "properties": {
+          "cancelled_minutes": {
+            "type": "number"
+          },
+          "failure_rate": {
+            "type": "number"
+          },
+          "jobs": {
+            "type": "integer"
+          },
+          "mean_minutes": {
+            "type": "number"
+          },
+          "minutes_per_head": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "p50_minutes": {
+            "type": "number"
+          },
+          "p90_minutes": {
+            "type": "number"
+          },
+          "total_minutes": {
+            "type": "number"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SizeResult": {
+        "properties": {
+          "compute_cost_per_year_usd": {
+            "type": "number"
+          },
+          "heads_per_pr_without_queue": {
+            "type": "number"
+          },
+          "in_flight_prs": {
+            "type": "number"
+          },
+          "label": {
+            "const": "estimate",
+            "type": "string"
+          },
+          "lanes": {
+            "type": "integer"
+          },
+          "merge_queue": {
+            "enum": [
+              "batched",
+              "speculative_pipeline",
+              "partitioned_lanes"
+            ],
+            "type": "string"
+          },
+          "merges_landing_per_ci_wall_at_peak": {
+            "type": "number"
+          },
+          "merges_per_hr_avg": {
+            "type": "number"
+          },
+          "merges_per_hr_peak": {
+            "type": "number"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "params": {
+            "type": "object"
+          },
+          "peak_nodes": {
+            "type": "integer"
+          },
+          "peak_runners": {
+            "type": "number"
+          },
+          "queue_depth_batches": {
+            "type": "number"
+          },
+          "runner_min_per_merged_pr": {
+            "type": "number"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "today": {
+            "type": "object"
+          },
+          "without_queue_converges": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "metric": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "value",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "saving": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "type": "string"
+          },
+          "label": {
+            "enum": [
+              "estimate",
+              "measured"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "label",
+          "basis"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Read-only JSON API over buzzsaw measure, diagnose and size. Designed so a Hive dashboard panel can consume it. Every number is labeled measured or estimate.",
+    "license": {
+      "identifier": "Apache-2.0",
+      "name": "Apache-2.0"
+    },
+    "title": "Buzzsaw API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "ok"
+          }
+        },
+        "summary": "Liveness"
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document"
+          }
+        },
+        "summary": "This document"
+      }
+    },
+    "/v1/diagnose": {
+      "get": {
+        "operationId": "diagnose",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/since"
+          },
+          {
+            "$ref": "#/components/parameters/until"
+          },
+          {
+            "$ref": "#/components/parameters/branch"
+          },
+          {
+            "$ref": "#/components/parameters/max_pages"
+          },
+          {
+            "description": "Last N merged PRs used for the replay safety check.",
+            "in": "query",
+            "name": "replay_prs",
+            "schema": {
+              "default": 200,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_samples",
+            "schema": {
+              "default": 5,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "issues returns rendered issue titles and bodies; nothing is created.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "issues"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Diagnosis"
+                    },
+                    {
+                      "items": {
+                        "$ref": "#/components/schemas/Issue"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Diagnosis, or rendered issues when format=issues"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Rank minute sinks and emit recommendations"
+      }
+    },
+    "/v1/measure": {
+      "get": {
+        "operationId": "measure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/since"
+          },
+          {
+            "$ref": "#/components/parameters/until"
+          },
+          {
+            "$ref": "#/components/parameters/branch"
+          },
+          {
+            "$ref": "#/components/parameters/max_pages"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasureReport"
+                }
+              }
+            },
+            "description": "Measurement report"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Measure CI cost and latency for a repository window"
+      }
+    },
+    "/v1/size": {
+      "get": {
+        "description": "Accepts the same parameters as `buzzsaw size`, using underscores: merges_per_year, tier, peak_factor, heads_per_pr, min_per_head, runner_cpu, runner_mem_gib, node_cpu, node_mem_gib, queue_wait_min, h1, m1, m2, batch, pass_rate, utilization, node_cost_hr, ci_wall_min, stale_prob, donor_share, runners_per_node. Defaults are unverified assumptions.",
+        "operationId": "size",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "merges_per_year",
+            "schema": {
+              "default": 250000,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tier",
+            "schema": {
+              "enum": [
+                "250k",
+                "1m",
+                "5m"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SizeResult"
+                }
+              }
+            },
+            "description": "Sizing result"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Size runners, nodes, cost and merge queue for a merge rate"
+      }
+    }
+  }
+}

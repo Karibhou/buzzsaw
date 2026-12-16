@@ -1,0 +1,212 @@
+// Package server exposes measure, diagnose and size as a small read-only JSON API.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/size"
+)
+
+const (
+	// DefaultAddr binds to localhost only; the API can spend GitHub rate limit.
+	DefaultAddr    = "127.0.0.1:8088"
+	readTimeout    = 10 * time.Second
+	writeTimeout   = 10 * time.Minute
+	requestTimeout = 9 * time.Minute
+)
+
+// Backend is what the handlers call. Tests substitute a fake.
+type Backend struct {
+	Measure  func(ctx context.Context, s app.Source) (measure.Report, error)
+	Diagnose func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error)
+}
+
+// LiveBackend uses the real GitHub adapter. cacheDir may be empty.
+func LiveBackend(cacheDir string, noCache bool) Backend {
+	with := func(s app.Source) app.Source { s.CacheDir, s.NoCache = cacheDir, noCache; return s }
+	return Backend{
+		Measure: func(ctx context.Context, s app.Source) (measure.Report, error) {
+			return app.Measure(ctx, with(s), time.Now().UTC())
+		},
+		Diagnose: func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error) {
+			return app.Diagnose(ctx, with(s), time.Now().UTC(), o)
+		},
+	}
+}
+
+// New returns the HTTP handler.
+func New(b Backend) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		spec, err := Spec()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(spec)
+	})
+	mux.HandleFunc("GET /v1/measure", func(w http.ResponseWriter, r *http.Request) {
+		src, err := sourceFrom(r.URL.Query())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		rep, err := b.Measure(ctx, src)
+		respond(w, rep, err)
+	})
+	mux.HandleFunc("GET /v1/diagnose", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		src, err := sourceFrom(q)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		var opts diagnose.Options
+		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		if opts.MinSamples, err = intParam(q, "min_samples"); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		format := q.Get("format")
+		if format != "" && format != "json" && format != "issues" {
+			fail(w, http.StatusBadRequest, fmt.Errorf("unknown format %q", format))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		d, err := b.Diagnose(ctx, src, opts)
+		if err == nil && format == "issues" {
+			respond(w, d.Issues(), nil)
+			return
+		}
+		respond(w, d, err)
+	})
+	mux.HandleFunc("GET /v1/size", func(w http.ResponseWriter, r *http.Request) {
+		p, tier, err := sizeParams(r.URL.Query())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := size.Compute(p)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		res.Tier = tier
+		respond(w, res, nil)
+	})
+	return mux
+}
+
+// Serve runs the server until ctx is cancelled.
+func Serve(ctx context.Context, addr string, h http.Handler) error {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: readTimeout, WriteTimeout: writeTimeout}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+}
+
+func sourceFrom(q url.Values) (app.Source, error) {
+	s := app.Source{Repo: q.Get("repo"), Since: q.Get("since"), Until: q.Get("until"), Branch: q.Get("branch")}
+	if s.Repo == "" {
+		return s, fmt.Errorf("repo is required")
+	}
+	var err error
+	s.MaxPages, err = intParam(q, "max_pages")
+	return s, err
+}
+
+func intParam(q url.Values, name string) (int, error) {
+	v := q.Get(name)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s %q", name, v)
+	}
+	return n, nil
+}
+
+func sizeParams(q url.Values) (size.Params, string, error) {
+	merges := 250_000.0
+	if v := q.Get("merges_per_year"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return size.Params{}, "", fmt.Errorf("invalid merges_per_year %q", v)
+		}
+		merges = f
+	}
+	tier := q.Get("tier")
+	if tier == "" {
+		tier = size.TierFor(merges)
+	}
+	p, err := size.Preset(tier)
+	if err != nil {
+		return p, tier, err
+	}
+	if q.Has("merges_per_year") {
+		p.MergesPerYear = merges
+	}
+	targets := map[string]*float64{
+		"peak_factor": &p.PeakFactor, "heads_per_pr": &p.HeadsPerPR, "min_per_head": &p.MinPerHead, "runner_cpu": &p.RunnerCPU,
+		"runner_mem_gib": &p.RunnerMemGiB, "node_cpu": &p.NodeCPU, "node_mem_gib": &p.NodeMemGiB, "queue_wait_min": &p.QueueWaitMin,
+		"h1": &p.H1, "m1": &p.M1, "m2": &p.M2, "batch": &p.Batch, "pass_rate": &p.PassRate, "utilization": &p.Utilization,
+		"node_cost_hr": &p.NodeCostHr, "ci_wall_min": &p.CIWallMin, "stale_prob": &p.StaleProb, "donor_share": &p.DonorShare,
+	}
+	for name, dst := range targets {
+		if v := q.Get(name); v != "" {
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				return p, tier, fmt.Errorf("invalid %s %q", name, v)
+			}
+			*dst = f
+		}
+	}
+	if n, err := intParam(q, "runners_per_node"); err != nil {
+		return p, tier, err
+	} else if n > 0 {
+		p.RunnersPerNode = n
+	}
+	return p, tier, nil
+}
+
+func respond(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		fail(w, http.StatusBadGateway, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
