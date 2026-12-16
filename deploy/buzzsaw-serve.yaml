@@ -4,7 +4,7 @@
 #   kubectl -n <hive-namespace> create secret generic buzzsaw-github \
 #     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
 # Then set HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088 on the hive.
-# Replace the image tag with a published sha-<short> tag.
+# Image tags are published by the image workflow as sha-<short>.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-REPLACE
+          image: ghcr.io/hivecommons/buzzsaw:sha-dd76e9f
           args: ["serve", "--addr", "0.0.0.0:8088", "--cache-dir", "/cache"]
           env:
             - name: GH_TOKEN
