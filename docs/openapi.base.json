@@ -46,6 +46,27 @@
         }
       }
     },
+    "/v1/panel": {
+      "get": {
+        "operationId": "panel",
+        "summary": "One document for the Hive dashboard panel",
+        "description": "Merge rate against the 250k pace line, cost per merged PR, queue percentiles, top minute sinks and recommendation cards. Each card carries issue_url when a labeled buzzsaw issue with its id marker exists (best effort, read only). Accepts the same window and diagnose parameters as /v1/diagnose.",
+        "parameters": [
+          {"$ref": "#/components/parameters/repo"},
+          {"$ref": "#/components/parameters/since"},
+          {"$ref": "#/components/parameters/until"},
+          {"$ref": "#/components/parameters/branch"},
+          {"$ref": "#/components/parameters/max_pages"},
+          {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200}},
+          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}}
+        ],
+        "responses": {
+          "200": {"description": "Panel document", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Panel"}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "502": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/size": {
       "get": {
         "operationId": "size",
@@ -110,6 +131,24 @@
           "heads": {"type": "integer"}, "minutes_per_head_mean": {"type": "number"},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
+        }
+      },
+      "Panel": {
+        "type": "object",
+        "required": ["schema_version", "repo", "merges_per_hr", "pace", "sinks", "recommendations"],
+        "properties": {
+          "schema_version": {"type": "string"}, "repo": {"type": "string"}, "branch": {"type": "string"},
+          "since": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"},
+          "window_hours": {"type": "number"}, "heads": {"type": "integer"}, "merged_prs": {"type": "integer"},
+          "merges_per_hr": {"type": "number", "description": "Merged PRs in the window divided by window hours (measured)."},
+          "pace": {"type": "object", "properties": {"avg_per_hr": {"type": "number"}, "peak_per_hr": {"type": "number"}, "profile": {"type": "string"}}},
+          "minutes_per_merged_pr": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}}, "minutes_per_merged_pr_mean": {"type": "number"}, "heads_per_merged_pr": {"type": "number"},
+          "queue_seconds": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}},
+          "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
+          "recommendations": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "string"}, "title": {"type": "string"}, "rule": {"type": "string"}, "size": {"type": "string"},
+            "est_minutes_saved_per_head": {"type": "object", "properties": {"value": {"type": "number"}, "label": {"type": "string", "enum": ["estimate", "measured"]}}},
+            "evidence_summary": {"type": "string"}, "replay_status": {"type": "string"}, "issue_url": {"type": "string", "format": "uri"}}}}
         }
       },
       "Issue": {

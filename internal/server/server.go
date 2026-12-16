@@ -13,6 +13,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/size"
 )
 
@@ -28,6 +29,7 @@ const (
 type Backend struct {
 	Measure  func(ctx context.Context, s app.Source) (measure.Report, error)
 	Diagnose func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error)
+	Panel    func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error)
 }
 
 // LiveBackend uses the real GitHub adapter. cacheDir may be empty.
@@ -39,6 +41,9 @@ func LiveBackend(cacheDir string, noCache bool) Backend {
 		},
 		Diagnose: func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error) {
 			return app.Diagnose(ctx, with(s), time.Now().UTC(), o)
+		},
+		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+			return app.Panel(ctx, with(s), time.Now().UTC(), o)
 		},
 	}
 }
@@ -96,6 +101,27 @@ func New(b Backend) http.Handler {
 			return
 		}
 		respond(w, d, err)
+	})
+	mux.HandleFunc("GET /v1/panel", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		src, err := sourceFrom(q)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		var opts diagnose.Options
+		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		if opts.MinSamples, err = intParam(q, "min_samples"); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		p, err := b.Panel(ctx, src, opts)
+		respond(w, p, err)
 	})
 	mux.HandleFunc("GET /v1/size", func(w http.ResponseWriter, r *http.Request) {
 		p, tier, err := sizeParams(r.URL.Query())

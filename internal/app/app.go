@@ -3,7 +3,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/panel"
+	"github.com/hivecommons/buzzsaw/internal/recommend"
 )
 
 const (
@@ -144,4 +148,67 @@ func Diagnose(ctx context.Context, s Source, now time.Time, opts diagnose.Option
 	}
 	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
 	return diagnose.Diagnose(ctx, ad, runs, rep, opts)
+}
+
+const (
+	issuePerPage = 100
+	issueMaxPage = 3
+	issueLabel   = "buzzsaw"
+)
+
+// IssueLinks maps recommendation IDs to the URL of the labeled `buzzsaw`
+// issue carrying that ID marker. Read-only; an ID seen twice keeps the first
+// (most recently updated) issue.
+func IssueLinks(ctx context.Context, api ghactions.API, repo string) (map[string]string, error) {
+	links := map[string]string{}
+	for page := 1; page <= issueMaxPage; page++ {
+		var is []struct {
+			URL         string          `json:"html_url"`
+			Body        string          `json:"body"`
+			PullRequest json.RawMessage `json:"pull_request"`
+		}
+		q := url.Values{"labels": {issueLabel}, "state": {"all"}, "sort": {"updated"}, "per_page": {fmt.Sprint(issuePerPage)}, "page": {fmt.Sprint(page)}}
+		if err := api.Get(ctx, "repos/"+repo+"/issues?"+q.Encode(), &is); err != nil {
+			return links, err
+		}
+		for _, i := range is {
+			if i.PullRequest != nil {
+				continue
+			}
+			if id, ok := recommend.ExtractID(i.Body); ok {
+				if _, seen := links[id]; !seen {
+					links[id] = i.URL
+				}
+			}
+		}
+		if len(is) < issuePerPage {
+			break
+		}
+	}
+	return links, nil
+}
+
+// Panel fetches runs once and builds the dashboard panel document. Issue
+// link lookup is best effort: a failure leaves the cards without links.
+func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) (panel.Panel, error) {
+	ad, runs, since, until, err := s.Fetch(ctx, now)
+	if err != nil {
+		return panel.Panel{}, err
+	}
+	rep, err := measure.Compute(ctx, runs, ad)
+	if err != nil {
+		return panel.Panel{}, err
+	}
+	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
+	d, err := diagnose.Diagnose(ctx, ad, runs, rep, opts)
+	if err != nil {
+		return panel.Panel{}, err
+	}
+	var links map[string]string
+	if s.Adapter == nil {
+		if tok, terr := ghactions.Token(); terr == nil {
+			links, _ = IssueLinks(ctx, ghactions.NewClient(tok), s.Repo)
+		}
+	}
+	return panel.Build(rep, d, links), nil
 }

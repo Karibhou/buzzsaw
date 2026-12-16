@@ -1,0 +1,119 @@
+// Package panel shapes measure and diagnose output into the single read-only
+// document a dashboard panel renders. It is deterministic and does no I/O.
+package panel
+
+import (
+	"math"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/measure"
+)
+
+const (
+	SchemaVersion = "1"
+	// Pace line for the default 250k merges per year profile (3x peak factor).
+	PaceAvgPerHr  = 28.5
+	PacePeakPerHr = 86.0
+	// TopSinks is how many minute sinks the panel lists.
+	TopSinks = 5
+	decimals = 2
+)
+
+// Pace is the merge-rate target line.
+type Pace struct {
+	AvgPerHr  float64 `json:"avg_per_hr"`
+	PeakPerHr float64 `json:"peak_per_hr"`
+	Profile   string  `json:"profile"`
+}
+
+// Dist is a p50/p90 pair.
+type Dist struct {
+	P50 float64 `json:"p50"`
+	P90 float64 `json:"p90"`
+}
+
+// Sink is a minute sink per head.
+type Sink struct {
+	Name           string  `json:"name"`
+	Kind           string  `json:"kind"`
+	MinutesPerHead float64 `json:"minutes_per_head"`
+	Share          float64 `json:"share_of_total"`
+}
+
+// Saving is an estimated or measured saving.
+type Saving struct {
+	Value float64 `json:"value"`
+	Label string  `json:"label"`
+}
+
+// Card is one recommendation card.
+type Card struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Rule            string `json:"rule"`
+	Size            string `json:"size"`
+	MinutesSaved    Saving `json:"est_minutes_saved_per_head"`
+	EvidenceSummary string `json:"evidence_summary"`
+	ReplayStatus    string `json:"replay_status"`
+	IssueURL        string `json:"issue_url,omitempty"`
+}
+
+// Panel is the /v1/panel document.
+type Panel struct {
+	SchemaVersion       string    `json:"schema_version"`
+	Repo                string    `json:"repo"`
+	Branch              string    `json:"branch,omitempty"`
+	Since               time.Time `json:"since"`
+	Until               time.Time `json:"until"`
+	WindowHours         float64   `json:"window_hours"`
+	Heads               int       `json:"heads"`
+	MergedPRs           int       `json:"merged_prs"`
+	MergesPerHr         float64   `json:"merges_per_hr"`
+	Pace                Pace      `json:"pace"`
+	MinutesPerMergedPR  Dist      `json:"minutes_per_merged_pr"`
+	MinutesPerMergedAvg float64   `json:"minutes_per_merged_pr_mean"`
+	HeadsPerMergedPR    float64   `json:"heads_per_merged_pr"`
+	QueueSeconds        Dist      `json:"queue_seconds"`
+	Sinks               []Sink    `json:"sinks"`
+	Recommendations     []Card    `json:"recommendations"`
+}
+
+// Build assembles the panel. issueURLs maps a recommendation ID to the URL of
+// its labeled GitHub issue; it may be nil.
+func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string) Panel {
+	hours := rep.Until.Sub(rep.Since).Hours()
+	p := Panel{
+		SchemaVersion: SchemaVersion, Repo: rep.Repo, Branch: rep.Branch, Since: rep.Since, Until: rep.Until,
+		WindowHours: round(hours), Heads: rep.Heads, MergedPRs: rep.Merged.Count,
+		Pace:                Pace{AvgPerHr: PaceAvgPerHr, PeakPerHr: PacePeakPerHr, Profile: "250k"},
+		MinutesPerMergedPR:  Dist{P50: rep.Merged.MinutesPerPRP50, P90: rep.Merged.MinutesPerPRP90},
+		MinutesPerMergedAvg: rep.Merged.MinutesPerPR,
+		HeadsPerMergedPR:    rep.Merged.HeadsPerPRMean,
+		QueueSeconds:        Dist{P50: rep.QueueSeconds.P50, P90: rep.QueueSeconds.P90},
+		Sinks:               []Sink{}, Recommendations: []Card{},
+	}
+	if hours > 0 {
+		p.MergesPerHr = round(float64(rep.Merged.Count) / hours)
+	}
+	for _, s := range d.Sinks {
+		if len(p.Sinks) == TopSinks {
+			break
+		}
+		p.Sinks = append(p.Sinks, Sink{Name: s.Name, Kind: s.Kind, MinutesPerHead: s.MinutesPerHead, Share: s.Share})
+	}
+	for _, r := range d.Recommendations {
+		p.Recommendations = append(p.Recommendations, Card{
+			ID: r.ID, Title: r.Title, Rule: r.Rule, Size: r.Size,
+			MinutesSaved:    Saving{Value: r.EstMinutesSaved.Value, Label: r.EstMinutesSaved.Label},
+			EvidenceSummary: r.Evidence.Summary, ReplayStatus: r.SafetyCheck.Replay.Status,
+			IssueURL: issueURLs[r.ID],
+		})
+	}
+	return p
+}
+
+func round(f float64) float64 {
+	m := math.Pow(10, decimals)
+	return math.Round(f*m) / m
+}

@@ -276,6 +276,160 @@
         },
         "type": "object"
       },
+      "Panel": {
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "heads": {
+            "type": "integer"
+          },
+          "heads_per_merged_pr": {
+            "type": "number"
+          },
+          "merged_prs": {
+            "type": "integer"
+          },
+          "merges_per_hr": {
+            "description": "Merged PRs in the window divided by window hours (measured).",
+            "type": "number"
+          },
+          "minutes_per_merged_pr": {
+            "properties": {
+              "p50": {
+                "type": "number"
+              },
+              "p90": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "minutes_per_merged_pr_mean": {
+            "type": "number"
+          },
+          "pace": {
+            "properties": {
+              "avg_per_hr": {
+                "type": "number"
+              },
+              "peak_per_hr": {
+                "type": "number"
+              },
+              "profile": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "queue_seconds": {
+            "properties": {
+              "p50": {
+                "type": "number"
+              },
+              "p90": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "recommendations": {
+            "items": {
+              "properties": {
+                "est_minutes_saved_per_head": {
+                  "properties": {
+                    "label": {
+                      "enum": [
+                        "estimate",
+                        "measured"
+                      ],
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "evidence_summary": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "issue_url": {
+                  "format": "uri",
+                  "type": "string"
+                },
+                "replay_status": {
+                  "type": "string"
+                },
+                "rule": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sinks": {
+            "items": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "workflow",
+                    "job"
+                  ],
+                  "type": "string"
+                },
+                "minutes_per_head": {
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "share_of_total": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_hours": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "schema_version",
+          "repo",
+          "merges_per_hr",
+          "pace",
+          "sinks",
+          "recommendations"
+        ],
+        "type": "object"
+      },
       "Recommendation": {
         "additionalProperties": false,
         "description": "The contract between Buzzsaw core and any consumer (human, issue tracker, dashboard, optional agent). Produced by deterministic code. Safety is decided by safety_check.replay, never by an agent.",
@@ -756,6 +910,64 @@
           }
         },
         "summary": "Measure CI cost and latency for a repository window"
+      }
+    },
+    "/v1/panel": {
+      "get": {
+        "description": "Merge rate against the 250k pace line, cost per merged PR, queue percentiles, top minute sinks and recommendation cards. Each card carries issue_url when a labeled buzzsaw issue with its id marker exists (best effort, read only). Accepts the same window and diagnose parameters as /v1/diagnose.",
+        "operationId": "panel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/since"
+          },
+          {
+            "$ref": "#/components/parameters/until"
+          },
+          {
+            "$ref": "#/components/parameters/branch"
+          },
+          {
+            "$ref": "#/components/parameters/max_pages"
+          },
+          {
+            "in": "query",
+            "name": "replay_prs",
+            "schema": {
+              "default": 200,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_samples",
+            "schema": {
+              "default": 5,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Panel"
+                }
+              }
+            },
+            "description": "Panel document"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One document for the Hive dashboard panel"
       }
     },
     "/v1/size": {

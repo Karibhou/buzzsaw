@@ -8,10 +8,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
@@ -28,6 +30,14 @@ func fakeBackend(t *testing.T) Backend {
 			rep.Repo, rep.Backend = s.Repo, "fake"
 			o.MinSamples = 2
 			return diagnose.Diagnose(ctx, fx, fx.Runs, rep, o)
+		},
+		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+			rep, _ := measure.Compute(ctx, fx.Runs, fx)
+			rep.Repo = s.Repo
+			rep.Since, rep.Until = testutil.Epoch, testutil.Epoch.Add(2*time.Hour)
+			o.MinSamples = 2
+			d, err := diagnose.Diagnose(ctx, fx, fx.Runs, rep, o)
+			return panel.Build(rep, d, nil), err
 		},
 	}
 }
@@ -58,6 +68,14 @@ func TestEndpoints(t *testing.T) {
 				t.Errorf("no marker in %s", b)
 			}
 		}},
+		{"panel ok", "/v1/panel?repo=acme/widgets", 200, func(t *testing.T, b []byte) {
+			var p panel.Panel
+			if err := json.Unmarshal(b, &p); err != nil || p.Repo != "acme/widgets" || p.Pace.PeakPerHr != 86 || len(p.Recommendations) == 0 {
+				t.Errorf("%v %+v", err, p)
+			}
+		}},
+		{"panel needs repo", "/v1/panel", 400, nil},
+		{"panel bad min_samples", "/v1/panel?repo=a/b&min_samples=x", 400, nil},
 		{"diagnose bad format", "/v1/diagnose?repo=a/b&format=xml", 400, nil},
 		{"size default", "/v1/size", 200, func(t *testing.T, b []byte) {
 			var m map[string]any
@@ -118,7 +136,7 @@ func TestOpenAPIGolden(t *testing.T) {
 		t.Error("unrewritten $defs ref")
 	}
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
-	for _, k := range []string{"Recommendation", "metric", "saving", "Diagnosis", "MeasureReport", "SizeResult"} {
+	for _, k := range []string{"Recommendation", "metric", "saving", "Diagnosis", "MeasureReport", "SizeResult", "Panel"} {
 		if _, ok := schemas[k]; !ok {
 			t.Errorf("missing schema %s", k)
 		}

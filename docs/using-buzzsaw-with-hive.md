@@ -48,11 +48,23 @@ recommendation fired in this window.
 `buzzsaw diagnose --format issues` renders each recommendation as an issue (title,
 body, `buzzsaw` label, hidden id marker) without creating anything.
 
-## Feeding a Hive dashboard panel (v0.2)
+## Feeding a Hive dashboard panel (v0.3)
 
-`buzzsaw serve` (default 127.0.0.1:8088) exposes `GET /v1/measure`, `/v1/diagnose`
-and `/v1/size` with the same JSON as `--json`. The spec is `docs/openapi.json` and
-the recommendation schema is `docs/recommendation-schema.json`.
+`buzzsaw serve` (default 127.0.0.1:8088) exposes `GET /v1/measure`, `/v1/diagnose`,
+`/v1/size` and `/v1/panel`. The panel endpoint returns one document: merges per hour
+against the 250k pace line (28.5 avg, 86 peak), minutes and heads per merged PR,
+queue p50 and p90, the top five minute sinks per head, and recommendation cards.
+A card has `issue_url` when a `buzzsaw` labeled issue with the matching hidden id
+marker exists (read only, best effort). The spec is `docs/openapi.json` and the
+recommendation schema is `docs/recommendation-schema.json`.
+
+Hive reads `/v1/panel` through its own backend and caches the result; see the Hive
+docs for the opt-in setting. Example:
+
+```
+buzzsaw serve &
+curl 'http://127.0.0.1:8088/v1/panel?repo=hivecommons/hive&branch=v6'
+```
 
 ## Limits
 
