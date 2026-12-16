@@ -107,6 +107,9 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, fetchWorkers)
 	budget := int64(jobBudget())
+	if q.JobBudget != nil {
+		budget = int64(*q.JobBudget)
+	}
 	var spent atomic.Int64
 	a.Estimated.Store(0)
 	for i := range runs {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,5 +150,49 @@ func TestOpenAPIGolden(t *testing.T) {
 	want, err := os.ReadFile("../../docs/openapi.json")
 	if err != nil || string(want) != string(spec) {
 		t.Fatalf("docs/openapi.json is stale; run UPDATE_GOLDEN=1 go test ./internal/server (err=%v)", err)
+	}
+}
+
+func TestPanelCacheServesWarmingThenCached(t *testing.T) {
+	release := make(chan struct{})
+	var calls, quick atomic.Int32
+	b := Backend{Panel: func(ctx context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+		calls.Add(1)
+		if s.JobBudget != nil && *s.JobBudget == 0 {
+			quick.Add(1)
+			return panel.Panel{Repo: s.Repo, MergedPRs: 3}, nil
+		}
+		<-release
+		return panel.Panel{Repo: s.Repo, MergedPRs: 5}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	get := func() panel.Panel {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+		var p panel.Panel
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != 200 {
+			t.Fatalf("code=%d err=%v body=%s", rec.Code, err, rec.Body.String())
+		}
+		return p
+	}
+	if p := get(); p.State != "warming" {
+		t.Fatalf("first request state=%q, want warming", p.State)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var p panel.Panel
+	for p = get(); p.State == "warming" && time.Now().Before(deadline); p = get() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p.State != "fresh" || p.Phase != "quick" || p.MergedPRs != 3 || !p.Refreshing || p.ComputedAt == nil {
+		t.Fatalf("quick pass not served while deepening: %+v", p)
+	}
+	close(release)
+	for p = get(); p.Phase != "full" && time.Now().Before(deadline); p = get() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p.Phase != "full" || p.MergedPRs != 5 || p.Refreshing || calls.Load() != 2 || quick.Load() != 1 {
+		t.Fatalf("full pass: %+v calls=%d", p, calls.Load())
 	}
 }

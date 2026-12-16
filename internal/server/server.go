@@ -49,7 +49,11 @@ func LiveBackend(cacheDir string, noCache bool) Backend {
 }
 
 // New returns the HTTP handler.
-func New(b Backend) http.Handler {
+func New(b Backend, opts ...Option) http.Handler {
+	var pc *panelCache
+	for _, o := range opts {
+		o(&pc)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
@@ -116,6 +120,10 @@ func New(b Backend) http.Handler {
 		}
 		if opts.MinSamples, err = intParam(q, "min_samples"); err != nil {
 			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		if pc != nil {
+			respond(w, pc.get(b, q.Encode(), src, opts), nil)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)

@@ -72,6 +72,8 @@ type Query struct {
 	Until    time.Time
 	Branch   string // base branch of the PR; empty means any
 	MaxPages int
+	// JobBudget overrides the per-refresh job-fetch budget when non-nil; 0 uses run-level timing only.
+	JobBudget *int
 }
 
 // PullRequest is the merge state of a PR.

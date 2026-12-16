@@ -32,9 +32,11 @@ type Source struct {
 	Until    string
 	Branch   string
 	MaxPages int
-	CacheDir string
-	NoCache  bool
-	Backend  string // "github-actions" (default)
+	// JobBudget overrides the adapter job-fetch budget when non-nil.
+	JobBudget *int
+	CacheDir  string
+	NoCache   bool
+	Backend   string // "github-actions" (default)
 	// Adapter overrides adapter construction; used by tests.
 	Adapter ci.Adapter
 }
@@ -121,7 +123,7 @@ func (s Source) Fetch(ctx context.Context, now time.Time) (ci.Adapter, []ci.Run,
 	if err != nil {
 		return nil, nil, since, until, err
 	}
-	runs, err := ad.ListRuns(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch, MaxPages: s.MaxPages})
+	runs, err := ad.ListRuns(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch, MaxPages: s.MaxPages, JobBudget: s.JobBudget})
 	return ad, runs, since, until, err
 }
 

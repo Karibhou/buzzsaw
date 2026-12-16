@@ -289,11 +289,18 @@
           "branch": {
             "type": "string"
           },
+          "computed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "heads": {
             "type": "integer"
           },
           "heads_per_merged_pr": {
             "type": "number"
+          },
+          "last_error": {
+            "type": "string"
           },
           "merged_prs": {
             "type": "integer"
@@ -333,6 +340,14 @@
               }
             },
             "type": "object"
+          },
+          "phase": {
+            "description": "quick uses run-level timing only; full adds per-job data under the job budget.",
+            "enum": [
+              "quick",
+              "full"
+            ],
+            "type": "string"
           },
           "queue_seconds": {
             "properties": {
@@ -390,6 +405,9 @@
             },
             "type": "array"
           },
+          "refreshing": {
+            "type": "boolean"
+          },
           "repo": {
             "type": "string"
           },
@@ -423,6 +441,15 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "state": {
+            "description": "Served from a background-refreshed cache; warming means no result yet.",
+            "enum": [
+              "warming",
+              "fresh",
+              "stale"
+            ],
+            "type": "string"
           },
           "until": {
             "format": "date-time",

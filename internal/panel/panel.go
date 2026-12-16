@@ -86,6 +86,12 @@ type Panel struct {
 	QueueSeconds       Dist   `json:"queue_seconds"`
 	Sinks              []Sink `json:"sinks"`
 	Recommendations    []Card `json:"recommendations"`
+	// Serving metadata set by the cached /v1/panel handler.
+	State      string     `json:"state,omitempty"` // warming, fresh or stale
+	Phase      string     `json:"phase,omitempty"` // quick (run-level timing only) or full
+	ComputedAt *time.Time `json:"computed_at,omitempty"`
+	Refreshing bool       `json:"refreshing,omitempty"`
+	LastError  string     `json:"last_error,omitempty"`
 }
 
 // Build assembles the panel. issueURLs maps a recommendation ID to the URL of
