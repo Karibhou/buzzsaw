@@ -217,3 +217,27 @@ func TestDryRunRefusesWrites(t *testing.T) {
 		t.Fatalf("%d writes reached the server", writes)
 	}
 }
+
+func TestHeadGreenNamedChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if regexp.MustCompile(`/status$`).MatchString(r.URL.Path) {
+			_, _ = w.Write([]byte(`{"statuses":[{"context":"DCO","state":"success"},{"context":"tide","state":"pending"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"check_runs":[{"name":"gate","status":"completed","conclusion":"success"},
+			{"name":"build","status":"completed","conclusion":"failure"},
+			{"name":"gate","status":"completed","conclusion":"skipped"}]}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	ctx := context.Background()
+	if ok, err := g.HeadGreen(ctx, "sha", []string{"gate", "DCO"}); err != nil || !ok {
+		t.Fatalf("gate and DCO are green, unrelated failures must not matter: %v %v", ok, err)
+	}
+	if ok, _ := g.HeadGreen(ctx, "sha", []string{"gate", "build"}); ok {
+		t.Fatal("a failing named check must block")
+	}
+	if ok, _ := g.HeadGreen(ctx, "sha", []string{"missing"}); ok {
+		t.Fatal("an absent named check must block")
+	}
+}

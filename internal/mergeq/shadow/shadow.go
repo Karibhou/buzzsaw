@@ -26,13 +26,17 @@ import (
 type Reader interface {
 	forge.Forge
 	PRInfo(ctx context.Context, number int) (github.PRInfo, error)
+	HeadGreen(ctx context.Context, sha string, names []string) (bool, error)
 }
 
 // Source shares one cached read-only view among any number of variants.
 type Source struct {
 	in  Reader
 	ttl time.Duration
-	now func() time.Time
+	// HeadChecks, when set, replaces the all-checks gate on PR heads with
+	// these named checks.
+	HeadChecks []string
+	now        func() time.Time
 
 	mu       sync.Mutex
 	cands    []forge.PR
@@ -62,11 +66,21 @@ func (s *Source) Candidates(ctx context.Context, base string) ([]forge.PR, error
 	out := []forge.PR{}
 	for _, p := range prs {
 		if !s.green[p.HeadSHA] {
-			st, err := s.in.RefStatus(ctx, "", p.HeadSHA)
-			if err != nil {
-				return nil, err
+			isGreen := false
+			if len(s.HeadChecks) > 0 {
+				g, err := s.in.HeadGreen(ctx, p.HeadSHA, s.HeadChecks)
+				if err != nil {
+					return nil, err
+				}
+				isGreen = g
+			} else {
+				st, err := s.in.RefStatus(ctx, "", p.HeadSHA)
+				if err != nil {
+					return nil, err
+				}
+				isGreen = st.State == forge.Success
 			}
-			if st.State != forge.Success {
+			if !isGreen {
 				continue
 			}
 			s.green[p.HeadSHA] = true

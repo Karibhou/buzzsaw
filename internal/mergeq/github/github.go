@@ -381,3 +381,63 @@ func (g *Forge) MergedSince(ctx context.Context, base string, since time.Time) (
 	}
 	return out, nil
 }
+
+const maxCheckPages = 5
+
+// HeadGreen reports whether every named check (a commit status context or a
+// check run name) has at least one success and none failing on sha. It is for
+// admission gates on PR heads that carry many unrelated or optional checks.
+func (g *Forge) HeadGreen(ctx context.Context, sha string, names []string) (bool, error) {
+	ok := map[string]bool{}
+	bad := map[string]bool{}
+	var cs struct {
+		Statuses []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+		} `json:"statuses"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/status?per_page="+fmt.Sprint(perPage), nil, &cs); err != nil {
+		return false, err
+	}
+	for _, s := range cs.Statuses {
+		switch s.State {
+		case "success":
+			ok[s.Context] = true
+		default:
+			bad[s.Context] = true
+		}
+	}
+	for page := 1; page <= maxCheckPages; page++ {
+		var cr struct {
+			CheckRuns []struct {
+				Name       string `json:"name"`
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+		}
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-runs?per_page=%d&page=%d", sha, perPage, page), nil, &cr); err != nil {
+			return false, err
+		}
+		for _, c := range cr.CheckRuns {
+			switch {
+			case c.Status != "completed":
+				bad[c.Name] = true
+			case c.Conclusion == "success" || c.Conclusion == "neutral":
+				ok[c.Name] = true
+			case c.Conclusion == "skipped" || c.Conclusion == "cancelled":
+				// An earlier attempt or an unused path; another run of the name decides.
+			default:
+				bad[c.Name] = true
+			}
+		}
+		if len(cr.CheckRuns) < perPage {
+			break
+		}
+	}
+	for _, n := range names {
+		if !ok[n] || bad[n] {
+			return false, nil
+		}
+	}
+	return true, nil
+}

@@ -211,6 +211,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	var qf queueFlags
 	qf.register(fs)
 	variants := fs.String("variants", "6:5:0,1:4:0", "comma list of B:D:failrate virtual queues")
+	headChecks := fs.String("head-checks", "", "comma list of check names that must be green on a PR head (default: every check)")
 	ciWall := fs.Duration("ci-wall", defaultCIWall, "wall time of one virtual build")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -236,6 +237,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := withDuration(ctx, qf.duration)
 	defer cancel()
 	src := shadow.NewSource(f, defaultCacheTTL)
+	src.HeadChecks = split(*headChecks)
 	var wg sync.WaitGroup
 	for _, v := range vs {
 		sf := shadow.New(src, shadow.Config{CIWall: *ciWall, FailRate: v.failRate})

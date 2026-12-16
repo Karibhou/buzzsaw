@@ -39,6 +39,8 @@ func (r *reader) RefStatus(context.Context, string, string) (forge.Status, error
 	return forge.Status{State: forge.Success}, nil
 }
 
+func (r *reader) HeadGreen(context.Context, string, []string) (bool, error) { return true, nil }
+
 func (r *reader) PRInfo(_ context.Context, n int) (github.PRInfo, error) {
 	return github.PRInfo{Number: n, State: "closed", Merged: r.gone[n]}, nil
 }
