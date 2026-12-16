@@ -4,19 +4,19 @@ runs per head, jobs per head                   1.6, 3.8
 runner minutes per head (mean, p50)            23.8, 26.0
 wall minutes (p50, p90)                        10.0, 25.0
 queue seconds (p50, p90, max)                  10, 40, 60 (n=19)
-job failure rate, cancel rate                  5.00%, 11.00%
-run failure rate, cancel rate                  13.00%, 13.00%
-cancelled share of minutes                     7.0%
+job failure rate, cancel rate                  5.26%, 10.53%
+run failure rate, cancel rate                  12.50%, 12.50%
+cancelled share of minutes                     6.7%
 merged PRs                                     3
 heads per merged PR (mean)                     1.33
 runner minutes per MERGED PR (mean, p50, p90)  32, 33, 36
 
 Top workflows by minutes per head:
-  21.4  tests   (n=17, p50 6.0 m, p90 10.0 m, fail 6.0%)
+  21.4  tests   (n=17, p50 6.0 m, p90 10.0 m, fail 5.9%)
   2.4   docker  (n=2, p50 6.0 m, p90 6.0 m, fail 0.0%)
 
 Top jobs by minutes per head:
-  11.0  tests / unit (1)  (n=6, p50 10.0 m, p90 12.0 m, fail 17.0%)
+  11.0  tests / unit (1)  (n=6, p50 10.0 m, p90 12.0 m, fail 16.7%)
   8.0   tests / unit (2)  (n=5, p50 10.0 m, p90 10.0 m, fail 0.0%)
   2.4   docker / build    (n=2, p50 6.0 m, p90 6.0 m, fail 0.0%)
   2.4   tests / lint      (n=6, p50 2.0 m, p90 2.0 m, fail 0.0%)

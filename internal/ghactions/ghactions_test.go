@@ -121,3 +121,22 @@ func TestClientRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestAttributePRsFallback(t *testing.T) {
+	api := &fakeAPI{routes: map[string]string{
+		"repos/o/r/actions/runs?": `{"workflow_runs":[
+		 {"id":1,"name":"t","head_sha":"a","head_branch":"feat","head_repository":{"full_name":"fork/r"},"created_at":"2026-12-02T00:00:00Z"},
+		 {"id":2,"name":"t","head_sha":"b","head_branch":"feat","head_repository":{"full_name":"fork/r"},"created_at":"2026-12-09T00:00:00Z"},
+		 {"id":3,"name":"t","head_sha":"c","head_branch":"other","head_repository":{"full_name":"fork/r"},"created_at":"2026-12-02T00:00:00Z"}]}`,
+		"repos/o/r/actions/runs/": `{"jobs":[]}`,
+		"repos/o/r/pulls?":        `[{"number":9,"state":"closed","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-05T00:00:00Z","closed_at":"2026-12-05T00:00:00Z","merged_at":"2026-12-05T00:00:00Z","base":{"ref":"main"},"head":{"ref":"feat","repo":{"full_name":"fork/r"}}}]`,
+	}}
+	runs, err := New("o/r", api, nil).ListRuns(context.Background(), ci.Query{Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run 2 is after the PR closed (branch name reuse) and run 3 has another branch.
+	if len(runs) != 1 || runs[0].ID != 1 || runs[0].PRs[0].Number != 9 {
+		t.Fatalf("unexpected: %+v", runs)
+	}
+}

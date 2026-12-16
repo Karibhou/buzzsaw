@@ -42,12 +42,16 @@ func (a *Adapter) Name() string { return "github-actions" }
 func (a *Adapter) Repo() string { return a.repo }
 
 type apiRun struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	Conclusion   string    `json:"conclusion"`
-	HeadSHA      string    `json:"head_sha"`
-	RunAttempt   int       `json:"run_attempt"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Conclusion string    `json:"conclusion"`
+	HeadSHA    string    `json:"head_sha"`
+	RunAttempt int       `json:"run_attempt"`
+	CreatedAt  time.Time `json:"created_at"`
+	HeadBranch string    `json:"head_branch"`
+	HeadRepo   struct {
+		FullName string `json:"full_name"`
+	} `json:"head_repository"`
 	PullRequests []struct {
 		Number int `json:"number"`
 		Base   struct {
@@ -121,6 +125,9 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 		}
 	}
 
+	if err := a.attributePRs(ctx, out, runs, q); err != nil {
+		return nil, err
+	}
 	if q.Branch == "" {
 		return out, nil
 	}
@@ -215,4 +222,89 @@ func (a *Adapter) PullRequestFiles(ctx context.Context, number int) ([]string, e
 	}
 	a.cache.Save(key, files)
 	return files, nil
+}
+
+const maxPRPages = 50
+
+type prEntry struct {
+	number    int
+	base      string
+	created   time.Time
+	closed    time.Time // zero while open
+	mergedAt  *time.Time
+	updatedAt time.Time
+}
+
+// attributePRs fills Run.PRs for runs whose payload has no pull_requests, which
+// GitHub leaves empty for fork PRs and many others. It lists PRs once and
+// matches by head repository and branch within the PR's lifetime.
+func (a *Adapter) attributePRs(ctx context.Context, out []ci.Run, raw []apiRun, q ci.Query) error {
+	need := false
+	for _, r := range out {
+		if len(r.PRs) == 0 {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return nil
+	}
+	idx := map[string][]prEntry{}
+	for page := 1; page <= maxPRPages; page++ {
+		var d []struct {
+			Number    int        `json:"number"`
+			State     string     `json:"state"`
+			CreatedAt time.Time  `json:"created_at"`
+			UpdatedAt time.Time  `json:"updated_at"`
+			ClosedAt  *time.Time `json:"closed_at"`
+			MergedAt  *time.Time `json:"merged_at"`
+			Base      struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+			Head struct {
+				Ref  string `json:"ref"`
+				Repo *struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"`
+			} `json:"head"`
+		}
+		path := fmt.Sprintf("repos/%s/pulls?state=all&sort=updated&direction=desc&per_page=%d&page=%d", a.repo, perPage, page)
+		if err := a.api.Get(ctx, path, &d); err != nil {
+			return err
+		}
+		stop := false
+		for _, p := range d {
+			if !q.Since.IsZero() && p.UpdatedAt.Before(q.Since) {
+				stop = true
+				continue
+			}
+			if p.State == "closed" {
+				a.cache.Save(fmt.Sprintf("pr/%s/%d", a.repo, p.Number), ci.PullRequest{Number: p.Number, Merged: p.MergedAt != nil})
+			}
+			if p.Head.Repo == nil {
+				continue
+			}
+			e := prEntry{number: p.Number, base: p.Base.Ref, created: p.CreatedAt, mergedAt: p.MergedAt, updatedAt: p.UpdatedAt}
+			if p.ClosedAt != nil {
+				e.closed = *p.ClosedAt
+			}
+			key := p.Head.Repo.FullName + ":" + p.Head.Ref
+			idx[key] = append(idx[key], e)
+		}
+		if stop || len(d) < perPage {
+			break
+		}
+	}
+	for i := range out {
+		if len(out[i].PRs) > 0 {
+			continue
+		}
+		for _, e := range idx[raw[i].HeadRepo.FullName+":"+raw[i].HeadBranch] {
+			if out[i].CreatedAt.Before(e.created) || (!e.closed.IsZero() && out[i].CreatedAt.After(e.closed)) {
+				continue
+			}
+			out[i].PRs = append(out[i].PRs, ci.PRRef{Number: e.number, BaseRef: e.base})
+		}
+	}
+	return nil
 }

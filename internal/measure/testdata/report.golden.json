@@ -20,11 +20,11 @@
     "max": 60,
     "n": 19
   },
-  "job_failure_rate": 0.05,
-  "job_cancel_rate": 0.11,
-  "run_failure_rate": 0.13,
-  "run_cancel_rate": 0.13,
-  "cancelled_minutes_share": 0.07,
+  "job_failure_rate": 0.0526,
+  "job_cancel_rate": 0.1053,
+  "run_failure_rate": 0.125,
+  "run_cancel_rate": 0.125,
+  "cancelled_minutes_share": 0.0672,
   "merged_prs": {
     "count": 3,
     "heads_per_pr_mean": 1.33,
@@ -41,7 +41,7 @@
       "mean_minutes": 6.29,
       "p50_minutes": 6,
       "p90_minutes": 10,
-      "failure_rate": 0.06,
+      "failure_rate": 0.0588,
       "cancelled_minutes": 8
     },
     {
@@ -66,7 +66,7 @@
       "mean_minutes": 9.17,
       "p50_minutes": 10,
       "p90_minutes": 12,
-      "failure_rate": 0.17,
+      "failure_rate": 0.1667,
       "cancelled_minutes": 4
     },
     {

@@ -16,6 +16,8 @@ const (
 	prWorkers = 8
 	label     = "measured"
 	decimals  = 2
+	// rateDecimals keeps rates such as 0.0123 readable as percentages.
+	rateDecimals = 4
 )
 
 // Dist is a latency distribution.
@@ -332,16 +334,20 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 func round(r *Report) {
 	f := func(p *float64) { *p = stats.Round(*p, decimals) }
 	for _, p := range []*float64{&r.RunsPerHead, &r.JobsPerHead, &r.MinutesPerHead, &r.MinutesPerHeadP50, &r.TotalMinutes, &r.WallMinutesP50, &r.WallMinutesP90,
-		&r.QueueSeconds.P50, &r.QueueSeconds.P90, &r.QueueSeconds.Max, &r.JobFailureRate, &r.JobCancelRate, &r.RunFailureRate, &r.RunCancelRate, &r.CancelledShare,
+		&r.QueueSeconds.P50, &r.QueueSeconds.P90, &r.QueueSeconds.Max,
 		&r.Merged.HeadsPerPRMean, &r.Merged.MinutesPerPR, &r.Merged.MinutesPerPRP50, &r.Merged.MinutesPerPRP90} {
 		f(p)
+	}
+	for _, p := range []*float64{&r.JobFailureRate, &r.JobCancelRate, &r.RunFailureRate, &r.RunCancelRate, &r.CancelledShare} {
+		*p = stats.Round(*p, rateDecimals)
 	}
 	for _, list := range [][]Sink{r.Workflows, r.JobSinks} {
 		for i := range list {
 			s := &list[i]
-			for _, p := range []*float64{&s.TotalMinutes, &s.MinutesPerHead, &s.MeanMinutes, &s.P50Minutes, &s.P90Minutes, &s.FailureRate, &s.CancelMinutes} {
+			for _, p := range []*float64{&s.TotalMinutes, &s.MinutesPerHead, &s.MeanMinutes, &s.P50Minutes, &s.P90Minutes, &s.CancelMinutes} {
 				f(p)
 			}
+			s.FailureRate = stats.Round(s.FailureRate, rateDecimals)
 		}
 	}
 }
