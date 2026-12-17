@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -30,13 +32,14 @@ Run "buzzsaw queue <sub> -h" for flags.
 `
 
 const (
-	defaultPoll      = 30 * time.Second
-	defaultMaxWait   = 2 * time.Minute
-	defaultCIWall    = 12 * time.Minute
-	defaultCIMinutes = 135.0
-	statsEvery       = time.Minute
-	defaultCacheTTL  = 20 * time.Second
-	variantFields    = 3
+	defaultPoll          = 30 * time.Second
+	defaultMaxWait       = 2 * time.Minute
+	defaultCIWall        = 12 * time.Minute
+	defaultCIMinutes     = 135.0
+	statsEvery           = time.Minute
+	defaultCacheTTL      = 20 * time.Second
+	variantFields        = 3
+	metricsHeaderTimeout = 5 * time.Second
 )
 
 func runQueue(args []string, stdout, stderr io.Writer) int {
@@ -60,8 +63,9 @@ type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
 	exclude                                                                                string
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
-	allowForks                                                                             bool
-	batch, depth                                                                           int
+	allowForks, adaptive, parallel                                                         bool
+	tier, metricsAddr                                                                      string
+	batch, depth, minBatch                                                                 int
 	poll, maxWait, duration                                                                time.Duration
 }
 
@@ -84,6 +88,11 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the token for github-actions, gitlab or a tekton bearer token (default: the forge token)")
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
+	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch and -depth override it; see docs/design-merge-queue.md for what is simulated")
+	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
+	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
+	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
+	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics on this address (for example :9102)")
 	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
 	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
 	fs.DurationVar(&q.poll, "poll", defaultPoll, "reconcile interval")
@@ -109,6 +118,52 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
 		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
+}
+
+// queueConfig applies -tier, then explicit -batch and -depth, then the tuning flags.
+func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (mergeq.Config, error) {
+	cfg := mergeq.Config{Base: q.base, BatchSize: q.batch, Depth: q.depth, MaxWait: q.maxWait, RefPrefix: q.prefix,
+		Now: time.Now, Trigger: trig, AdaptiveBatch: q.adaptive, MinBatch: q.minBatch, ParallelBisect: q.parallel}
+	if q.tier == "" {
+		return cfg, nil
+	}
+	t, err := mergeq.TierByName(q.tier)
+	if err != nil {
+		return cfg, err
+	}
+	if !t.LivePossible {
+		return cfg, fmt.Errorf("tier %s cannot run live: %s", t.Name, t.Status)
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	b, d := cfg.BatchSize, cfg.Depth
+	cfg = t.Apply(cfg)
+	if set["batch"] {
+		cfg.BatchSize = b
+	}
+	if set["depth"] {
+		cfg.Depth = d
+	}
+	return cfg, nil
+}
+
+// serveMetrics exposes the queue's counters until ctx ends.
+func serveMetrics(ctx context.Context, addr string, q *mergeq.Queue, stderr io.Writer) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		q.Snapshot().WritePrometheus(w, "")
+	})
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(stderr, "metrics:", err)
+		}
+	}()
 }
 
 func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
@@ -218,12 +273,19 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	}
 	defer closeFn()
 	rec := obs.NewRecorder(f, w, "live")
-	q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: qf.batch, Depth: qf.depth, MaxWait: qf.maxWait,
-		RefPrefix: qf.prefix, Now: time.Now, Trigger: trig})
+	cfg, err := qf.queueConfig(fs, trig)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 2
+	}
+	q := mergeq.New(rec, cfg)
 	ctx, stop := signalContext()
 	defer stop()
 	ctx, cancel := withDuration(ctx, qf.duration)
 	defer cancel()
+	if qf.metricsAddr != "" {
+		serveMetrics(ctx, qf.metricsAddr, q, stderr)
+	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0
 }

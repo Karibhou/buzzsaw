@@ -137,6 +137,24 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				t.Fatalf("landed PR still queued: %v", got)
 			}
 		}},
+		{"ListRefsFindsTempBranchesWhenSupported", func(t *testing.T, h Harness) {
+			l, ok := h.Forge.(forge.RefLister)
+			if !ok {
+				t.Skip("adapter does not list branches")
+			}
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			if _, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/lr-1", tip, sorted(h)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := l.ListRefs(ctx, "buzzsaw/queue/")
+			if err != nil || len(got) != 1 || got[0] != "buzzsaw/queue/lr-1" {
+				t.Fatalf("ListRefs = %v, %v", got, err)
+			}
+			if got, _ := l.ListRefs(ctx, "other/"); len(got) != 0 {
+				t.Fatalf("prefix must filter, got %v", got)
+			}
+		}},
 		{"DequeueRemovesAdmissionAndComments", func(t *testing.T, h Harness) {
 			h.AddQueuedPR(1, map[string]string{"a": "1"})
 			if err := h.Forge.Comment(ctx, 1, "hello"); err != nil {

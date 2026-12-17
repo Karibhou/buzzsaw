@@ -8,6 +8,7 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -384,6 +385,20 @@ func (f *Forge) DeleteRef(_ context.Context, name string) error {
 	defer f.mu.Unlock()
 	delete(f.refs, name)
 	return nil
+}
+
+// ListRefs returns branch names with the prefix, sorted.
+func (f *Forge) ListRefs(_ context.Context, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for n := range f.refs {
+		if strings.HasPrefix(n, prefix) {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (f *Forge) Comment(_ context.Context, number int, body string) error {

@@ -478,6 +478,21 @@ func (g *Forge) DeleteRef(ctx context.Context, name string) error {
 	return err
 }
 
+// ListRefs returns branch names that start with prefix.
+func (g *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	var refs []struct {
+		Ref string `json:"ref"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, "/git/matching-refs/heads/"+prefix, nil, &refs); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, strings.TrimPrefix(r.Ref, refPrefix))
+	}
+	return out, nil
+}
+
 func (g *Forge) Comment(ctx context.Context, number int, body string) error {
 	_, err := g.do(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": body}, nil)
 	return err

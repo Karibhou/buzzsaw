@@ -94,3 +94,10 @@ type Forge interface {
 type Notifier interface {
 	Wake() <-chan struct{}
 }
+
+// RefLister is optional: a forge that can list branches lets the queue delete
+// temporary branches left by a crashed run on start.
+type RefLister interface {
+	// ListRefs returns branch names that start with prefix.
+	ListRefs(ctx context.Context, prefix string) ([]string, error)
+}

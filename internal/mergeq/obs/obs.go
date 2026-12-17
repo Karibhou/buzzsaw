@@ -146,6 +146,14 @@ func (r *Recorder) FastForward(ctx context.Context, base, sha string) error {
 	return err
 }
 
+// ListRefs passes through when the wrapped forge can list branches.
+func (r *Recorder) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	if l, ok := r.Forge.(forge.RefLister); ok {
+		return l.ListRefs(ctx, prefix)
+	}
+	return nil, nil
+}
+
 func (r *Recorder) DeleteRef(ctx context.Context, name string) error {
 	err := r.Forge.DeleteRef(ctx, name)
 	r.mu.Lock()

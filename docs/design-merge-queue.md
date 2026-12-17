@@ -126,11 +126,26 @@ harnesses and a real-host smoke tier remain open.
 
 ### 6. Tiers (per `buzzsaw-plan`)
 
-| Tier | Offered load | Queue shape | Notes |
+Tiers are config presets (`-tier NAME`, `mergeq.TierByName`); explicit `-batch` and `-depth` override them.
+Every number below is **simulated** on the fake forge. Nothing at 1M or 5M has been run against a real host.
+
+| Preset | Offered load | Shape | Status |
 |---|---|---|---|
-| 250k/yr | 28.5/hr avg, 86/hr peak | one lane, B=6, D=5 (simulated 80/hr, 0.24 builds per merge) | v0 |
-| 1M/yr | 114 avg, 342 peak | one lane, deeper speculation (D about 11) and B about 8; bisect fan-out; failure-aware batch size | needs the planned improvements below |
-| 5M/yr | 571 avg, 1,712 peak | about 20 partitioned lanes (path or CODEOWNERS), each a 250k lane, plus an integration lane; lanes target separate integration branches | partitioning is a policy layer over many `Queue` instances |
+| `250k` | 28.5/hr avg, 86/hr peak | one lane, B=6, D=5 | simulated 80/hr at 1% bad; usable live |
+| `1m` | 114 avg, 342 peak | one lane, B=8, D=11 | simulated; holds 342/hr only at about 0% post-CI failures, so not a 1M answer |
+| `1m-lanes` | 342 peak | 4 lanes of the 250k preset, split by PR number | simulated; keeps up at 1% bad, falls behind at 3%; library only (`NewPartitioned`) |
+| `5m` | 571 avg, 1,712 peak | 20 lanes of the 250k preset | simulated; keeps up at 1% bad, falls behind at 3%; library only |
+
+Lane limits: routing is by PR number only (path or CODEOWNERS routing needs file lists the forge contract lacks).
+There is no integration lane that merges lane branches into the trunk, so lanes model throughput, not a complete 5M design.
+Each lane gets its own base and temp-ref prefix (`<prefix>/<lane>`).
+
+Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
+`-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-metrics-addr` (Prometheus text at `/metrics`).
+Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
+(fake and GitHub) has leftovers from a crashed run deleted. Forgejo, Gitea and GitLab do not list refs yet, so an
+operator must delete orphans there. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
+so ordering falls back to priority, then PR number.
 
 ## Simulation (v0, `go test ./internal/mergeq -run Simulate -v`)
 
@@ -145,13 +160,27 @@ PR-level CI (the failures the queue exists to catch), 30 s tick:
 At a 3% post-CI failure rate the same queue falls to about 50 merges/hr: each bad PR
 costs about log2(B) build cycles of isolation and discards everything stacked behind it.
 Keeping post-CI failures near 1% (green PR checks required before admission, flaky-test
-quarantine) matters more than any queue tuning. Planned: parallel isolation of bisect halves,
-failure-aware B (halve on red, grow on green), per-lane culprit memory.
+quarantine) matters more than any queue tuning.
+
+Tier simulations (`BUZZSAW_SIM_TIERS=1 go test ./internal/mergeq -run SimulateTiers -v`, about 1.5 min, seed 86, all simulated):
+
+| Config | Load | Bad rate | Result |
+|---|---|---|---|
+| 250k B6 D5 | 86/hr | 1% | 80.3 merges/hr, p90 73 min |
+| 250k B6 D5 | 86/hr | 3% | 50.3 merges/hr, p90 2 h 11 |
+| 250k + parallel bisect | 86/hr | 1% / 3% | p90 59 min / 56.3 merges/hr, p90 1 h 35 |
+| 250k + adaptive batch | 86/hr | 1% | no gain (more builds per merge) |
+| 1m B8 D11, one lane | 342/hr | 0% | 316 merges/hr, p90 13 min |
+| 1m B8 D11, one lane | 342/hr | 0.2% / 0.5% / 1% / 3% | about 213-233 / 118-124 / 85 / 47 merges/hr |
+| 4 lanes of 250k | 342/hr | 1% / 3% | keeps up, p90 about 1 h 58 / 54 unmerged after a 6 h drain |
+| 20 lanes of 250k | 1,712/hr | 1% / 3% | keeps up, p90 about 2 h / 206 unmerged |
+
+Parallel bisect and adaptive batch did not help at 342/hr. Stacked speculation means one red batch discards everything behind it.
 
 ## Running it
 
 ```
-buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-batch 6 -depth 5] -events queue.jsonl
+buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
 buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -admit-labels lgtm,approved -variants 6:5:0,1:4:0,6:5:0.02 -ci-wall 12m -events shadow.jsonl
 buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
 ```

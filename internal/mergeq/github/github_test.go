@@ -28,6 +28,7 @@ func mock(f *fake.Forge) http.Handler {
 		refGet  = re(`/git/ref/heads/(.+)`)
 		refs    = re(`/git/refs`)
 		refMut  = re(`/git/refs/heads/(.+)`)
+		matches = re(`/git/matching-refs/heads/(.+)`)
 		merges  = re(`/merges`)
 		status  = re(`/commits/([0-9a-f]+)/status`)
 		checks  = re(`/commits/([0-9a-f]+)/check-runs`)
@@ -55,6 +56,13 @@ func mock(f *fake.Forge) http.Handler {
 				return
 			}
 			out(w, 200, map[string]any{"object": map[string]string{"sha": sha}})
+		case r.Method == "GET" && matches.MatchString(p):
+			names, _ := f.ListRefs(context.Background(), matches.FindStringSubmatch(p)[1])
+			var list []map[string]string
+			for _, n := range names {
+				list = append(list, map[string]string{"ref": "refs/heads/" + n})
+			}
+			out(w, 200, list)
 		case r.Method == "POST" && refs.MatchString(p):
 			name := s("ref")[len("refs/heads/"):]
 			if !f.CreateRef(name, s("sha")) {

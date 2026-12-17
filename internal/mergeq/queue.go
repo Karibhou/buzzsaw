@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -39,6 +41,19 @@ type Config struct {
 	RefPrefix string
 	Now       func() time.Time
 	Trigger   citrigger.Trigger
+
+	// AdaptiveBatch shrinks the batch target by half when a multi-member batch
+	// goes red and grows it by one for each batch that lands, between MinBatch
+	// and BatchSize. It spends fewer builds on isolation while the base is flaky.
+	AdaptiveBatch bool
+	MinBatch      int // floor for AdaptiveBatch (default 1)
+	// ParallelBisect builds both halves of a red batch at once on the base tip,
+	// so a green half can land while the red half is still being isolated. A
+	// green half that is not first costs one rebuild once the other lands.
+	ParallelBisect bool
+	// RunID makes temporary branch names unique per process so a restart never
+	// collides with branches left by a crashed run. Defaults to the start time.
+	RunID string
 }
 
 // Stats are cumulative counters.
@@ -49,6 +64,9 @@ type Stats struct {
 	Bisects        int
 	Invalidations  int // batches discarded because inputs changed
 	BaseMovedCount int
+	RedBatches     int // builds that finished red
+	GreenBatches   int // builds that finished green and landed
+	OrphansRemoved int // temporary branches from an earlier run deleted at start
 }
 
 type batch struct {
@@ -57,11 +75,19 @@ type batch struct {
 	parent  string
 	members []forge.PR
 	fixed   bool // membership frozen by a bisect
+	// isolated batches are built on the base tip, not on the batch before them.
+	isolated bool
 }
 
 // Queue is not safe for concurrent Tick calls.
 type Queue struct {
+	mu       sync.Mutex
 	cfg      Config
+	curB     int // current batch target (AdaptiveBatch)
+	cleaned  bool
+	queued   int
+	held     int
+	oldest   time.Time
 	f        forge.Forge
 	pipeline []*batch
 	fixed    [][]forge.PR
@@ -84,17 +110,34 @@ func New(f forge.Forge, cfg Config) *Queue {
 	if cfg.Trigger == nil {
 		cfg.Trigger = citrigger.Noop{}
 	}
-	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}}
+	if cfg.MinBatch <= 0 {
+		cfg.MinBatch = 1
+	}
+	if cfg.MinBatch > cfg.BatchSize {
+		cfg.MinBatch = cfg.BatchSize
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.RunID == "" {
+		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
+	}
+	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, curB: cfg.BatchSize}
 }
 
 // Stats returns the counters.
-func (q *Queue) Stats() Stats { return q.stats }
+func (q *Queue) Stats() Stats { return q.Snapshot().Stats }
 
 // InFlight returns the number of batches currently building.
-func (q *Queue) InFlight() int { return len(q.pipeline) }
+func (q *Queue) InFlight() int { return q.Snapshot().InFlight }
 
 // Tick runs one reconcile pass. Call it on every wake-up and on a timer.
 func (q *Queue) Tick(ctx context.Context) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := q.cleanOrphans(ctx); err != nil {
+		return err
+	}
 	queued, err := q.f.ListQueued(ctx, q.cfg.Base)
 	if err != nil {
 		return err
@@ -119,6 +162,7 @@ func (q *Queue) Tick(ctx context.Context) error {
 		}
 	}
 
+	q.observe(byNum, now)
 	if err := q.validate(ctx, byNum); err != nil {
 		return err
 	}
@@ -128,14 +172,16 @@ func (q *Queue) Tick(ctx context.Context) error {
 	return q.fill(ctx, byNum)
 }
 
-// validate drops every batch from the first one whose inputs changed.
+// validate drops every batch from the first one whose inputs changed. An
+// isolated batch stands alone: only it is dropped.
 func (q *Queue) validate(ctx context.Context, byNum map[int]forge.PR) error {
 	tip, err := q.f.BaseTip(ctx, q.cfg.Base)
 	if err != nil {
 		return err
 	}
-	for i, b := range q.pipeline {
-		bad := i == 0 && b.parent != tip
+	for i := 0; i < len(q.pipeline); {
+		b := q.pipeline[i]
+		bad := b.parent != tip && (b.isolated || i == 0)
 		if bad {
 			q.stats.BaseMovedCount++
 		}
@@ -145,10 +191,29 @@ func (q *Queue) validate(ctx context.Context, byNum map[int]forge.PR) error {
 				bad = true
 			}
 		}
-		if bad {
+		switch {
+		case !bad:
+			i++
+		case b.isolated:
+			if err := q.dropIsolated(ctx, i); err != nil {
+				return err
+			}
+		default:
 			return q.invalidateFrom(ctx, i)
 		}
 	}
+	return nil
+}
+
+// dropIsolated deletes the isolated batch at i and returns its group to the front.
+func (q *Queue) dropIsolated(ctx context.Context, i int) error {
+	b := q.pipeline[i]
+	if err := q.f.DeleteRef(ctx, b.name); err != nil {
+		return err
+	}
+	q.stats.Invalidations++
+	q.fixed = append([][]forge.PR{b.members}, q.fixed...)
+	q.pipeline = append(q.pipeline[:i], q.pipeline[i+1:]...)
 	return nil
 }
 
@@ -169,7 +234,25 @@ func (q *Queue) invalidateFrom(ctx context.Context, i int) error {
 	return nil
 }
 
+// land fast-forwards a green batch, tells its PRs and removes its branch.
+func (q *Queue) land(ctx context.Context, b *batch, byNum map[int]forge.PR) error {
+	if err := q.f.FastForward(ctx, q.cfg.Base, b.sha); err != nil {
+		return err
+	}
+	for _, m := range b.members {
+		_ = q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha)))
+		delete(byNum, m.Number)
+	}
+	q.stats.Landed += len(b.members)
+	q.stats.GreenBatches++
+	q.growBatch()
+	return q.f.DeleteRef(ctx, b.name)
+}
+
 func (q *Queue) advance(ctx context.Context, byNum map[int]forge.PR) error {
+	if len(q.pipeline) > 0 && q.pipeline[0].isolated {
+		return q.advanceIsolated(ctx, byNum)
+	}
 	for len(q.pipeline) > 0 {
 		b := q.pipeline[0]
 		st, err := q.f.RefStatus(ctx, b.name, b.sha)
@@ -180,21 +263,11 @@ func (q *Queue) advance(ctx context.Context, byNum map[int]forge.PR) error {
 		case forge.Pending:
 			return nil
 		case forge.Success:
-			if err := q.f.FastForward(ctx, q.cfg.Base, b.sha); err != nil {
+			if err := q.land(ctx, b, byNum); err != nil {
 				if errors.Is(err, forge.ErrBaseMoved) {
 					q.stats.BaseMovedCount++
 					return q.invalidateFrom(ctx, 0)
 				}
-				return err
-			}
-			for _, m := range b.members {
-				_ = q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha)))
-			}
-			for _, m := range b.members {
-				delete(byNum, m.Number)
-			}
-			q.stats.Landed += len(b.members)
-			if err := q.f.DeleteRef(ctx, b.name); err != nil {
 				return err
 			}
 			q.pipeline = q.pipeline[1:]
@@ -213,7 +286,58 @@ func (q *Queue) advance(ctx context.Context, byNum map[int]forge.PR) error {
 	return nil
 }
 
+// advanceIsolated settles every finished isolated batch, in any order: each is
+// built on the base tip, so a green one lands while a red sibling is isolated.
+func (q *Queue) advanceIsolated(ctx context.Context, byNum map[int]forge.PR) error {
+	for i := 0; i < len(q.pipeline); {
+		b := q.pipeline[i]
+		st, err := q.f.RefStatus(ctx, b.name, b.sha)
+		if err != nil {
+			return err
+		}
+		switch st.State {
+		case forge.Pending:
+			i++
+		case forge.Failure:
+			if err := q.f.DeleteRef(ctx, b.name); err != nil {
+				return err
+			}
+			q.pipeline = append(q.pipeline[:i], q.pipeline[i+1:]...)
+			if err := q.bisect(ctx, b, st.Detail, byNum); err != nil {
+				return err
+			}
+		case forge.Success:
+			tip, err := q.f.BaseTip(ctx, q.cfg.Base)
+			if err != nil {
+				return err
+			}
+			if b.parent != tip {
+				if err := q.dropIsolated(ctx, i); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := q.land(ctx, b, byNum); err != nil {
+				if errors.Is(err, forge.ErrBaseMoved) {
+					q.stats.BaseMovedCount++
+					if err := q.dropIsolated(ctx, i); err != nil {
+						return err
+					}
+					continue
+				}
+				return err
+			}
+			q.pipeline = append(q.pipeline[:i], q.pipeline[i+1:]...)
+		}
+	}
+	return nil
+}
+
 func (q *Queue) bisect(ctx context.Context, b *batch, detail string, byNum map[int]forge.PR) error {
+	q.stats.RedBatches++
+	if len(b.members) > 1 {
+		q.shrinkBatch()
+	}
 	if len(b.members) == 1 {
 		delete(byNum, b.members[0].Number)
 		return q.eject(ctx, b.members[0].Number, "CI failed on this PR alone: "+detail)
@@ -232,16 +356,21 @@ func (q *Queue) eject(ctx context.Context, n int, reason string) error {
 
 func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 	for len(q.pipeline) < q.cfg.Depth {
+		isolate := q.cfg.ParallelBisect && len(q.fixed) > 0
+		if len(q.pipeline) > 0 && q.pipeline[0].isolated != isolate {
+			return nil // never mix stacked and isolated batches
+		}
 		members := q.nextMembers(byNum)
 		if members.len() == 0 {
 			return nil
 		}
-		parent, err := q.parent(ctx)
+		isolate = isolate && members.fixed
+		parent, err := q.parent(ctx, isolate)
 		if err != nil {
 			return err
 		}
 		q.seq++
-		name := fmt.Sprintf("%s/%d", q.cfg.RefPrefix, q.seq)
+		name := fmt.Sprintf("%s/%s-%d", q.cfg.RefPrefix, q.cfg.RunID, q.seq)
 		sha, err := q.f.CreateTempRef(ctx, name, parent, members.list)
 		var ce *forge.ConflictError
 		if errors.As(err, &ce) {
@@ -270,13 +399,13 @@ func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 			_ = q.f.DeleteRef(ctx, name)
 			return err
 		}
-		q.pipeline = append(q.pipeline, &batch{name: name, sha: sha, parent: parent, members: members.list, fixed: members.fixed})
+		q.pipeline = append(q.pipeline, &batch{name: name, sha: sha, parent: parent, members: members.list, fixed: members.fixed, isolated: isolate})
 	}
 	return nil
 }
 
-func (q *Queue) parent(ctx context.Context) (string, error) {
-	if n := len(q.pipeline); n > 0 {
+func (q *Queue) parent(ctx context.Context, isolated bool) (string, error) {
+	if n := len(q.pipeline); n > 0 && !isolated {
 		return q.pipeline[n-1].sha, nil
 	}
 	return q.f.BaseTip(ctx, q.cfg.Base)
@@ -334,8 +463,9 @@ func (q *Queue) nextMembers(byNum map[int]forge.PR) picked {
 		}
 		return a.Number < b.Number
 	})
-	if len(pool) > q.cfg.BatchSize {
-		pool = pool[:q.cfg.BatchSize]
+	target := q.batchTarget()
+	if len(pool) > target {
+		pool = pool[:target]
 	}
 	oldest := pool[0].EnqueuedAt
 	for _, p := range pool {
@@ -344,7 +474,7 @@ func (q *Queue) nextMembers(byNum map[int]forge.PR) picked {
 		}
 	}
 	hotfix := pool[0].Priority > 0
-	if len(pool) < q.cfg.BatchSize && !hotfix && q.cfg.Now().Sub(oldest) < q.cfg.MaxWait {
+	if len(pool) < target && !hotfix && q.cfg.Now().Sub(oldest) < q.cfg.MaxWait {
 		return picked{}
 	}
 	return picked{list: pool}
@@ -366,4 +496,66 @@ func short(sha string) string {
 		return sha[:n]
 	}
 	return sha
+}
+
+// batchTarget is the batch size to build now.
+func (q *Queue) batchTarget() int {
+	if q.cfg.AdaptiveBatch {
+		return q.curB
+	}
+	return q.cfg.BatchSize
+}
+
+func (q *Queue) shrinkBatch() { q.adjustBatch(max(q.cfg.MinBatch, q.curB/2)) }
+
+func (q *Queue) growBatch() { q.adjustBatch(min(q.cfg.BatchSize, q.curB+1)) }
+
+func (q *Queue) adjustBatch(to int) {
+	if q.cfg.AdaptiveBatch {
+		q.curB = to
+	}
+}
+
+// cleanOrphans deletes temporary branches a crashed earlier run left under this
+// queue's prefix. Only forges that can list branches support it; others leave
+// them for an operator.
+func (q *Queue) cleanOrphans(ctx context.Context) error {
+	if q.cleaned {
+		return nil
+	}
+	l, ok := q.f.(forge.RefLister)
+	if !ok {
+		q.cleaned = true
+		return nil
+	}
+	names, err := l.ListRefs(ctx, q.cfg.RefPrefix+"/")
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := q.f.DeleteRef(ctx, n); err != nil {
+			return err
+		}
+		q.stats.OrphansRemoved++
+	}
+	q.cleaned = true
+	return nil
+}
+
+// observe records the pool shape for Snapshot.
+func (q *Queue) observe(byNum map[int]forge.PR, now time.Time) {
+	q.queued, q.held, q.oldest = 0, 0, time.Time{}
+	for _, p := range byNum {
+		if p.Hold {
+			q.held++
+			continue
+		}
+		q.queued++
+		if q.oldest.IsZero() || p.EnqueuedAt.Before(q.oldest) {
+			q.oldest = p.EnqueuedAt
+		}
+	}
+	if !q.oldest.IsZero() && q.oldest.After(now) {
+		q.oldest = now
+	}
 }
