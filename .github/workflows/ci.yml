@@ -18,4 +18,11 @@ jobs:
       - name: Lint (gofmt, vet)
         run: make lint
       - name: Test
-        run: go test -p 2 -race ./...
+        run: go test -p 2 -race -covermode=atomic -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: |
+          echo "Total statement coverage (measured): $(go tool cover -func=coverage.out | tail -n 1 | awk '{print $3}')" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
