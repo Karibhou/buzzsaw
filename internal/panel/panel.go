@@ -9,6 +9,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
 const (
@@ -19,8 +20,9 @@ const (
 	PaceAvgPerHr  = 28.5
 	PacePeakPerHr = 86.0
 	// TopSinks is how many minute sinks the panel lists.
-	TopSinks = 5
-	decimals = 2
+	TopSinks         = 5
+	decimals         = 2
+	coverageDecimals = 3
 )
 
 // Pace is the merge-rate target line.
@@ -102,7 +104,7 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 	hours := rep.Until.Sub(rep.Since).Hours()
 	p := Panel{
 		SchemaVersion: SchemaVersion, Repo: rep.Repo, Branch: rep.Branch, Since: rep.Since, Until: rep.Until,
-		WindowHours: round(hours), Heads: rep.Heads, MergedPRs: rep.Merged.Count,
+		WindowHours: stats.Round(hours, decimals), Heads: rep.Heads, MergedPRs: rep.Merged.Count,
 		Pace:                Pace{AvgPerHr: PaceAvgPerHr, PeakPerHr: PacePeakPerHr, Profile: "250k"},
 		MinutesPerMergedPR:  Dist{P50: rep.Merged.MinutesPerPRP50, P90: rep.Merged.MinutesPerPRP90},
 		MinutesPerMergedAvg: rep.Merged.MinutesPerPR,
@@ -111,7 +113,7 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 		Sinks:               []Sink{}, Recommendations: []Card{},
 	}
 	if hours > 0 {
-		p.MergesPerHr = round(float64(rep.Merged.Count) / hours)
+		p.MergesPerHr = stats.Round(float64(rep.Merged.Count)/hours, decimals)
 	}
 	for _, s := range d.Sinks {
 		if len(p.Sinks) == TopSinks {
@@ -130,11 +132,6 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 	return p
 }
 
-func round(f float64) float64 {
-	m := math.Pow(10, decimals)
-	return math.Round(f*m) / m
-}
-
 // WithCoverage records how many merged PRs the API saw in the window and flags
 // low attribution so a dashboard card can warn that the counts undercount.
 func (p *Panel) WithCoverage(seen int) {
@@ -148,11 +145,11 @@ func (p *Panel) WithCoverage(seen int) {
 	if seen > p.MergedPRs {
 		p.MergedPRs = seen
 		if h := p.Until.Sub(p.Since).Hours(); h > 0 {
-			p.MergesPerHr = round(float64(seen) / h)
+			p.MergesPerHr = stats.Round(float64(seen)/h, decimals)
 		}
 	}
 	c := math.Min(1, float64(attributed)/float64(seen))
-	c = math.Round(c*1000) / 1000
+	c = stats.Round(c, coverageDecimals)
 	p.AttributionCoverage = &c
 	if c < MinAttributionCoverage {
 		p.AttributionWarning = fmt.Sprintf("only %d of %d merged PRs in the window had runs to attribute; per-PR averages cover that subset", attributed, seen)

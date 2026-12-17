@@ -1,3 +1,7 @@
 module github.com/hivecommons/buzzsaw
 
 go 1.24
+
+tool github.com/mibk/dupl
+
+require github.com/mibk/dupl v1.1.0 // indirect

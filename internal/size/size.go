@@ -9,6 +9,8 @@ package size
 import (
 	"fmt"
 	"math"
+
+	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
 // Calendar and conversion constants.
@@ -261,7 +263,7 @@ func today(p Params, peak float64, rpn int) Today {
 }
 
 func roundResult(r *Result) {
-	rd := func(x *float64, n int) { p := math.Pow10(n); *x = math.Round(*x*p) / p }
+	rd := func(x *float64, n int) { *x = stats.Round(*x, n) }
 	for _, x := range []*float64{&r.MergesPerHrAvg, &r.MergesPerHrPk, &r.MergeIntervalS.Avg, &r.MergeIntervalS.Peak, &r.InFlightPRs, &r.QueueDepth, &r.BatchIntervalMin, &r.BisectK, &r.Stage1Min, &r.Stage2Min, &r.RPerMergedPR, &r.PeakRunners, &r.OwnedRunners, &r.AvgRunners, &r.LandingsPerWall, &r.HeadsNoQueue, &r.Today.RPerMergedPR, &r.Today.PeakRunners} {
 		rd(x, 2)
 	}

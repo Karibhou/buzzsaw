@@ -16,5 +16,6 @@ fmt:
 lint:
 	@test -z "$$(gofmt -s -l .)" || (gofmt -s -l . && echo "gofmt needed" && exit 1)
 	go vet ./...
+	go run ./tools/checkdupl
 
 check: build lint test
