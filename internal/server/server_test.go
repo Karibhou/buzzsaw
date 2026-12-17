@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -113,6 +114,35 @@ func TestEndpoints(t *testing.T) {
 				tc.check(t, rec.Body.Bytes())
 			}
 		})
+	}
+}
+
+func TestRepoEndpointsRejectInvalidRepo(t *testing.T) {
+	// A zero-value backend makes any accidental dispatch fail the test.
+	h := New(Backend{})
+	tests := []struct {
+		name string
+		repo string
+	}{
+		{"missing", ""},
+		{"missing owner", "/widgets"},
+		{"missing name", "acme/"},
+		{"extra segment", "acme/widgets/archive"},
+		{"punctuation", "acme/widgets:preview"},
+		{"double dot", "acme/widgets..preview"},
+		{"single dot", "acme/."},
+	}
+	for _, endpoint := range []string{"/v1/measure", "/v1/diagnose", "/v1/panel", "/v1/unstick"} {
+		for _, tc := range tests {
+			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
+				target := endpoint + "?repo=" + url.QueryEscape(tc.repo)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("code %d want %d: %s", rec.Code, http.StatusBadRequest, rec.Body)
+				}
+			})
+		}
 	}
 }
 

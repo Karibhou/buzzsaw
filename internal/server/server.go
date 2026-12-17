@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
@@ -25,6 +27,9 @@ const (
 	writeTimeout   = 10 * time.Minute
 	requestTimeout = 9 * time.Minute
 )
+
+// repoPattern limits repo to two GitHub path segments before it reaches an adapter.
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
 
 // Backend is what the handlers call. Tests substitute a fake.
 type Backend struct {
@@ -138,8 +143,8 @@ func New(b Backend, opts ...Option) http.Handler {
 	mux.HandleFunc("GET /v1/unstick", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		uq := UnstickQuery{Repo: q.Get("repo"), Base: q.Get("base"), Profile: q.Get("profile")}
-		if uq.Repo == "" {
-			fail(w, http.StatusBadRequest, fmt.Errorf("repo is required"))
+		if err := validateRepo(uq.Repo); err != nil {
+			fail(w, http.StatusBadRequest, err)
 			return
 		}
 		if uq.Base == "" {
@@ -191,12 +196,22 @@ func Serve(ctx context.Context, addr string, h http.Handler) error {
 
 func sourceFrom(q url.Values) (app.Source, error) {
 	s := app.Source{Repo: q.Get("repo"), Since: q.Get("since"), Until: q.Get("until"), Branch: q.Get("branch")}
-	if s.Repo == "" {
-		return s, fmt.Errorf("repo is required")
+	if err := validateRepo(s.Repo); err != nil {
+		return s, err
 	}
 	var err error
 	s.MaxPages, err = intParam(q, "max_pages")
 	return s, err
+}
+
+func validateRepo(repo string) error {
+	if repo == "" {
+		return fmt.Errorf("repo is required")
+	}
+	if !repoPattern.MatchString(repo) || strings.Contains(repo, "..") || strings.HasSuffix(repo, "/.") {
+		return fmt.Errorf("repo must be OWNER/REPO")
+	}
+	return nil
 }
 
 func intParam(q url.Values, name string) (int, error) {
