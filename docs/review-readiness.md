@@ -62,6 +62,8 @@ buzzsaw loop      --repo OWNER/REPO --hive-url https://HIVE_HOST
 BUZZSAW_HIVE_URL=https://HIVE_HOST buzzsaw serve      # adds review to /v1/panel
 ```
 
+The hive token is optional. Set it in the `BUZZSAW_HIVE_TOKEN` environment variable (the default name) when the hive requires a bearer token. `queue run` accepts `--hive-token-env VAR` to read a different variable; `loop` and `serve` always read `BUZZSAW_HIVE_TOKEN`.
+
 Off by default: with no URL, behaviour is unchanged. Rollout is a recommendation: run
 `queue shadow` with the URL first, watch `review_pending` and `review_throttled`, then
 set it on the live queue.
