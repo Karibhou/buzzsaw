@@ -22,7 +22,7 @@ bin/buzzsaw queue shadow --repo OWNER/REPO --base main
 bin/buzzsaw unstick  --repo OWNER/REPO --profile hive     # read-only PR backlog triage
 ```
 
-`queue` has three subcommands: `run` (live adapter, temporary branches; `--forge github|forgejo|gitea`), `shadow` (virtual queues, read-only against a live repo) and `report` (summarise an event log). See `docs/design-merge-queue.md`.
+`queue` has three subcommands: `run` (live adapter, temporary branches; `--forge github|forgejo|gitea|gitlab`), `shadow` (virtual queues, read-only against a live repo) and `report` (summarise an event log). See `docs/design-merge-queue.md`.
 
 `unstick` classifies why open PRs are not merging (infra-stale, own-trivial, real failure, conflict, needs-human) and plans paced batches; read-only by default, `--apply` runs only allowlisted actions behind a kill switch. See `docs/unstick.md`.
 
@@ -35,7 +35,7 @@ Every command takes `--json` for machine output. `serve` exposes the same JSON o
 | `github` (default) | github.com, GitHub Enterprise | yes | yes |
 | `forgejo` | Forgejo, Codeberg | yes | not yet |
 | `gitea` | Gitea | yes | not yet |
-| `gitlab` | GitLab | planned | not yet |
+| `gitlab` | GitLab | yes | not yet |
 
 Self-hosted: `--api-url` or `BUZZSAW_FORGE_URL`. See `docs/forges.md`.
 

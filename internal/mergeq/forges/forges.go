@@ -10,6 +10,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/gitlab"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 )
 
@@ -26,7 +27,7 @@ const (
 const URLEnv = "BUZZSAW_FORGE_URL"
 
 // Names lists the accepted values of --forge.
-func Names() []string { return []string{GitHub, Forgejo, Gitea} }
+func Names() []string { return []string{GitHub, Forgejo, Gitea, GitLab} }
 
 // Options are the forge-independent settings.
 type Options struct {
@@ -46,6 +47,8 @@ func DefaultTokenEnv(name string) string {
 		return "FORGEJO_TOKEN"
 	case Gitea:
 		return "GITEA_TOKEN"
+	case GitLab:
+		return "GITLAB_TOKEN"
 	}
 	return "GITHUB_TOKEN"
 }
@@ -75,6 +78,8 @@ func Open(o Options) (forge.Forge, error) {
 		}
 		return forgejo.New(forgejo.Config{Kind: strings.ToLower(o.Forge), BaseURL: url, Token: o.Token, Repo: o.Repo,
 			Labels: o.Labels, DryRun: o.DryRun}), nil
+	case GitLab:
+		return gitlab.New(gitlab.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, Labels: o.Labels, DryRun: o.DryRun}), nil
 	}
 	return nil, fmt.Errorf("unknown forge %q (want one of %s)", o.Forge, strings.Join(Names(), ", "))
 }

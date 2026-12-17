@@ -59,24 +59,14 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		issueLd = re(`/issues/(\d+)/labels/(\d+)`)
 		labels  = re(`/labels`)
 	)
-	out := func(code int, v any) {
-		w.WriteHeader(code)
-		if v != nil {
-			_ = json.NewEncoder(w).Encode(v)
-		}
-	}
+	out := func(code int, v any) { forgetest.WriteJSON(w, code, v) }
 	p := r.URL.Path
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	s := func(k string) string { v, _ := body[k].(string); return v }
 	switch {
 	case r.Method == "GET" && branch.MatchString(p):
-		sha, ok := m.f.RefSHA(branch.FindStringSubmatch(p)[1])
-		if !ok {
-			out(404, nil)
-			return
-		}
-		out(200, map[string]any{"commit": map[string]string{"id": sha}})
+		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
 	case r.Method == "POST" && p == apiRoot+"/branches":
 		from := s("old_ref_name")
 		if sha, ok := m.f.RefSHA(from); ok {
@@ -88,13 +78,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(201, nil)
 	case r.Method == "DELETE" && branch.MatchString(p):
-		name := branch.FindStringSubmatch(p)[1]
-		if _, ok := m.f.RefSHA(name); !ok {
-			out(404, nil)
-			return
-		}
-		_ = m.f.DeleteRef(context.Background(), name)
-		out(204, nil)
+		forgetest.ServeDeleteBranch(w, m.f, branch.FindStringSubmatch(p)[1])
 	case r.Method == "POST" && pulls.MatchString(p):
 		head, _ := m.f.RefSHA(s("head"))
 		tip, _ := m.f.RefSHA(s("base"))

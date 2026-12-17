@@ -2,6 +2,8 @@
 // Every adapter shares it so label semantics are identical on every forge.
 package policy
 
+import "github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+
 const (
 	DefaultQueueLabel  = "queue"
 	DefaultFailedLabel = "queue/failed"
@@ -62,4 +64,9 @@ func (l Labels) Evaluate(names []string, draft bool) Verdict {
 	}
 	v.Admitted = queued && !have[l.Failed]
 	return v
+}
+
+// PR builds the queue entry for an admitted change request.
+func (v Verdict) PR(number int, headSHA string) forge.PR {
+	return forge.PR{Number: number, HeadSHA: headSHA, Hold: v.Hold, Priority: v.Priority}
 }

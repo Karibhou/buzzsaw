@@ -147,7 +147,7 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 				names[i] = l.Name
 			}
 			if v := f.c.Labels.Evaluate(names, p.Draft || isWIP(p.Title)); v.Admitted {
-				out = append(out, forge.PR{Number: p.Number, HeadSHA: p.Head.SHA, Hold: v.Hold, Priority: v.Priority})
+				out = append(out, v.PR(p.Number, p.Head.SHA))
 			}
 		}
 		if len(prs) < pageSize {

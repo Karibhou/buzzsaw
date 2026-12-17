@@ -4,7 +4,9 @@ package forgetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"sort"
 	"testing"
 	"time"
@@ -174,5 +176,33 @@ func FakeHarness(f *fake.Forge, adapter forge.Forge, now *time.Time) Harness {
 		ExternalPush: func(files map[string]string) { f.ExternalPush("main", files) },
 		FinishCI:     func() { *now = now.Add(time.Hour) },
 		Merged:       func(n int) bool { return f.Merged(n, "main") },
+	}
+}
+
+// ServeBranch answers a "get branch" call for a host mock: {"commit":{"id":sha}}.
+func ServeBranch(w http.ResponseWriter, f *fake.Forge, name string) {
+	sha, ok := f.RefSHA(name)
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]string{"id": sha}})
+}
+
+// ServeDeleteBranch answers a "delete branch" call: 204, or 404 when absent.
+func ServeDeleteBranch(w http.ResponseWriter, f *fake.Forge, name string) {
+	if _, ok := f.RefSHA(name); !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_ = f.DeleteRef(context.Background(), name)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// WriteJSON writes a status code and an optional JSON body for a host mock.
+func WriteJSON(w http.ResponseWriter, code int, v any) {
+	w.WriteHeader(code)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
 	}
 }
