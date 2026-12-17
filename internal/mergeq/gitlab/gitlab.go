@@ -39,6 +39,14 @@ const (
 	scratchTitle  = "buzzsaw: "
 	shaDisplayLen = 12
 	defaultAPI    = "https://gitlab.com/api/v4"
+	// mergeabilityPolls bounds the wait for GitLab's asynchronous check.
+	mergeabilityPolls = 60
+	statusMergeable   = "mergeable"
+	statusConflict    = "conflict"
+	statusNeedRebase  = "need_rebase"
+	statusChecking    = "checking"
+	statusUnchecked   = "unchecked"
+	statusPreparing   = "preparing"
 )
 
 // Config selects the project. BaseURL is the API root, for example
@@ -162,8 +170,11 @@ func (f *Forge) isAncestor(ctx context.Context, anc, desc string) (bool, error) 
 }
 
 // mergeScratch lands commit sha into target through a scratch branch and merge
-// request. conflict is true when GitLab refuses the merge.
-func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string) (conflict bool, err error) {
+// request. conflict is true when GitLab refuses the merge. With rebase set, a
+// request that is not a fast-forward is rebased onto target first, which GitLab
+// requires under the "Fast-forward merge" method to add a second member to a
+// batch; landing on the base never rebases, so an untested commit cannot land.
+func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, rebase bool) (conflict bool, err error) {
 	if in, err := f.contains(ctx, target, sha); err != nil || in {
 		return false, err
 	}
@@ -179,9 +190,13 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string) (co
 		map[string]any{"source_branch": scratch, "target_branch": target, "title": scratchTitle + title}, &mr); err != nil {
 		return false, err
 	}
+	head, conflict, err := f.prepareMerge(ctx, mr.IID, rebase)
+	if err != nil || conflict {
+		return conflict, err
+	}
 	path := fmt.Sprintf("/merge_requests/%d/merge", mr.IID)
 	for attempt := 0; ; attempt++ {
-		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": sha}, nil)
+		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": head}, nil)
 		st := restclient.Status(err)
 		refused := st == http.StatusMethodNotAllowed || st == http.StatusNotAcceptable
 		if !refused || attempt >= mergeRetries {
@@ -195,12 +210,73 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string) (co
 	}
 }
 
+type mrState struct {
+	SHA           string `json:"sha"`
+	Status        string `json:"detailed_merge_status"`
+	MergeError    string `json:"merge_error"`
+	RebaseRunning bool   `json:"rebase_in_progress"`
+}
+
+// pollMR reads the merge request until done reports true or the poll budget
+// is spent, and returns the last state.
+func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (mrState, error) {
+	for attempt := 0; ; attempt++ {
+		var mr mrState
+		if err := f.get(ctx, fmt.Sprintf("/merge_requests/%d?include_rebase_in_progress=true", iid), &mr); err != nil {
+			return mr, err
+		}
+		if done(mr) || attempt >= mergeabilityPolls {
+			return mr, nil
+		}
+		select {
+		case <-ctx.Done():
+			return mr, ctx.Err()
+		case <-time.After(f.c.RetryPause):
+		}
+	}
+}
+
+func mergeabilityKnown(mr mrState) bool {
+	return mr.Status != statusChecking && mr.Status != statusUnchecked && mr.Status != statusPreparing
+}
+
+// prepareMerge waits for GitLab's asynchronous mergeability check, rebases when
+// allowed and needed, and returns the head sha to merge. conflict is true when
+// the request cannot be merged because of the content or because the base moved.
+func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (head string, conflict bool, err error) {
+	mr, err := f.pollMR(ctx, iid, mergeabilityKnown)
+	if err != nil {
+		return "", false, err
+	}
+	if mr.Status == statusNeedRebase && rebase {
+		if err := f.send(ctx, http.MethodPut, fmt.Sprintf("/merge_requests/%d/rebase", iid), nil, nil); err != nil {
+			return "", false, err
+		}
+		settled := func(m mrState) bool {
+			return !m.RebaseRunning && mergeabilityKnown(m) && (m.Status != statusNeedRebase || m.MergeError != "")
+		}
+		if mr, err = f.pollMR(ctx, iid, settled); err != nil {
+			return "", false, err
+		}
+		if mr.MergeError != "" {
+			return "", true, nil
+		}
+	}
+	switch mr.Status {
+	case statusMergeable:
+		return mr.SHA, false, nil
+	case statusConflict, statusNeedRebase:
+		return "", true, nil
+	}
+	return "", false, fmt.Errorf("gitlab: merge request !%d cannot be merged: %s", iid, mr.Status)
+}
+
 func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members []forge.PR) (string, error) {
 	if err := f.createBranch(ctx, name, parent); err != nil {
 		return "", err
 	}
 	for _, m := range members {
-		conflict, err := f.mergeScratch(ctx, name, m.HeadSHA, fmt.Sprintf("Merge !%d into queue batch", m.Number))
+		conflict, err := f.mergeScratch(ctx, name, m.HeadSHA, fmt.Sprintf("Merge !%d into queue batch", m.Number), true)
 		switch {
 		case conflict:
 			_ = f.DeleteRef(ctx, name)
@@ -250,7 +326,7 @@ func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	if !ok {
 		return forge.ErrBaseMoved
 	}
-	conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch")
+	conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch", false)
 	if conflict {
 		return forge.ErrBaseMoved
 	}
@@ -265,6 +341,31 @@ func (f *Forge) DeleteRef(ctx context.Context, name string) error {
 	return err
 }
 
+// ListRefs returns branch names that start with prefix. The search is anchored
+// with ^ server side and filtered again here, so a host that ignores the anchor
+// still returns only matching names.
+func (f *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	var out []string
+	for page := 1; page <= maxPages; page++ {
+		var bs []struct {
+			Name string `json:"name"`
+		}
+		q := url.Values{"search": {"^" + prefix}, "per_page": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
+		if err := f.get(ctx, "/repository/branches?"+q.Encode(), &bs); err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			if strings.HasPrefix(b.Name, prefix) {
+				out = append(out, b.Name)
+			}
+		}
+		if len(bs) < pageSize {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (f *Forge) Comment(ctx context.Context, iid int, body string) error {
 	return f.send(ctx, http.MethodPost, fmt.Sprintf("/merge_requests/%d/notes", iid), map[string]string{"body": body}, nil)
 }
@@ -277,4 +378,7 @@ func (f *Forge) Dequeue(ctx context.Context, iid int, reason string) error {
 	return f.Comment(ctx, iid, "Removed from the merge queue: "+reason)
 }
 
-var _ forge.Forge = (*Forge)(nil)
+var (
+	_ forge.Forge     = (*Forge)(nil)
+	_ forge.RefLister = (*Forge)(nil)
+)

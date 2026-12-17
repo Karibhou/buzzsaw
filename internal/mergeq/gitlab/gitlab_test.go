@@ -34,6 +34,12 @@ type mock struct {
 	paths  []string
 }
 
+// mrSHA is the head of a scratch merge request, as GitLab reports it.
+func (m *mock) mrSHA(iid int) string {
+	sha, _ := m.f.RefSHA(m.mrs[iid].source)
+	return sha
+}
+
 func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -56,6 +62,8 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && branch.MatchString(p):
 		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
+	case r.Method == "GET" && p == apiRoot+"/repository/branches":
+		forgetest.ServeBranchList(w, m.f, "name")
 	case r.Method == "POST" && p == apiRoot+"/repository/branches":
 		if !m.f.CreateRef(s("branch"), s("ref")) {
 			out(400, map[string]string{"message": "Branch already exists"})
@@ -113,6 +121,8 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && notes.MatchString(p):
 		_ = m.f.Comment(context.Background(), num(notes), s("body"))
 		out(201, nil)
+	case r.Method == "GET" && mrOne.MatchString(p):
+		out(200, map[string]string{"detailed_merge_status": "mergeable", "sha": m.mrSHA(num(mrOne))})
 	case r.Method == "PUT" && mrOne.MatchString(p):
 		if strings.Contains(s("add_labels"), "failed") {
 			m.f.MarkFailed(num(mrOne))

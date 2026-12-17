@@ -77,4 +77,11 @@ The conformance suite in `internal/mergeq/forgetest` pins how each adapter reads
 
 ## What is proven
 
-Proven by tests against HTTP mocks: request shape, signing, authentication, error handling and cancellation for webhook, tekton, github-actions and gitlab. Not proven: a live Tekton cluster running the recipes above, and a live GitLab instance. Those need real infrastructure.
+Proven by tests against HTTP mocks: request shape, signing, authentication, error handling and cancellation for webhook, tekton, github-actions and gitlab.
+
+Proven live, measured by CI runs of `.github/workflows/live.yml` on this repository:
+
+- **Tekton Triggers**: a kind cluster with the latest Tekton Pipelines and Triggers releases runs the recipe in `test/live/tekton.yaml` (the `github` interceptor verifying the HMAC, then the CEL filter, binding and template from this page). `TestLiveTektonEventListenerStartsRun` sends a correctly signed event and checks that a TaskRun starts with the `sha`, `ref`, `base`, `prs` and `repo` params and succeeds, and that a badly signed event starts no run.
+- **GitLab**: a GitLab CE 17.11 container with a project holding a `.gitlab-ci.yml`. `TestLiveGitLabTriggerCreatesPipeline` calls the trigger and checks that a pipeline appears on the temporary ref carrying `BUZZSAW_SHA`, `BUZZSAW_BASE` and `BUZZSAW_PRS`. The container has no runner, so pipeline creation and variables are what is verified, not job execution.
+
+Not proven: Tekton Pipelines as Code, a hosted Tekton cluster behind an authenticating ingress (the `Token` option), and gitlab.com itself.

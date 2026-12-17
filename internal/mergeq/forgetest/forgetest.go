@@ -3,9 +3,11 @@
 package forgetest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"testing"
@@ -207,6 +209,16 @@ func ServeBranch(w http.ResponseWriter, f *fake.Forge, name string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]string{"id": sha}})
 }
 
+// ServeBranchList answers a "list branches" call with every ref as {key: name}.
+// It ignores pagination and any server side filter; the adapter filters again.
+func ServeBranchList(w http.ResponseWriter, f *fake.Forge, key string) {
+	list := []map[string]string{}
+	for _, r := range f.Refs() {
+		list = append(list, map[string]string{key: r})
+	}
+	WriteJSON(w, http.StatusOK, list)
+}
+
 // ServeDeleteBranch answers a "delete branch" call: 204, or 404 when absent.
 func ServeDeleteBranch(w http.ResponseWriter, f *fake.Forge, name string) {
 	if _, ok := f.RefSHA(name); !ok {
@@ -223,4 +235,42 @@ func WriteJSON(w http.ResponseWriter, code int, v any) {
 	if v != nil {
 		_ = json.NewEncoder(w).Encode(v)
 	}
+}
+
+// liveTimeout bounds one request to a live host.
+const liveTimeout = 60 * time.Second
+
+// LiveCall sends one JSON request to a live host for the live test tiers and
+// returns the HTTP status. Any status of 300 or more other than 404 fails the
+// test. A *[]byte out receives the raw body; anything else is JSON decoded.
+func LiveCall(t *testing.T, method, full, hdrName, hdrVal string, in, out any) int {
+	t.Helper()
+	var rd io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, full, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(hdrName, hdrVal)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: liveTimeout}).Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, full, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if out != nil && resp.StatusCode < 300 {
+		if raw, ok := out.(*[]byte); ok {
+			*raw = body
+		} else {
+			_ = json.Unmarshal(body, out)
+		}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("%s %s: HTTP %d: %s", method, full, resp.StatusCode, body)
+	}
+	return resp.StatusCode
 }

@@ -1,0 +1,95 @@
+name: live
+# Heavy jobs that run against real hosts: a GitLab CE container and a kind
+# cluster with Tekton. They run on pull requests that touch the adapters or
+# triggers, and on demand.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - internal/mergeq/gitlab/**
+      - internal/mergeq/citrigger/**
+      - internal/mergeq/forgetest/**
+      - test/live/**
+      - .github/workflows/live.yml
+permissions:
+  contents: read
+jobs:
+  gitlab-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start GitLab CE
+        run: |
+          ROOT_PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::$ROOT_PASS"
+          docker run -d --name gitlab -p 8929:8929 --shm-size 256m \
+            -e GITLAB_ROOT_PASSWORD="$ROOT_PASS" \
+            -e GITLAB_OMNIBUS_CONFIG="external_url 'http://localhost:8929'; puma['worker_processes']=0; sidekiq['concurrency']=4; prometheus_monitoring['enable']=false" \
+            gitlab/gitlab-ce:17.11.2-ce.0
+          for i in $(seq 1 120); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' gitlab)" = healthy ] && break
+            sleep 10
+          done
+          docker inspect -f '{{.State.Health.Status}}' gitlab
+      - name: Create an api token for root
+        run: |
+          TOKEN="glpat-$(openssl rand -hex 10)"
+          echo "::add-mask::$TOKEN"
+          docker exec gitlab gitlab-rails runner "u=User.find_by_username('root'); t=u.personal_access_tokens.create!(scopes: ['api'], name: 'ci', expires_at: 30.days.from_now); t.set_token('$TOKEN'); t.save!"
+          curl -sf -H "PRIVATE-TOKEN: $TOKEN" http://localhost:8929/api/v4/version
+          echo "BUZZSAW_LIVE_GITLAB_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+      - name: Conformance and trigger against live GitLab
+        env:
+          BUZZSAW_LIVE_GITLAB_URL: http://localhost:8929/api/v4
+        run: go test -count=1 -v -run 'TestLiveGitLab' ./internal/mergeq/gitlab/
+      - name: Merge request states on failure
+        if: failure()
+        run: |
+          curl -s -H "PRIVATE-TOKEN: $BUZZSAW_LIVE_GITLAB_TOKEN" \
+            "http://localhost:8929/api/v4/merge_requests?scope=all&state=all&per_page=40&include_rebase_in_progress=true" \
+            | jq -r '.[] | [.project_id, .iid, .title, .state, .detailed_merge_status, (.merge_error // "")] | @tsv'
+      - name: Host logs on failure
+        if: failure()
+        run: docker logs gitlab 2>&1 | tail -100
+  tekton-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: helm/kind-action@v1
+      - name: Install Tekton Pipelines and Triggers
+        run: |
+          kubectl apply -f https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+          kubectl wait --for=condition=Available deployment --all -n tekton-pipelines --timeout=300s
+          kubectl apply -f https://storage.googleapis.com/tekton-releases/triggers/latest/release.yaml
+          kubectl apply -f https://storage.googleapis.com/tekton-releases/triggers/latest/interceptors.yaml
+          kubectl wait --for=condition=Available deployment --all -n tekton-pipelines --timeout=300s
+      - name: Apply the recipe
+        run: |
+          SECRET="$(openssl rand -hex 16)"
+          echo "::add-mask::$SECRET"
+          kubectl create secret generic buzzsaw-secret --from-literal=secret="$SECRET"
+          kubectl apply -f test/live/tekton.yaml
+          kubectl wait --for=condition=Available deployment/el-buzzsaw-queue --timeout=180s
+          echo "BUZZSAW_LIVE_TEKTON_SECRET=$SECRET" >> "$GITHUB_ENV"
+      - name: Port-forward the EventListener
+        run: |
+          kubectl port-forward svc/el-buzzsaw-queue 8080:8080 >/dev/null 2>&1 &
+          for i in $(seq 1 30); do nc -z localhost 8080 && break; sleep 1; done
+      - name: Trigger against live Tekton
+        env:
+          BUZZSAW_LIVE_TEKTON_URL: http://localhost:8080
+          BUZZSAW_LIVE_TEKTON_NAMESPACE: default
+        run: go test -count=1 -v -run TestLiveTekton ./internal/mergeq/citrigger/
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A | tail -30
+          kubectl logs -l eventlistener=buzzsaw-queue --tail=50 || true

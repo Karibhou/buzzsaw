@@ -25,7 +25,7 @@ Neither host can merge two commits or move a ref through its API, so the adapter
 - a member is merged into the temporary batch branch with the `merge` style; a refused merge is reported as a conflict for that PR;
 - the base is advanced with the `fast-forward-only` style, which the host refuses when the base moved (`ErrBaseMoved`).
 
-CI status is the combined commit status of the batch tip, so CI must report commit statuses (Forgejo/Gitea Actions and most external CI do). Gitea computes mergeability asynchronously, so a refused merge is retried briefly before it is called a conflict. The token needs write access to the repository (branches, pull requests, issues).
+CI status is the combined commit status of the batch tip, so CI must report commit statuses (Forgejo/Gitea Actions and most external CI do). Gitea and Forgejo compute mergeability asynchronously, so a refused merge is retried for several seconds before it is called a conflict. The token needs write access to the repository (branches, pull requests, issues).
 
 ## GitLab
 
@@ -43,6 +43,28 @@ CI status is the newest non-cancelled pipeline for the commit. If CI only runs f
 ## CI triggers
 
 Most CI starts on push to the temporary branch. Where it does not, select a trigger with `buzzsaw queue run -trigger github-actions|gitlab|tekton|webhook`. Recipes, flags and the status contract are in [ci-triggers.md](ci-triggers.md).
+
+## Live conformance
+
+Beyond the mock tier, the same suite runs against real hosts. Results below are measured by CI runs on this repository, not estimates.
+
+| Host | Where it runs | Entry point |
+|---|---|---|
+| Forgejo 11 container | job `forge-live (forgejo)` in `ci.yml`, every pull request | `TestLiveForgejoGiteaConforms` |
+| Gitea 1.24 container | job `forge-live (gitea)` in `ci.yml`, every pull request | `TestLiveForgejoGiteaConforms` |
+| GitLab CE 17.11 container | job `gitlab-live` in `live.yml`, on pull requests touching the adapters and on demand | `TestLiveGitLabConforms` |
+
+Each job starts the host, creates a user and token, and the test creates a fresh repository per case. To run against your own instance, set `BUZZSAW_LIVE_FORGE_URL`, `BUZZSAW_LIVE_FORGE_USER`, `BUZZSAW_LIVE_FORGE_TOKEN` and `BUZZSAW_LIVE_FORGE_KIND` (Forgejo or Gitea), or `BUZZSAW_LIVE_GITLAB_URL` and `BUZZSAW_LIVE_GITLAB_TOKEN` (GitLab, `api` scope), then run `go test -run TestLive ./internal/mergeq/forgejo ./internal/mergeq/gitlab`. The tests create repositories and branches: use a disposable account.
+
+The live tier found three behaviors the mocks did not model, now handled: Forgejo and Gitea answer HTTP 500 (not 404) when deleting a branch that is already gone and when a fast-forward-only merge is refused because the base moved; neither marks a member pull request merged when the queue lands a batch containing its head, so `ListQueued` skips pull requests whose head the base already contains; GitLab computes mergeability asynchronously, so the adapter waits for `detailed_merge_status` before merging, and under the "Fast-forward merge" method it must rebase the second and later batch members onto the batch branch (a rebase that fails is reported as a conflict for that member; landing on the base never rebases).
+
+Measured: all eight suite cases pass on the Forgejo, Gitea and GitLab containers (GitLab run 50068752452 in `live.yml`, 59.8 s for the conformance test; Forgejo and Gitea in `ci.yml` run 50068752357 and later runs of the same job). One Forgejo run in that batch failed a single case on a refused first merge, which is why the retry window was widened; treat the live tier as able to flake on a slow host.
+
+What is not covered: gitlab.com itself (needs a credentialed account and a disposable project; the container run uses the same v4 API), and CI status written by a real runner (the live tier posts commit statuses directly, which is what the adapters read).
+
+## Branch listing
+
+`forge.RefLister` is implemented by every adapter: GitHub, Forgejo, Gitea and GitLab list branches under a prefix, so a queue that crashed mid-run deletes its leftover `buzzsaw/queue/*` branches on start on every host. The Forgejo and Gitea API has no prefix filter, so the adapter reads all branch pages and filters; GitLab filters server side with an anchored search and again client side.
 
 ## Limits
 

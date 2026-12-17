@@ -26,3 +26,58 @@ jobs:
         with:
           name: coverage
           path: coverage.out
+  forge-live:
+    name: forge-live (${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: forgejo
+            image: codeberg.org/forgejo/forgejo:11
+            cli: forgejo
+            envprefix: FORGEJO
+          - kind: gitea
+            image: docker.io/gitea/gitea:1.24
+            cli: gitea
+            envprefix: GITEA
+    env:
+      LIVE_USER: buzzci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start ${{ matrix.kind }}
+        run: |
+          docker run -d --name forge -p 3000:3000 \
+            -e ${{ matrix.envprefix }}__security__INSTALL_LOCK=true \
+            -e ${{ matrix.envprefix }}__database__DB_TYPE=sqlite3 \
+            -e ${{ matrix.envprefix }}__server__ROOT_URL=http://localhost:3000/ \
+            -e ${{ matrix.envprefix }}__service__DISABLE_REGISTRATION=true \
+            ${{ matrix.image }}
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:3000/api/v1/version && break
+            sleep 2
+          done
+          curl -sf http://localhost:3000/api/v1/version
+      - name: Seed user and token
+        run: |
+          LIVE_PASS="$(openssl rand -hex 16)"
+          docker exec -u git forge ${{ matrix.cli }} admin user create --admin \
+            --username "$LIVE_USER" --password "$LIVE_PASS" --email buzzci@example.com --must-change-password=false
+          TOKEN=$(curl -sf -u "$LIVE_USER:$LIVE_PASS" -H 'Content-Type: application/json' \
+            -d '{"name":"ci","scopes":["all"]}' "http://localhost:3000/api/v1/users/$LIVE_USER/tokens" | jq -r .sha1)
+          test -n "$TOKEN" && test "$TOKEN" != null
+          echo "::add-mask::$TOKEN"
+          echo "BUZZSAW_LIVE_FORGE_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+      - name: Conformance suite against the live host
+        env:
+          BUZZSAW_LIVE_FORGE_URL: http://localhost:3000/api/v1
+          BUZZSAW_LIVE_FORGE_USER: buzzci
+          BUZZSAW_LIVE_FORGE_KIND: ${{ matrix.kind }}
+        run: go test -count=1 -v -run TestLiveForgejoGiteaConforms ./internal/mergeq/forgejo/
+      - name: Host logs on failure
+        if: failure()
+        run: docker logs forge 2>&1 | tail -100

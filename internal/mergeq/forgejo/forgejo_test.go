@@ -58,6 +58,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		issueLb = re(`/issues/(\d+)/labels`)
 		issueLd = re(`/issues/(\d+)/labels/(\d+)`)
 		labels  = re(`/labels`)
+		compare = re(`/compare/(.+)\.\.\.([0-9a-f]+)`)
 	)
 	out := func(code int, v any) { forgetest.WriteJSON(w, code, v) }
 	p := r.URL.Path
@@ -67,6 +68,16 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && branch.MatchString(p):
 		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
+	case r.Method == "GET" && compare.MatchString(p):
+		sub := compare.FindStringSubmatch(p)
+		tip, _ := m.f.RefSHA(sub[1])
+		total := 1
+		if m.f.Contains(tip, sub[2]) {
+			total = 0
+		}
+		out(200, map[string]int{"total_commits": total})
+	case r.Method == "GET" && p == apiRoot+"/branches":
+		forgetest.ServeBranchList(w, m.f, "name")
 	case r.Method == "POST" && p == apiRoot+"/branches":
 		from := s("old_ref_name")
 		if sha, ok := m.f.RefSHA(from); ok {

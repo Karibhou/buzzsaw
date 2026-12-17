@@ -1,0 +1,79 @@
+# Recipe from docs/ci-triggers.md, as exercised by the live Tekton job.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: buzzsaw-el}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: buzzsaw-el}
+subjects: [{kind: ServiceAccount, name: buzzsaw-el}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tekton-triggers-eventlistener-roles}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: buzzsaw-el}
+subjects: [{kind: ServiceAccount, name: buzzsaw-el, namespace: default}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tekton-triggers-eventlistener-clusterroles}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata: {name: buzzsaw-queue}
+spec:
+  params:
+    - {name: sha, value: "$(body.sha)"}
+    - {name: ref, value: "$(body.ref)"}
+    - {name: base, value: "$(body.base)"}
+    - {name: prs, value: "$(body.prs_csv)"}
+    - {name: repo, value: "$(body.repo)"}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata: {name: buzzsaw-queue-run}
+spec:
+  params:
+    - {name: sha}
+    - {name: ref}
+    - {name: base}
+    - {name: prs}
+    - {name: repo}
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: TaskRun
+      metadata: {generateName: buzzsaw-queue-}
+      spec:
+        params:
+          - {name: sha, value: "$(tt.params.sha)"}
+          - {name: ref, value: "$(tt.params.ref)"}
+          - {name: base, value: "$(tt.params.base)"}
+          - {name: prs, value: "$(tt.params.prs)"}
+          - {name: repo, value: "$(tt.params.repo)"}
+        taskSpec:
+          params:
+            - {name: sha}
+            - {name: ref}
+            - {name: base}
+            - {name: prs}
+            - {name: repo}
+          steps:
+            - name: echo
+              image: busybox:1.36
+              script: echo "build $(params.sha) of $(params.ref) for $(params.prs)"
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata: {name: buzzsaw-queue}
+spec:
+  serviceAccountName: buzzsaw-el
+  triggers:
+    - name: queue-build
+      interceptors:
+        - ref: {name: github}
+          params:
+            - name: secretRef
+              value: {secretName: buzzsaw-secret, secretKey: secret}
+        - ref: {name: cel}
+          params:
+            - name: filter
+              value: "header.match('X-Buzzsaw-Event', 'queue-build')"
+      bindings: [{ref: buzzsaw-queue}]
+      template: {ref: buzzsaw-queue-run}
