@@ -1,0 +1,58 @@
+# Testbed for tools/queueload: a Forgejo 11 with SQLite and a runner pod that
+# holds the buzzsaw and queueload binaries. Everything lives in one namespace so
+# `kubectl delete namespace buzzsaw-load70` removes it all. No node is added.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: buzzsaw-load70
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejo
+  namespace: buzzsaw-load70
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: forgejo}
+  template:
+    metadata:
+      labels: {app: forgejo}
+    spec:
+      containers:
+        - name: forgejo
+          image: codeberg.org/forgejo/forgejo:11
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__database__DB_TYPE, value: sqlite3}
+            - {name: FORGEJO__server__ROOT_URL, value: "http://forgejo:3000/"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__log__LEVEL, value: warn}
+          resources:
+            requests: {cpu: "8", memory: 4Gi}
+            limits: {cpu: "12", memory: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgejo
+  namespace: buzzsaw-load70
+spec:
+  selector: {app: forgejo}
+  ports: [{port: 3000, targetPort: 3000}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: runner
+  namespace: buzzsaw-load70
+spec:
+  restartPolicy: Never
+  containers:
+    - name: runner
+      image: alpine:3.20
+      command: ["sleep", "86400"]
+      resources:
+        requests: {cpu: "1", memory: 512Mi}
+        limits: {cpu: "8", memory: 4Gi}

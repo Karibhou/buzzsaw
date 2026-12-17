@@ -1,0 +1,90 @@
+# Variant of queueload.yaml with Forgejo on PostgreSQL instead of SQLite, to
+# see whether the forge database is the ceiling at high offered load.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: buzzsaw-load70
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          env:
+            - {name: POSTGRES_PASSWORD, value: loadtest}
+            - {name: POSTGRES_USER, value: forgejo}
+            - {name: POSTGRES_DB, value: forgejo}
+          args: ["-c", "fsync=off", "-c", "max_connections=200"]
+          resources:
+            requests: {cpu: "4", memory: 2Gi}
+            limits: {cpu: "8", memory: 6Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: buzzsaw-load70
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejopg
+  namespace: buzzsaw-load70
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: forgejopg}
+  template:
+    metadata:
+      labels: {app: forgejopg}
+    spec:
+      containers:
+        - name: forgejo
+          image: codeberg.org/forgejo/forgejo:11
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__database__DB_TYPE, value: postgres}
+            - {name: FORGEJO__database__HOST, value: "postgres:5432"}
+            - {name: FORGEJO__database__NAME, value: forgejo}
+            - {name: FORGEJO__database__USER, value: forgejo}
+            - {name: FORGEJO__database__PASSWD, value: loadtest}
+            - {name: FORGEJO__server__ROOT_URL, value: "http://forgejopg:3000/"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__log__LEVEL, value: warn}
+          resources:
+            requests: {cpu: "8", memory: 4Gi}
+            limits: {cpu: "12", memory: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgejopg
+  namespace: buzzsaw-load70
+spec:
+  selector: {app: forgejopg}
+  ports: [{port: 3000, targetPort: 3000}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: runnerpg
+  namespace: buzzsaw-load70
+spec:
+  restartPolicy: Never
+  containers:
+    - name: runner
+      image: alpine:3.20
+      command: ["sleep", "86400"]
+      resources:
+        requests: {cpu: "1", memory: 512Mi}
+        limits: {cpu: "8", memory: 4Gi}

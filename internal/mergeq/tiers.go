@@ -31,11 +31,11 @@ var tiers = map[string]Tier{
 	Tier250k: {Name: Tier250k, Lanes: 1, BatchSize: 6, Depth: 5, AvgPerHour: 28.5, PeakPerHour: 86,
 		Status: "one lane; simulated at the 86/hr peak with 1% post-CI failures (80/hr, p90 wait 73 min); run in shadow on real repos"},
 	Tier1M: {Name: Tier1M, Lanes: 1, BatchSize: 8, Depth: 11, AvgPerHour: 114, PeakPerHour: 342,
-		Status: "one lane; simulated only. Holds 342/hr only at about 0% post-CI failures; about 213/hr at 0.2% and 118 to 124/hr at 0.5%. Never run live"},
+		Status: "one lane; the throughput numbers are simulated: holds 342/hr only at about 0% post-CI failures; about 213/hr at 0.2% and 118 to 124/hr at 0.5%. Run once on a Forgejo testbed with emulated CI (docs/results.md): 342/hr offered, not drained with a 12 min build"},
 	Tier1MLanes: {Name: Tier1MLanes, Lanes: 4, BatchSize: 6, Depth: 5, AvgPerHour: 114, PeakPerHour: 342,
-		Status: "4 lanes of the 250k preset routed by PR number onto lane branches; simulated only: keeps up at 342/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Lanes land on their own branches; the integration lane (queue run -integrate) merges them into the trunk but is simulated only in unit tests and not included in these numbers"},
+		Status: "4 lanes of the 250k preset routed by PR number onto lane branches; simulated: keeps up at 342/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Testbed (Forgejo, emulated CI, docs/results.md): did not keep up with a 12 min build at 1%, 3% or 6%. The integration lane (queue run -integrate) is simulated only in unit tests and not included in any of these numbers"},
 	Tier5M: {Name: Tier5M, Lanes: 20, BatchSize: 6, Depth: 5, AvgPerHour: 571, PeakPerHour: 1712,
-		Status: "20 lanes of the 250k preset routed by PR number onto lane branches; simulated only: keeps up at 1,712/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Lanes land on their own branches; the integration lane (queue run -integrate) merges them into the trunk but is simulated only in unit tests and not included in these numbers"},
+		Status: "20 lanes of the 250k preset routed by PR number onto lane branches; simulated: keeps up at 1,712/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Testbed (Forgejo, emulated CI, docs/results.md): offered about 1,800/hr, landed at most about 1,200 to 1,400/hr with a 1 min build and about 360 to 500/hr with a 12 min build. The integration lane (queue run -integrate) is simulated only in unit tests and not included in any of these numbers"},
 }
 
 // TierByName returns a preset.

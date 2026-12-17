@@ -138,7 +138,7 @@ containerised Forgejo and Gitea in CI, a live GitLab, and write-path conformance
 ### 6. Tiers (per `buzzsaw-plan`)
 
 Tiers are config presets (`-tier NAME`, `mergeq.TierByName`); explicit `-batch`, `-depth` and `-lanes` override them.
-Every number below is **simulated** on the fake forge. Nothing at 1M or 5M has been run against a real host.
+The simulated numbers below are **simulated** on the fake forge. Separately, the real queue was run once against a Forgejo testbed with emulated CI at 342 and about 1,800 PRs/hr offered (docs/results.md, "Queue tier load tests on a forge testbed"). Those runs did not confirm the simulated "keeps up at 1%" claims at a 12 minute build, and neither tier is verified. Nothing has run against a production host or real CI.
 
 | Preset | Offered load | Shape | Status |
 |---|---|---|---|
