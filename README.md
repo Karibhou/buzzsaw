@@ -55,7 +55,7 @@ Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assum
 
 ## Status
 
-Standalone commands: measure, diagnose, size, serve and queue. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel (draft v0.3 notes in `docs/release-notes-v0.3.md`, no release tagged yet). The Tekton adapter is still planned. See `docs/`.
+Standalone commands: measure, diagnose, size, serve and queue. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0 and v0.4.0 (notes in `docs/release-notes-v0.3.md` and `docs/release-notes-v0.4.md`). The Tekton adapter is still planned. See `docs/`.
 
 ## License
 
