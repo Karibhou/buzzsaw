@@ -63,3 +63,30 @@ func TestChecksAndReadOnly(t *testing.T) {
 		t.Errorf("%d writes reached the server", writes)
 	}
 }
+
+func TestLabels(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath())
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"}))
+	ctx := context.Background()
+	if err := f.AddLabel(ctx, 4, "queue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveLabel(ctx, 4, "queue/failed"); err != nil {
+		t.Errorf("a label that is already gone must not be an error: %v", err)
+	}
+	if want := "POST /repos/o/r/issues/4/labels,DELETE /repos/o/r/issues/4/labels/queue%2Ffailed"; strings.Join(got, ",") != want {
+		t.Errorf("calls = %v", got)
+	}
+	ro := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
+	if ro.AddLabel(ctx, 4, "queue") == nil || ro.RemoveLabel(ctx, 4, "queue") == nil {
+		t.Error("read-only adapter accepted a label write")
+	}
+}

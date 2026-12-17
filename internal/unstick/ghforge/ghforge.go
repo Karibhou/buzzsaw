@@ -241,3 +241,19 @@ func (f *Forge) Merge(ctx context.Context, number int, expectedHead, method stri
 func (f *Forge) Comment(ctx context.Context, number int, body string) error {
 	return f.g.Comment(ctx, number, body)
 }
+
+// AddLabel adds one label to a PR.
+func (f *Forge) AddLabel(ctx context.Context, number int, label string) error {
+	_, err := f.g.Request(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", number),
+		map[string][]string{"labels": {label}}, nil)
+	return err
+}
+
+// RemoveLabel removes one label from a PR. A label that is already gone is not an error.
+func (f *Forge) RemoveLabel(ctx context.Context, number int, label string) error {
+	status, err := f.g.Request(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%s", number, url.PathEscape(label)), nil, nil)
+	if err != nil && status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}

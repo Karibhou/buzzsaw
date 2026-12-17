@@ -41,32 +41,32 @@ func liveUnstick(cacheDir string, noCache bool) func(context.Context, UnstickQue
 	}
 }
 
-type unstickEntry struct {
-	rep unstick.Report
+type memoEntry[R any] struct {
+	rep R
 	at  time.Time
 }
 
-// unstickCache serves a recent report instead of re-reading the forge, and
-// serialises computation so concurrent requests cost one scan.
-type unstickCache struct {
+// memo serves a recent result instead of re-reading the forge, and serialises
+// computation so concurrent requests cost one scan.
+type memo[Q comparable, R any] struct {
 	mu      sync.Mutex
 	ttl     time.Duration
-	entries map[UnstickQuery]unstickEntry
+	entries map[Q]memoEntry[R]
 }
 
-func (c *unstickCache) get(ctx context.Context, b Backend, q UnstickQuery) (unstick.Report, error) {
+func (c *memo[Q, R]) get(ctx context.Context, q Q, compute func(context.Context, Q) (R, error)) (R, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.entries[q]; ok && time.Since(e.at) < c.ttl {
 		return e.rep, nil
 	}
-	rep, err := b.Unstick(ctx, q)
+	rep, err := compute(ctx, q)
 	if err != nil {
 		return rep, err
 	}
 	if c.entries == nil {
-		c.entries = map[UnstickQuery]unstickEntry{}
+		c.entries = map[Q]memoEntry[R]{}
 	}
-	c.entries[q] = unstickEntry{rep: rep, at: time.Now()}
+	c.entries[q] = memoEntry[R]{rep: rep, at: time.Now()}
 	return rep, nil
 }

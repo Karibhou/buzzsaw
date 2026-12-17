@@ -84,6 +84,24 @@
         }
       }
     },
+    "/v1/loop": {
+      "get": {
+        "operationId": "loop",
+        "summary": "Status of the closed loop between unstick and the merge queue",
+        "description": "Deterministic, read-only. Routes every open PR: to-queue (unstick hands a ready or fixed PR to the queue admit step), to-unstick (the queue ejected it; classified with a recommended action, re-admitted once fixed), in-queue, or unstick. Reports the loop guards (max re-admits per PR, cool-down, parked PRs), the kill switch state and the paced plan. Cached for BUZZSAW_UNSTICK_TTL (default 2m). Nothing can be applied over HTTP; use `buzzsaw loop --apply`.",
+        "parameters": [
+          {"$ref": "#/components/parameters/repo"},
+          {"name": "base", "in": "query", "schema": {"type": "string", "default": "main"}},
+          {"name": "profile", "in": "query", "schema": {"type": "string", "enum": ["default", "hive"], "default": "default"}}
+        ],
+        "responses": {
+          "200": {"description": "Loop status", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LoopReport"}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"},
+          "502": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/size": {
       "get": {
         "operationId": "size",
@@ -135,6 +153,25 @@
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/UnstickRecommendation"}},
           "plan": {"type": "object", "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]"},
           "summary": {"type": "object", "description": "total, classes, actions, merge_ready, unlockable, estimated_merges_unlocked (an estimate)"},
+          "budget": {"type": "object", "description": "max_calls, calls_used, cache_hits, stopped, rate_remaining"}
+        }
+      },
+      "LoopReport": {
+        "type": "object",
+        "properties": {
+          "schema_version": {"type": "string"}, "repo": {"type": "string"}, "profile": {"type": "string"}, "forge": {"type": "string"},
+          "mode": {"type": "string", "enum": ["dry-run", "apply"]}, "killed": {"type": "boolean"}, "generated_at": {"type": "string", "format": "date-time"},
+          "base": {"type": "object", "properties": {"branch": {"type": "string"}, "sha": {"type": "string"}}},
+          "routes": {"type": "array", "items": {"type": "object", "properties": {
+            "pr": {"type": "integer"}, "title": {"type": "string"},
+            "direction": {"type": "string", "enum": ["to-queue", "to-unstick", "in-queue", "unstick"]},
+            "class": {"type": "string"},
+            "action": {"type": "string", "enum": ["admit", "readmit", "rerun-failed", "update-branch", "comment", "park", "observe", "wait", "skip"]},
+            "source": {"type": "string"}, "reason": {"type": "string"}, "head_sha": {"type": "string"}, "readmits": {"type": "integer"},
+            "not_before": {"type": "string", "format": "date-time"}, "parked": {"type": "boolean"}}}},
+          "plan": {"type": "object", "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]"},
+          "guards": {"type": "object", "description": "max_readmits, cooldown_seconds, parked[], cooling[]"},
+          "summary": {"type": "object", "description": "open, in_queue, ejected, to_queue, to_unstick, admit, readmit, unstick_actions, comment, parked, waiting, directions, actions"},
           "budget": {"type": "object", "description": "max_calls, calls_used, cache_hits, stopped, rate_remaining"}
         }
       },

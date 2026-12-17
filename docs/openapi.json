@@ -156,6 +156,123 @@
         ],
         "type": "object"
       },
+      "LoopReport": {
+        "properties": {
+          "base": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "sha": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "budget": {
+            "description": "max_calls, calls_used, cache_hits, stopped, rate_remaining",
+            "type": "object"
+          },
+          "forge": {
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "guards": {
+            "description": "max_readmits, cooldown_seconds, parked[], cooling[]",
+            "type": "object"
+          },
+          "killed": {
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "dry-run",
+              "apply"
+            ],
+            "type": "string"
+          },
+          "plan": {
+            "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]",
+            "type": "object"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "routes": {
+            "items": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "admit",
+                    "readmit",
+                    "rerun-failed",
+                    "update-branch",
+                    "comment",
+                    "park",
+                    "observe",
+                    "wait",
+                    "skip"
+                  ],
+                  "type": "string"
+                },
+                "class": {
+                  "type": "string"
+                },
+                "direction": {
+                  "enum": [
+                    "to-queue",
+                    "to-unstick",
+                    "in-queue",
+                    "unstick"
+                  ],
+                  "type": "string"
+                },
+                "head_sha": {
+                  "type": "string"
+                },
+                "not_before": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "parked": {
+                  "type": "boolean"
+                },
+                "pr": {
+                  "type": "integer"
+                },
+                "readmits": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "summary": {
+            "description": "open, in_queue, ejected, to_queue, to_unstick, admit, readmit, unstick_actions, comment, parked, waiting, directions, actions",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "MeasureReport": {
         "properties": {
           "backend": {
@@ -1026,6 +1143,59 @@
           }
         },
         "summary": "Rank minute sinks and emit recommendations"
+      }
+    },
+    "/v1/loop": {
+      "get": {
+        "description": "Deterministic, read-only. Routes every open PR: to-queue (unstick hands a ready or fixed PR to the queue admit step), to-unstick (the queue ejected it; classified with a recommended action, re-admitted once fixed), in-queue, or unstick. Reports the loop guards (max re-admits per PR, cool-down, parked PRs), the kill switch state and the paced plan. Cached for BUZZSAW_UNSTICK_TTL (default 2m). Nothing can be applied over HTTP; use `buzzsaw loop --apply`.",
+        "operationId": "loop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "in": "query",
+            "name": "base",
+            "schema": {
+              "default": "main",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile",
+            "schema": {
+              "default": "default",
+              "enum": [
+                "default",
+                "hive"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoopReport"
+                }
+              }
+            },
+            "description": "Loop status"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Status of the closed loop between unstick and the merge queue"
       }
     },
     "/v1/measure": {

@@ -48,6 +48,12 @@ func envDur(name string, def time.Duration) time.Duration {
 	return def
 }
 
+// EnvInt reads a positive integer from the environment, or returns def.
+func EnvInt(name string, def int) int { return envInt(name, def) }
+
+// EnvDur reads a positive duration from the environment, or returns def.
+func EnvDur(name string, def time.Duration) time.Duration { return envDur(name, def) }
+
 // TTL is the serve-side result cache lifetime.
 func TTL() time.Duration { return envDur(TTLEnv, defaultTTL) }
 

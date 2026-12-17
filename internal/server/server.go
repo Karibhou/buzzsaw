@@ -14,6 +14,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/size"
@@ -37,6 +38,7 @@ type Backend struct {
 	Diagnose func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error)
 	Panel    func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error)
 	Unstick  func(ctx context.Context, q UnstickQuery) (unstick.Report, error)
+	Loop     func(ctx context.Context, q UnstickQuery) (loop.Report, error)
 }
 
 // LiveBackend uses the real GitHub adapter. cacheDir may be empty.
@@ -53,6 +55,7 @@ func LiveBackend(cacheDir string, noCache bool) Backend {
 			return app.Panel(ctx, with(s), time.Now().UTC(), o)
 		},
 		Unstick: liveUnstick(cacheDir, noCache),
+		Loop:    liveLoop(cacheDir, noCache),
 	}
 }
 
@@ -62,7 +65,8 @@ func New(b Backend, opts ...Option) http.Handler {
 	for _, o := range opts {
 		o(&pc)
 	}
-	uc := &unstickCache{ttl: unstick.TTL()}
+	uc := &memo[UnstickQuery, unstick.Report]{ttl: unstick.TTL()}
+	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
@@ -141,25 +145,29 @@ func New(b Backend, opts ...Option) http.Handler {
 		respond(w, p, err)
 	})
 	mux.HandleFunc("GET /v1/unstick", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		uq := UnstickQuery{Repo: q.Get("repo"), Base: q.Get("base"), Profile: q.Get("profile")}
-		if err := validateRepo(uq.Repo); err != nil {
-			fail(w, http.StatusBadRequest, err)
-			return
-		}
-		if uq.Base == "" {
-			uq.Base = "main"
-		}
-		if uq.Profile == "" {
-			uq.Profile = "default"
-		}
-		if _, err := unstick.LoadProfile(uq.Profile); err != nil {
+		uq, err := unstickQuery(r.URL.Query())
+		if err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
-		rep, err := uc.get(ctx, b, uq)
+		rep, err := uc.get(ctx, uq, b.Unstick)
+		respond(w, rep, err)
+	})
+	mux.HandleFunc("GET /v1/loop", func(w http.ResponseWriter, r *http.Request) {
+		uq, err := unstickQuery(r.URL.Query())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		if b.Loop == nil {
+			fail(w, http.StatusNotImplemented, fmt.Errorf("loop status is not available on this backend"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		rep, err := lc.get(ctx, uq, b.Loop)
 		respond(w, rep, err)
 	})
 	mux.HandleFunc("GET /v1/size", func(w http.ResponseWriter, r *http.Request) {
@@ -284,4 +292,20 @@ func fail(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// unstickQuery parses and validates the query shared by /v1/unstick and /v1/loop.
+func unstickQuery(q url.Values) (UnstickQuery, error) {
+	uq := UnstickQuery{Repo: q.Get("repo"), Base: q.Get("base"), Profile: q.Get("profile")}
+	if err := validateRepo(uq.Repo); err != nil {
+		return uq, err
+	}
+	if uq.Base == "" {
+		uq.Base = "main"
+	}
+	if uq.Profile == "" {
+		uq.Profile = "default"
+	}
+	_, err := unstick.LoadProfile(uq.Profile)
+	return uq, err
 }

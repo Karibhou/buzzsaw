@@ -16,6 +16,7 @@ Usage:
 Commands:
   diagnose  rank minute sinks, find waste, recommend fixes
   measure   measure CI cost and latency for a repository
+  loop      close the loop between unstick and the merge queue (dry run by default)
   queue     run, shadow or report on the forge-neutral merge queue
   serve     serve measure, diagnose and size over HTTP
   unstick   classify stuck PRs and plan paced, allowlisted unsticking
@@ -37,6 +38,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "diagnose":
 		return runDiagnose(args[1:], os.Stdout, os.Stderr)
+	case "loop":
+		return runLoop(args[1:], os.Stdout, os.Stderr)
 	case "queue":
 		return runQueue(args[1:], os.Stdout, os.Stderr)
 	case "serve":

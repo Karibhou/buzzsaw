@@ -34,3 +34,13 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func now() time.Time { return time.Now().UTC() }
+
+// waitInterval sleeps for seconds, and reports false if ctx ended first.
+func waitInterval(ctx context.Context, seconds int) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Duration(seconds) * time.Second):
+		return true
+	}
+}

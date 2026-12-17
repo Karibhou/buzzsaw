@@ -142,3 +142,18 @@ func revalidate(ctx context.Context, f Forge, cfg Config, base BaseRef, rec Reco
 	}
 	return nil
 }
+
+// ApplyAction runs one planned action through the same allowlist and executors
+// Apply uses. The loop command calls it for update-branch and rerun-failed so
+// both commands share one code path.
+func ApplyAction(ctx context.Context, f Forge, cfg Config, base BaseRef, rec Recommendation, a PlanAction) ApplyResult {
+	cfg.fill()
+	return applyOne(ctx, f, cfg, base, rec, a)
+}
+
+// Revalidate re-reads a PR and refuses unless it is still merge-ready at the
+// head that was recommended. It bypasses the cache.
+func Revalidate(ctx context.Context, f Forge, cfg Config, base BaseRef, rec Recommendation) error {
+	cfg.fill()
+	return revalidate(ctx, f, cfg, base, rec)
+}

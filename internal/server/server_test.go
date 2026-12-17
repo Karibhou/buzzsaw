@@ -14,6 +14,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
@@ -264,8 +265,50 @@ func TestUnstickEndpointCachesAndValidates(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("backend called %d times, want 1 (cached)", calls)
 	}
-	for _, u := range []string{"/v1/unstick", "/v1/unstick?repo=o/r&profile=../x"} {
-		resp, _ := http.Get(srv.URL + u)
+	wantBadRequests(t, srv.URL, "/v1/unstick")
+}
+
+func TestLoopEndpoint(t *testing.T) {
+	var calls int
+	b := Backend{Loop: func(_ context.Context, q UnstickQuery) (loop.Report, error) {
+		calls++
+		return loop.Report{SchemaVersion: loop.SchemaVersion, Repo: q.Repo, Mode: unstick.ModeDryRun,
+			Summary: loop.Summary{ToQueue: 2, ToUnstick: 1}}, nil
+	}}
+	srv := httptest.NewServer(New(b))
+	defer srv.Close()
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(srv.URL + "/v1/loop?repo=o/r&profile=hive")
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("status %v err %v", resp.StatusCode, err)
+		}
+		var rep loop.Report
+		if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil || rep.Mode != unstick.ModeDryRun || rep.Summary.ToQueue != 2 {
+			t.Fatalf("%v %+v", err, rep)
+		}
+		resp.Body.Close()
+	}
+	if calls != 1 {
+		t.Errorf("backend called %d times, want 1 (cached)", calls)
+	}
+	wantBadRequests(t, srv.URL, "/v1/loop")
+	rec := httptest.NewRecorder()
+	New(Backend{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/loop?repo=o/r", nil))
+	if rec.Code != http.StatusNotImplemented {
+		t.Errorf("no backend: status %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	New(b).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/loop?repo=o/r", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: status %d", rec.Code)
+	}
+}
+
+// wantBadRequests checks that path rejects a missing repo and a path-traversal profile.
+func wantBadRequests(t *testing.T, base, path string) {
+	t.Helper()
+	for _, u := range []string{path, path + "?repo=o/r&profile=../x"} {
+		resp, _ := http.Get(base + u)
 		if resp.StatusCode != 400 {
 			t.Errorf("%s: status %d, want 400", u, resp.StatusCode)
 		}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
@@ -91,10 +90,8 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		if !*loop || !more || round >= maxLoopRounds {
 			return 0
 		}
-		select {
-		case <-ctx.Done():
+		if !waitInterval(ctx, rep.Plan.IntervalSeconds) {
 			return 0
-		case <-time.After(time.Duration(rep.Plan.IntervalSeconds) * time.Second):
 		}
 	}
 }
