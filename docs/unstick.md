@@ -38,7 +38,13 @@ Read-only is the default and is enforced at the transport: the GitHub adapter is
 | `pending` | CI still running, or fewer checks reported than the minimum | `skip` |
 | `unknown` | not examined (budget or rate floor reached) or could not be read | `skip` |
 
-When a PR has several failing checks, the most severe class wins (real-failure, base-broken, own-trivial, infra-stale).
+When a PR has several failing checks, the most severe class wins (real-failure, base-broken, own-trivial, infra-stale). When the failures span
+more than one class the recommendation carries `evidence.failure_mix` (class to check
+names), so the infrastructure share of a red PR is visible next to its real share.
+The `hive` profile also treats a `test (...)` shard that fails on 10 or more open PRs
+while the base is green or unreported as `base-broken` (a shared cause, so the author
+is not asked to fix it). That threshold is an estimate from one v6 dry-run
+(a shard failing on 16 open PRs), not a measured flake rate.
 
 ## Output
 

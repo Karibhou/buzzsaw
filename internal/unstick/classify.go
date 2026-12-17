@@ -28,8 +28,11 @@ type Evidence struct {
 	HeadSHA        string          `json:"head_sha,omitempty"`
 	MergeableState string          `json:"mergeable_state,omitempty"`
 	Rule           string          `json:"rule,omitempty"`
-	Proposal       string          `json:"proposal,omitempty"`
-	Notes          []string        `json:"notes,omitempty"`
+	// FailureMix is set when failing checks fall in more than one class, so a
+	// reader can tell the infrastructure share of a red PR from its real share.
+	FailureMix map[string][]string `json:"failure_mix,omitempty"`
+	Proposal   string              `json:"proposal,omitempty"`
+	Notes      []string            `json:"notes,omitempty"`
 }
 
 // Recommendation is the contract: one per open PR.
@@ -235,8 +238,20 @@ func (r *Rules) failureRec(in Input, fails []failure, evs []CheckEvidence) Recom
 	}
 	if len(fails) > 1 {
 		rec.Evidence.Notes = append(rec.Evidence.Notes, "other failing checks exist: fix the most severe class first")
+		if mix := failureMix(fails); len(mix) > 1 {
+			rec.Evidence.FailureMix = mix
+		}
 	}
 	return rec
+}
+
+// failureMix groups failing check names by class.
+func failureMix(fails []failure) map[string][]string {
+	mix := map[string][]string{}
+	for _, f := range fails {
+		mix[f.out.Class] = append(mix[f.out.Class], f.name)
+	}
+	return mix
 }
 
 func (r *Rules) readyRec(in Input) Recommendation {

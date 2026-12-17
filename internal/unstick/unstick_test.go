@@ -320,3 +320,27 @@ func TestParseRulesRejectsTypos(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedInfraAndRealFailures(t *testing.T) {
+	r := hive(t)
+	in := Input{PR: PR{Number: 1, HeadSHA: "h"}, Base: BaseRef{Branch: "v6"},
+		BaseChecks: map[string]string{"docker (hub)": CheckSuccess, "test (rest 1/4)": CheckSuccess, "coverage": CheckSuccess},
+		FailingPRs: map[string]int{"docker (hub)": 5, "test (rest 1/4)": 16, "coverage": 1},
+		Checks:     []Check{ok("lint")[0], {Name: "docker (hub)", Conclusion: CheckFailure}, {Name: "test (rest 1/4)", Conclusion: CheckFailure}}}
+
+	// Shared shard plus a registry failure: nothing here is the author's fault.
+	got := r.Classify(in)
+	if got.Class != ClassBaseBroken || got.RecommendedAction != ActSkip {
+		t.Errorf("widespread shard: %+v", got)
+	}
+	if len(got.Evidence.FailureMix[ClassInfraStale]) != 1 || len(got.Evidence.FailureMix[ClassBaseBroken]) != 1 {
+		t.Errorf("mix %v", got.Evidence.FailureMix)
+	}
+
+	// A failure unique to this PR still wins and is reported next to the infra ones.
+	in.Checks = append(in.Checks, Check{Name: "coverage", Conclusion: CheckFailure})
+	got = r.Classify(in)
+	if got.Class != ClassRealFailure || len(got.Evidence.FailureMix) != 3 {
+		t.Errorf("real failure: %s %v", got.Class, got.Evidence.FailureMix)
+	}
+}

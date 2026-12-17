@@ -65,6 +65,14 @@ check_rules:
     action: rerun-failed
     confidence: 0.7
     reason: "%s fails on several open PRs at once and passes on the base branch, so the cause is not these PRs"
+  - id: widespread-test-shard
+    check_regex: '^test \('
+    base: green
+    min_failing_prs: 10
+    class: base-broken
+    action: skip
+    confidence: 0.8
+    reason: "%s fails on many open PRs at once and not on the base branch, so it is likely shared infrastructure or a flaky shard, not this PR: do not ask the author to fix it"
   - id: registry-outage-on-base
     output_regex: '(?i)toomanyrequests|429 too many requests|unauthorized: incorrect username or password|registry-1\.docker\.io'
     base: red
