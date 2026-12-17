@@ -4,10 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 	"github.com/hivecommons/buzzsaw/internal/unstick/ghforge"
 )
@@ -18,6 +20,7 @@ const maxLoopRounds = 100
 func runUnstick(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("unstick", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
 	repo := fs.String("repo", "", "repository as OWNER/REPO (required)")
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
@@ -50,7 +53,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, unstick.ErrKilled)
 		return 1
 	}
-	f, err := ghforge.Open(*repo, *apiURL, !*apply)
+	f, err := openUnstickForge(*forgeName, *repo, *apiURL, !*apply)
 	if err != nil {
 		fmt.Fprintln(stderr, "unstick:", err)
 		return 1
@@ -94,4 +97,16 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		case <-time.After(time.Duration(rep.Plan.IntervalSeconds) * time.Second):
 		}
 	}
+}
+
+// openUnstickForge picks the unstick adapter. Only GitHub has one so far; the
+// other forges run the merge queue (buzzsaw queue) but not the PR triage.
+func openUnstickForge(name, repo, apiURL string, readOnly bool) (unstick.Forge, error) {
+	switch strings.ToLower(name) {
+	case "", forges.GitHub:
+		return ghforge.Open(repo, apiURL, readOnly)
+	case forges.Forgejo, forges.Gitea, forges.GitLab:
+		return nil, fmt.Errorf("--forge %s is not supported by unstick yet (supported: github); the merge queue supports it", name)
+	}
+	return nil, fmt.Errorf("unknown --forge %q (want one of %s)", name, strings.Join(forges.Names(), ", "))
 }

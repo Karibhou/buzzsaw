@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -157,4 +158,21 @@ func sorted(h Harness) []forge.PR {
 	prs, _ := h.Forge.ListQueued(context.Background(), h.Base)
 	sort.Slice(prs, func(i, j int) bool { return prs[i].Number < prs[j].Number })
 	return prs
+}
+
+// FakeHarness wires a Harness to the in-memory model behind a host mock. now is
+// the clock the model reads, so FinishCI can complete every pending build.
+func FakeHarness(f *fake.Forge, adapter forge.Forge, now *time.Time) Harness {
+	return Harness{
+		Forge: adapter, Base: "main",
+		AddQueuedPR: func(n int, files map[string]string) string {
+			h := f.AddPR(n, "main", files, 0)
+			f.Enqueue(n)
+			return h
+		},
+		SetHold:      func(n int, hold bool) { f.SetHold(n, hold) },
+		ExternalPush: func(files map[string]string) { f.ExternalPush("main", files) },
+		FinishCI:     func() { *now = now.Add(time.Hour) },
+		Merged:       func(n int) bool { return f.Merged(n, "main") },
+	}
 }

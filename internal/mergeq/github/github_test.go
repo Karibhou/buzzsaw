@@ -144,18 +144,7 @@ func newEnv(t *testing.T) env {
 func TestGitHubAdapterConforms(t *testing.T) {
 	forgetest.Run(t, func(t *testing.T) forgetest.Harness {
 		e := newEnv(t)
-		return forgetest.Harness{
-			Forge: e.gh, Base: "main",
-			AddQueuedPR: func(n int, files map[string]string) string {
-				h := e.f.AddPR(n, "main", files, 0)
-				e.f.Enqueue(n)
-				return h
-			},
-			SetHold:      func(n int, hold bool) { e.f.SetHold(n, hold) },
-			ExternalPush: func(files map[string]string) { e.f.ExternalPush("main", files) },
-			FinishCI:     func() { *e.now = e.now.Add(time.Hour) },
-			Merged:       func(n int) bool { return e.f.Merged(n, "main") },
-		}
+		return forgetest.FakeHarness(e.f, e.gh, e.now)
 	})
 }
 

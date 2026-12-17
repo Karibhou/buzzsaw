@@ -82,3 +82,10 @@ func (f *Forge) StatusOf(sha string) forge.Status {
 	}
 	return forge.Status{State: forge.Success}
 }
+
+// Contains reports whether commit sha is an ancestor of (or equal to) tip.
+func (f *Forge) Contains(tip, sha string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ancestors(tip)[sha]
+}

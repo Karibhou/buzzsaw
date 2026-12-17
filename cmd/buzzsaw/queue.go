@@ -12,13 +12,16 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/shadow"
 )
 
 const queueUsage = `Usage:
-  buzzsaw queue run     -repo OWNER/REPO -base BRANCH   run the queue for real (GitHub adapter, temp branches)
+  buzzsaw queue run     -repo OWNER/REPO -base BRANCH   run the queue for real (-forge github|forgejo|gitea|gitlab, temp branches)
   buzzsaw queue shadow  -repo OWNER/REPO -base BRANCH   run virtual queues read-only against a live repo
   buzzsaw queue report  -events FILE                    summarise an event log (optionally compare with real merges)
 
@@ -53,16 +56,17 @@ func runQueue(args []string, stdout, stderr io.Writer) int {
 }
 
 type queueFlags struct {
-	repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
-	batch, depth                                                                int
-	poll, maxWait, duration                                                     time.Duration
+	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
+	batch, depth                                                                           int
+	poll, maxWait, duration                                                                time.Duration
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&q.forgeName, "forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
 	fs.StringVar(&q.repo, "repo", "", "repository as OWNER/REPO (required)")
 	fs.StringVar(&q.base, "base", "main", "base branch the queue lands on")
-	fs.StringVar(&q.tokenEnv, "token-env", "GITHUB_TOKEN", "environment variable holding the API token")
-	fs.StringVar(&q.apiURL, "api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3)")
+	fs.StringVar(&q.tokenEnv, "token-env", "", "environment variable holding the API token (default per forge: GITHUB_TOKEN, FORGEJO_TOKEN, GITEA_TOKEN)")
+	fs.StringVar(&q.apiURL, "api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo/Gitea: https://host/api/v1; env "+forges.URLEnv+")")
 	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
 	fs.StringVar(&q.label, "label", "queue", "admission label")
 	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label)")
@@ -86,14 +90,28 @@ func split(s string) []string {
 	return out
 }
 
-func (q *queueFlags) adapter(dry bool) (*github.Forge, error) {
-	if q.repo == "" {
-		return nil, fmt.Errorf("-repo is required")
+func (q *queueFlags) options(dry bool) forges.Options {
+	env := q.tokenEnv
+	if env == "" {
+		env = forges.DefaultTokenEnv(q.forgeName)
 	}
-	return github.New(github.Config{
-		BaseURL: q.apiURL, Token: os.Getenv(q.tokenEnv), Repo: q.repo, QueueLabel: q.label,
-		AdmitLabels: split(q.admit), RequiredChecks: split(q.required), HoldLabels: split(q.holds), DryRun: dry,
-	}), nil
+	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
+		Labels: policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)}}
+}
+
+func (q *queueFlags) adapter(dry bool) (forge.Forge, error) { return forges.Open(q.options(dry)) }
+
+// githubAdapter is for shadow mode, which reads GitHub-specific PR history.
+func (q *queueFlags) githubAdapter() (*github.Forge, error) {
+	f, err := q.adapter(true)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := f.(*github.Forge)
+	if !ok {
+		return nil, fmt.Errorf("queue shadow supports -forge github only, not %s", q.forgeName)
+	}
+	return g, nil
 }
 
 type lockedWriter struct {
@@ -221,7 +239,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 2
 	}
-	f, err := qf.adapter(true)
+	f, err := qf.githubAdapter()
 	if err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 2
