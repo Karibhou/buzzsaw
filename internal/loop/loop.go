@@ -189,6 +189,7 @@ type Report struct {
 	Mode          string                `json:"mode"`
 	Killed        bool                  `json:"killed"`
 	GeneratedAt   time.Time             `json:"generated_at"`
+	Ledger        []LedgerEntry         `json:"ledger"`
 	Routes        []Route               `json:"routes"`
 	Plan          unstick.Plan          `json:"plan"`
 	Guards        Guards                `json:"guards"`
@@ -235,7 +236,7 @@ func Collect(ctx context.Context, h Host, cfg Config, st *State) (Report, error)
 	ur, err := unstick.Collect(ctx, memo, cfg.Unstick)
 	rep := Report{SchemaVersion: SchemaVersion, Repo: cfg.Repo, Base: ur.Base, Profile: ur.Profile, Forge: ur.Forge,
 		Mode: unstick.ModeDryRun, Killed: Killed(), GeneratedAt: ur.GeneratedAt, Budget: ur.Budget,
-		Routes: []Route{}, recs: map[int]unstick.Recommendation{}}
+		Ledger: append([]LedgerEntry{}, st.Ledger...), Routes: []Route{}, recs: map[int]unstick.Recommendation{}}
 	if err != nil {
 		return rep, err
 	}

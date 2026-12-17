@@ -162,6 +162,8 @@
           "schema_version": {"type": "string"}, "repo": {"type": "string"}, "profile": {"type": "string"}, "forge": {"type": "string"},
           "mode": {"type": "string", "enum": ["dry-run", "apply"]}, "killed": {"type": "boolean"}, "generated_at": {"type": "string", "format": "date-time"},
           "base": {"type": "object", "properties": {"branch": {"type": "string"}, "sha": {"type": "string"}}},
+          "ledger": {"type": "array", "description": "Append-only record of applied rerun-failed and update-branch actions", "items": {"type": "object", "properties": {
+            "pr": {"type": "integer"}, "action": {"type": "string", "enum": ["rerun-failed", "update-branch"]}, "head": {"type": "string"}, "at": {"type": "string", "format": "date-time"}}}},
           "routes": {"type": "array", "items": {"type": "object", "properties": {
             "pr": {"type": "integer"}, "title": {"type": "string"},
             "direction": {"type": "string", "enum": ["to-queue", "to-unstick", "in-queue", "unstick"]},

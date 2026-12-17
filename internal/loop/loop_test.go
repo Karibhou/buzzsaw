@@ -312,3 +312,20 @@ func TestReadmitGuards(t *testing.T) {
 		})
 	}
 }
+
+// TestLedger checks that applied unstick actions are appended and a dry run
+// leaves the ledger alone.
+func TestLedger(t *testing.T) {
+	now, h, st := t0, newHost(), NewState()
+	h.add(1, "h1", append(green()[:3:3], unstick.Check{Name: "Docker Build", Conclusion: unstick.CheckFailure, RunID: 7,
+		Output: "failed to copy: toomanyrequests"}))
+	cfg := testCfg(t, &now)
+	step(t, h, cfg, st)
+	want := []LedgerEntry{{PR: 1, Action: ActRerunFailed, Head: "h1", At: t0}}
+	if fmt.Sprint(st.Ledger) != fmt.Sprint(want) || fmt.Sprint(st.Clone().Ledger) != fmt.Sprint(want) {
+		t.Fatalf("ledger = %+v", st.Ledger)
+	}
+	if rep2, _ := Collect(context.Background(), h, cfg, st); fmt.Sprint(rep2.Ledger) != fmt.Sprint(want) {
+		t.Fatalf("report ledger = %+v", rep2.Ledger)
+	}
+}

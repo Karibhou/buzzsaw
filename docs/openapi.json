@@ -187,6 +187,32 @@
           "killed": {
             "type": "boolean"
           },
+          "ledger": {
+            "description": "Append-only record of applied rerun-failed and update-branch actions",
+            "items": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "rerun-failed",
+                    "update-branch"
+                  ],
+                  "type": "string"
+                },
+                "at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "head": {
+                  "type": "string"
+                },
+                "pr": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
           "mode": {
             "enum": [
               "dry-run",

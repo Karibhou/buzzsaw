@@ -63,7 +63,7 @@ The cool-down applies to an unchanged head. A new head from the author skips it,
 
 ## State
 
-Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under the user cache directory). Per PR it keeps re-admit count, last admit time, ejection head and time, touch head and time, comment keys and the parked flag. Only `--apply` saves it.
+Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under the user cache directory). Per PR it keeps re-admit count, last admit time, ejection head and time, touch head and time, comment keys, the parked flag and the append-only ledger. Only `--apply` saves it.
 
 ## GET /v1/loop
 
@@ -72,4 +72,5 @@ Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under
 - `summary`: `open`, `in_queue`, `ejected`, `to_queue`, `to_unstick`, `admit`, `readmit`, `unstick_actions`, `comment`, `parked`, `waiting`, plus `directions` and `actions` maps.
 - `routes`: per PR `pr`, `direction`, `class`, `action`, `source`, `reason`, `readmits`, `not_before`, `parked`.
 - `guards`: settings plus the `parked` and `cooling` PR numbers.
+- `ledger`: append-only list of `{pr, action, head, at}`, one entry per applied `rerun-failed` or `update-branch`, so a later merge can be credited to unstick. Empty until `--apply` has run.
 - `plan`, `budget`: the paced unstick plan and the API budget used.

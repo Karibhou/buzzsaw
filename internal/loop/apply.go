@@ -68,6 +68,7 @@ func applyOne(ctx context.Context, h Host, cfg Config, rep *Report, st *State, a
 		r := unstick.ApplyAction(ctx, h, cfg.Unstick, rep.Base, rec, a)
 		if r.Status == unstick.StatusApplied {
 			ps.Touched, ps.TouchedHead, ps.TouchedAt = a.Action, rec.Evidence.HeadSHA, now
+			st.Ledger = append(st.Ledger, LedgerEntry{PR: a.PR, Action: a.Action, Head: rec.Evidence.HeadSHA, At: now})
 		}
 		return r
 	case ActComment:

@@ -42,6 +42,17 @@ type PRState struct {
 type State struct {
 	Version int              `json:"version"`
 	PRs     map[int]*PRState `json:"prs"`
+	// Ledger is append-only: one entry per applied rerun-failed or
+	// update-branch, so later merges can be credited to unstick.
+	Ledger []LedgerEntry `json:"ledger,omitempty"`
+}
+
+// LedgerEntry records one unstick action the loop applied to a PR.
+type LedgerEntry struct {
+	PR     int       `json:"pr"`
+	Action string    `json:"action"`
+	Head   string    `json:"head"`
+	At     time.Time `json:"at"`
 }
 
 // NewState returns an empty state.
@@ -62,6 +73,7 @@ func (s *State) pr(n int) *PRState {
 // Clone copies the state so a dry run can observe without changing it.
 func (s *State) Clone() *State {
 	out := NewState()
+	out.Ledger = append(out.Ledger, s.Ledger...)
 	for n, p := range s.PRs {
 		c := *p
 		out.PRs[n] = &c
