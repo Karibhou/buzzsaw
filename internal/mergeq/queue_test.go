@@ -177,6 +177,11 @@ type rig struct {
 	baseOf func(n int) string
 	bases  []string
 	stats  func() mergeq.Stats
+	// fileFor overrides the files an arriving PR carries (path routing needs
+	// files in the lanes' areas); badFile names the file a failing PR carries
+	// (path routing keeps it inside the PR's lane).
+	fileFor func(n int) map[string]string
+	badFile func(n int) string
 	// allowBacklog reports PRs still unmerged after the drain window instead of failing.
 	allowBacklog bool
 }
@@ -243,8 +248,15 @@ func (r rig) simulate(t *testing.T, ratePerHr, hours, badRate float64) simResult
 		for n < 1<<20 && !next.After(c.t) && next.Before(arrivalEnd) {
 			n++
 			files := map[string]string{fmt.Sprintf("pr-%d", n): "x"}
+			if r.fileFor != nil {
+				files = r.fileFor(n)
+			}
+			bad := "bad"
+			if r.badFile != nil {
+				bad = r.badFile(n)
+			}
 			if rng.Float64() < badRate {
-				files["bad"] = fake.FailMarker
+				files[bad] = fake.FailMarker
 				badSet[n] = true
 			}
 			f.AddPR(n, r.baseOf(n), files, 0)

@@ -42,6 +42,9 @@ type Options struct {
 	// GitHub only: head branch prefixes kept out of the queue (nil = sync/, topup/) and fork admission.
 	ExcludeBranches []string
 	AllowForks      bool
+	// FetchFiles (GitHub only) fills PR.Files, which path and CODEOWNERS
+	// routing need.
+	FetchFiles bool
 	// TokenSource (GitHub only) replaces Token with refreshing App tokens.
 	TokenSource func(context.Context) (string, error)
 }
@@ -77,7 +80,7 @@ func Open(o Options) (forge.Forge, error) {
 	case "", GitHub:
 		return github.New(github.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, QueueLabel: o.Labels.Queue,
 			AdmitLabels: o.Labels.AdmitAll, RequiredChecks: o.Labels.RequiredChecks, HoldLabels: o.Labels.Hold,
-			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun,
+			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun, FetchFiles: o.FetchFiles,
 			ExcludeBranchPrefixes: o.ExcludeBranches, AllowForks: o.AllowForks, TokenSource: o.TokenSource}), nil
 	case Forgejo, Gitea:
 		if url == "" {

@@ -56,6 +56,12 @@ func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error)
 	return out, nil
 }
 
+// ListRefs forwards to the wrapped forge when it can list branches, so the
+// queue's orphan cleanup keeps working behind the lane wrapper.
+func (l laneForge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	return forge.ListRefsOn(ctx, l.Forge, prefix)
+}
+
 // Partitioned runs one Queue per lane over a shared forge. Each lane lands on
 // its own base branch with its own temporary-branch prefix, so lanes never
 // touch each other's builds. Merging lane branches into the trunk is the

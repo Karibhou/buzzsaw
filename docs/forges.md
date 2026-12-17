@@ -47,3 +47,5 @@ Most CI starts on push to the temporary branch. Where it does not, select a trig
 ## Limits
 
 `queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` is GitHub only; other forges are rejected with a clear error.
+
+Only the GitHub adapter lists the files a PR changes (`forge.PR.Files`), which `-routes` routing needs; the Forgejo, Gitea and GitLab adapters leave it empty, so with those forges every PR routes to the mixed lane.

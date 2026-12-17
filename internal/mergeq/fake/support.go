@@ -38,6 +38,14 @@ func (f *Forge) SetQueued(n int, queued bool) { f.set(n, func(p *pr) { p.queued 
 // MarkFailed sets the failed label.
 func (f *Forge) MarkFailed(n int) { f.set(n, func(p *pr) { p.failed = true }) }
 
+// PRFiles lists the paths a PR changes, sorted; it backs the file-listing
+// endpoints of host mock servers.
+func (f *Forge) PRFiles(number int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return prFiles(f.prs[number])
+}
+
 // RefSHA returns the commit a ref points at.
 func (f *Forge) RefSHA(name string) (string, bool) {
 	f.mu.Lock()

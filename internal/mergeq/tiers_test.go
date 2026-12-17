@@ -3,6 +3,7 @@ package mergeq_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -166,6 +167,84 @@ type simCase struct {
 	hours float64
 }
 
+// mixedEvery is the arrival interval of PRs that touch two areas, so they
+// route to the mixed lane.
+const mixedEvery = 5
+
+// lanesIntRig runs n number-routed lanes plus the integration queue landing
+// on the trunk.
+func lanesIntRig(t *testing.T, cfg mergeq.Config, n int) rig {
+	t.Helper()
+	defs := make([]mergeq.Lane, n)
+	bases := make([]string, n)
+	for i := range defs {
+		defs[i] = mergeq.Lane{Name: mergeq.LaneName(i), Base: mergeq.LaneName(i)}
+		bases[i] = defs[i].Base
+	}
+	f, c, p, integ := intSetupDefs(t, defs, mergeq.ByNumber(n), cfg)
+	return intRig(f, c, p, integ, defs, func(k int) string { return bases[k%n] })
+}
+
+// pathIntRig runs one lane per area plus a mixed lane, routed by the files a
+// PR touches, plus the integration queue landing on the trunk. Every
+// mixedEvery-th PR touches two areas and routes to the mixed lane.
+func pathIntRig(t *testing.T, cfg mergeq.Config, areas int) rig {
+	t.Helper()
+	defs := make([]mergeq.Lane, areas+1)
+	rules := make([]mergeq.PathPatternRule, 0, areas+1)
+	for a := 0; a < areas; a++ {
+		name := fmt.Sprintf("area-%d", a)
+		defs[a] = mergeq.Lane{Name: name, Base: name}
+		rules = append(rules, mergeq.PathPatternRule{Pattern: "/" + name + "/**", Lane: name})
+	}
+	const mixed = "mixed"
+	defs[areas] = mergeq.Lane{Name: mixed, Base: mixed}
+	rules = append(rules, mergeq.PathPatternRule{Pattern: "*", Lane: mixed})
+	f, c, p, integ := intSetupDefs(t, defs, mergeq.ByPathPatterns(rules, mixed), cfg)
+	baseOf := func(n int) string {
+		if n%mixedEvery == 0 {
+			return mixed
+		}
+		return defs[n%areas].Base
+	}
+	r := intRig(f, c, p, integ, defs, baseOf)
+	r.fileFor = func(n int) map[string]string {
+		files := map[string]string{fmt.Sprintf("area-%d/file-%d", n%areas, n): "x"}
+		if n%mixedEvery == 0 {
+			files[fmt.Sprintf("area-%d/file-%d", (n+1)%areas, n)] = "x"
+		}
+		return files
+	}
+	r.badFile = func(n int) string { return fmt.Sprintf("area-%d/bad-%d", n%areas, n) }
+	return r
+}
+
+// intRig assembles a rig over lanes already built by intSetupDefs.
+func intRig(f *fake.Forge, c *clock, p *mergeq.Partitioned, integ *mergeq.Integrator, defs []mergeq.Lane, baseOf func(int) string) rig {
+	bases := make([]string, len(defs))
+	for i, d := range defs {
+		bases[i] = d.Base
+	}
+	sum := func() mergeq.Stats {
+		var s mergeq.Stats
+		for i := range defs {
+			l := p.Queue(i).Stats()
+			s.BatchesBuilt += l.BatchesBuilt
+			s.Landed += l.Landed
+		}
+		s.BatchesBuilt += integ.Stats().BatchesBuilt
+		return s
+	}
+	return rig{f: f, c: c,
+		tick: func(ctx context.Context) error {
+			if err := p.Tick(ctx); err != nil {
+				return err
+			}
+			return integ.Tick(ctx)
+		},
+		baseOf: baseOf, bases: bases, stats: sum}
+}
+
 // TestSimulateTiers prints the simulated numbers quoted in the design doc.
 // They are simulation on the in-memory host with a 12 minute CI wall, not
 // measurements of a real repository.
@@ -188,7 +267,10 @@ func TestSimulateTiers(t *testing.T) {
 			simCase{"250k B6D5 adaptive", one(mergeq.Config{BatchSize: 6, Depth: 5, MaxWait: maxWait, AdaptiveBatch: true, MinBatch: 2}), 86, bad, 3},
 			simCase{"1M B8D11 one lane", one(plain(8, 11)), 342, bad, 3},
 			simCase{"1M 4 lanes of 250k", lanes(4), 342, bad, 3},
-			simCase{"5M 20 lanes of 250k", lanes(20), 1712, bad, 3})
+			simCase{"1M 4 lanes + integration", func(t *testing.T) rig { return lanesIntRig(t, plain(6, 5), 4) }, 342, bad, 3},
+			simCase{"1M 4 path lanes + integration", func(t *testing.T) rig { return pathIntRig(t, plain(6, 5), 3) }, 342, bad, 3},
+			simCase{"5M 20 lanes of 250k", lanes(20), 1712, bad, 3},
+			simCase{"5M 20 lanes + integration", func(t *testing.T) rig { return lanesIntRig(t, plain(6, 5), 20) }, 1712, bad, 3})
 	}
 	for _, bad := range []float64{0, 0.002, 0.005} {
 		cases = append(cases, simCase{"1M B8D11 one lane", one(plain(8, 11)), 342, bad, 3})

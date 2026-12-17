@@ -71,7 +71,7 @@ func newIntegrationRig(t *testing.T, n int) integrationRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := mergeq.NewIntegrator(f, defs, mergeq.IntegratorConfig{Trunk: base, Now: c.now})
+	g, err := mergeq.NewIntegrator(f, base, defs, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +110,11 @@ func TestPathRoutedLanesIntegrateIntoTrunk(t *testing.T) {
 			t.Errorf("PR %d never reached the trunk", i)
 		}
 	}
-	if r.g.Stats().Integrations == 0 {
+	if r.g.Stats().Landed == 0 {
 		t.Fatal("integration lane recorded no integrations")
 	}
 	for _, ref := range r.f.Refs() {
-		if strings.HasPrefix(ref, "buzzsaw/integrate/") {
+		if strings.HasPrefix(ref, "buzzsaw/queue/integration/") {
 			t.Fatalf("integration branch left behind: %s", ref)
 		}
 	}
@@ -137,17 +137,17 @@ func TestIntegratorSkipsConflictingLaneAndLandsTheRest(t *testing.T) {
 	if r.f.Contains(trunk, hb) {
 		t.Fatal("the conflicting lane must not reach the trunk")
 	}
-	if r.g.Stats().Conflicts == 0 {
+	if r.g.Stats().Ejected == 0 {
 		t.Fatal("expected a recorded conflict")
 	}
 }
 
 func TestIntegratorRejectsEmptyConfig(t *testing.T) {
 	f, _, defs := laneSetup(1)
-	if _, err := mergeq.NewIntegrator(f, defs, mergeq.IntegratorConfig{}); err == nil {
+	if _, err := mergeq.NewIntegrator(f, "", defs, mergeq.Config{}); err == nil {
 		t.Fatal("a missing trunk must be rejected")
 	}
-	if _, err := mergeq.NewIntegrator(f, nil, mergeq.IntegratorConfig{Trunk: base}); err == nil {
+	if _, err := mergeq.NewIntegrator(f, base, nil, mergeq.Config{}); err == nil {
 		t.Fatal("no lanes must be rejected")
 	}
 }

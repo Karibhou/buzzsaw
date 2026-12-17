@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ func mock(f *fake.Forge) http.Handler {
 		cmts    = re(`/issues/(\d+)/comments`)
 		labels  = re(`/issues/(\d+)/labels`)
 		labelDe = re(`/issues/(\d+)/labels/(.+)`)
+		prFiles = re(`/pulls/(\d+)/files`)
 	)
 	out := func(w http.ResponseWriter, code int, v any) {
 		w.WriteHeader(code)
@@ -115,6 +117,13 @@ func mock(f *fake.Forge) http.Handler {
 				list = append(list, map[string]any{"number": st.Number, "head": map[string]any{"sha": st.Head, "ref": "feat/x", "repo": map[string]string{"full_name": "o/r"}}, "labels": ls})
 			}
 			out(w, 200, list)
+		case r.Method == "GET" && prFiles.MatchString(p):
+			n, _ := strconv.Atoi(prFiles.FindStringSubmatch(p)[1])
+			var list []map[string]string
+			for _, fn := range f.PRFiles(n) {
+				list = append(list, map[string]string{"filename": fn})
+			}
+			out(w, 200, list)
 		case r.Method == "POST" && cmts.MatchString(p):
 			n, _ := strconv.Atoi(cmts.FindStringSubmatch(p)[1])
 			_ = f.Comment(context.Background(), n, s("body"))
@@ -185,6 +194,31 @@ func TestQueueThroughGitHubAdapter(t *testing.T) {
 	}
 	if _, ok := e.f.BaseFiles("main")["bad"]; ok {
 		t.Fatal("failing change reached base")
+	}
+}
+
+// TestFetchFilesListsChangedPaths proves the file list the routing needs.
+func TestFetchFilesListsChangedPaths(t *testing.T) {
+	now := time.Unix(0, 0)
+	host := fake.New("main", func() time.Time { return now }, 12*time.Minute)
+	srv := httptest.NewServer(mock(host))
+	defer srv.Close()
+	host.AddPR(7, "main", map[string]string{"docs/a.md": "1", "internal/b.go": "2"}, 0)
+	host.Enqueue(7)
+	ctx := context.Background()
+	for _, fetch := range []bool{true, false} {
+		g := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", Token: "t", FetchFiles: fetch})
+		got, err := g.ListQueued(ctx, "main")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("fetch=%v: ListQueued = %v, %v", fetch, got, err)
+		}
+		want := []string(nil)
+		if fetch {
+			want = []string{"docs/a.md", "internal/b.go"}
+		}
+		if !reflect.DeepEqual(got[0].Files, want) {
+			t.Fatalf("fetch=%v: Files = %v, want %v", fetch, got[0].Files, want)
+		}
 	}
 }
 

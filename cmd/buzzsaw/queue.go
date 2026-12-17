@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,7 +64,7 @@ func runQueue(args []string, stdout, stderr io.Writer) int {
 
 type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
-	exclude                                                                                string
+	exclude, routes, codeowners                                                            string
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
 	allowForks, adaptive, parallel, integrate                                              bool
 	tier, metricsAddr, appKeyFile                                                          string
@@ -89,10 +91,13 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.triggerSecretEnv, "trigger-secret-env", "", "environment variable holding the HMAC secret for webhook and tekton")
 	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the trigger token (github-actions or gitlab API token, default the forge token; tekton bearer token, no default: the forge token is never sent to an EventListener)")
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
-	fs.BoolVar(&q.integrate, "integrate", false, "with lanes: also run the integration lane, which merges the lane branches into the trunk through a CI-tested temporary branch")
+	fs.BoolVar(&q.integrate, "integrate", false, "alias for -integration")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch, -depth and -lanes override it; see docs/design-merge-queue.md for what is simulated")
-	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; lane branches reach the trunk only with -integrate")
+	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; lane branches reach the trunk only with -integration")
+	fs.StringVar(&q.routes, "routes", "", "routing table file replacing -lanes: lines of 'PATTERN LANE' route by the files a PR touches (with -codeowners: 'OWNER LANE', routing by ownership); the '*' line names the lane taking PRs that touch several lanes; lanes land on BASE-lane-NAME, so create those branches first")
+	fs.StringVar(&q.codeowners, "codeowners", "", "CODEOWNERS file consulted with -routes to route each PR by the owners of its files")
+	fs.BoolVar(&q.integrate, "integration", false, "with lanes, merge the lane branches into -base through an integration queue")
 	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
@@ -159,7 +164,10 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
-		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
+		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks,
+		// File lists cost one request per listed PR per tick, so only the
+		// live queue fetches them, and only when a routing table needs them.
+		FetchFiles: q.routes != "" && !dry}
 }
 
 // queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
@@ -284,34 +292,26 @@ func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
 	return &lockedWriter{w: f}, func() { f.Close() }, nil
 }
 
-// loop ticks q until ctx ends. Transient errors are logged and retried.
-func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
+// ticker is one queue the loop drives: a lane queue or the integration queue.
+type ticker interface {
+	Tick(context.Context) error
+	Stats() mergeq.Stats
+	InFlight() int
+}
+
+// loop ticks t until ctx ends. Transient errors are logged and retried.
+func loop(ctx context.Context, t ticker, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
 	nextStats := time.Time{}
 	for {
-		if err := q.Tick(ctx); err != nil && ctx.Err() == nil {
+		if err := t.Tick(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "%s tick: %v\n", rec.Variant, err)
 		}
 		if now := time.Now(); !now.Before(nextStats) {
-			s := q.Stats()
+			s := t.Stats()
 			rec.Log(obs.Event{Ev: obs.EvStats, Detail: fmt.Sprintf(
 				"inflight=%d builds=%d landed=%d ejected=%d bisects=%d invalidations=%d moved=%d",
-				q.InFlight(), s.BatchesBuilt, s.Landed, s.Ejected, s.Bisects, s.Invalidations, s.BaseMovedCount)})
+				t.InFlight(), s.BatchesBuilt, s.Landed, s.Ejected, s.Bisects, s.Invalidations, s.BaseMovedCount)})
 			nextStats = now.Add(statsEvery)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(poll):
-		}
-	}
-}
-
-// integrateLoop ticks the integration lane until ctx ends. Transient errors
-// are logged and retried.
-func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration, stderr io.Writer) {
-	for {
-		if err := g.Tick(ctx); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "integrate tick: %v\n", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -339,13 +339,23 @@ func laneDefs(base string, n int) []mergeq.Lane {
 	return defs
 }
 
+// namedLaneDefs names lane NAME's landing branch BASE-lane-NAME, for lanes a
+// routing table names.
+func namedLaneDefs(base string, names []string) []mergeq.Lane {
+	defs := make([]mergeq.Lane, len(names))
+	for i, n := range names {
+		defs[i] = mergeq.Lane{Name: n, Base: base + "-lane-" + n}
+	}
+	return defs
+}
+
 // checkLaneBases fails fast when a lane's landing branch does not exist. The
 // operator creates the lane branches at the trunk tip; buzzsaw never merges
 // them into the trunk unless -integrate runs the integration lane.
 func checkLaneBases(ctx context.Context, f forge.Forge, trunk string, defs []mergeq.Lane) error {
 	for _, d := range defs {
 		if _, err := f.BaseTip(ctx, d.Base); err != nil {
-			return fmt.Errorf("cannot read lane branch %s (%v); if it does not exist, create it at the trunk tip first, for example: git push origin %s:refs/heads/%s; PRs merged by a lane land on its lane branch, and nothing merges lane branches into %s",
+			return fmt.Errorf("cannot read lane branch %s (%v); if it does not exist, create it at the trunk tip first, for example: git push origin %s:refs/heads/%s; PRs merged by a lane land on its lane branch, which reaches %s only with -integration",
 				d.Base, err, trunk, d.Base, trunk)
 		}
 	}
@@ -355,13 +365,13 @@ func checkLaneBases(ctx context.Context, f forge.Forge, trunk string, defs []mer
 // startLanes runs one queue per lane until ctx ends. Each lane's events carry
 // the lane name as the variant, so one event log and one report cover every
 // lane. The returned function waits for the lanes to stop.
-func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg mergeq.Config, w io.Writer, poll time.Duration, stderr io.Writer) (*mergeq.Partitioned, func(), error) {
+func startLanes(ctx context.Context, f forge.Forge, route mergeq.Router, defs []mergeq.Lane, cfg mergeq.Config, w io.Writer, poll time.Duration, stderr io.Writer) (*mergeq.Partitioned, func(), error) {
 	recs := make(map[string]*obs.Recorder, len(defs))
 	for _, d := range defs {
 		recs[d.Name] = obs.NewRecorder(f, w, d.Name)
 	}
 	p, err := mergeq.NewPartitionedFunc(func(l mergeq.Lane) forge.Forge { return recs[l.Name] },
-		mergeq.ByNumber(len(defs)), defs, cfg)
+		route, defs, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -374,6 +384,79 @@ func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg merg
 		}(i, recs[d.Name])
 	}
 	return p, wg.Wait, nil
+}
+
+// laneNameRe keeps routing-table lane names safe inside branch names.
+var laneNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+
+// routingTable is a parsed -routes file: the entries route by path (or, with
+// -codeowners, the owners map routes by ownership), mixed is the lane that
+// takes PRs touching several lanes, and lanes lists the distinct lane names.
+type routingTable struct {
+	entries []mergeq.PathPatternRule
+	owners  map[string]string
+	mixed   string
+	lanes   []string
+}
+
+// parseRoutes reads a -routes file. Without -codeowners each line is
+// "PATTERN LANE"; with it, each line is "OWNER LANE". One "*" line is required
+// and names the mixed lane. Lane names must be branch-safe, since each lane
+// lands on BASE-lane-NAME.
+func parseRoutes(path, codeowners string) (*routingTable, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	t := &routingTable{owners: map[string]string{}}
+	seen := map[string]bool{}
+	mixedLines := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("%s: line %q: want two fields, PATTERN or OWNER, then LANE", path, line)
+		}
+		key, lane := fields[0], fields[1]
+		if !laneNameRe.MatchString(lane) {
+			return nil, fmt.Errorf("%s: lane name %q must be letters, digits and dashes", path, lane)
+		}
+		if key == "*" {
+			t.mixed, mixedLines = lane, mixedLines+1
+		} else if codeowners != "" {
+			t.owners[key] = lane
+		} else {
+			t.entries = append(t.entries, mergeq.PathPatternRule{Pattern: key, Lane: lane})
+		}
+		if !seen[lane] {
+			seen[lane] = true
+			t.lanes = append(t.lanes, lane)
+		}
+	}
+	if mixedLines != 1 {
+		return nil, fmt.Errorf("%s: want exactly one '*' line naming the lane for PRs that touch several lanes, got %d", path, mixedLines)
+	}
+	sort.Strings(t.lanes)
+	return t, nil
+}
+
+// routerFor builds the router a routing table describes: by path, or by
+// CODEOWNERS ownership when -codeowners is set.
+func (q *queueFlags) routerFor(t *routingTable) (mergeq.Router, error) {
+	if q.codeowners == "" {
+		return mergeq.ByPathPatterns(t.entries, t.mixed), nil
+	}
+	data, err := os.ReadFile(q.codeowners)
+	if err != nil {
+		return nil, err
+	}
+	rules := mergeq.ParseCodeowners(string(data))
+	return mergeq.ByCodeowners(rules, func(owner string) string { return t.owners[owner] }, t.mixed), nil
 }
 
 func runQueueLive(args []string, stdout, stderr io.Writer) int {
@@ -408,32 +491,83 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	if tier != nil {
 		fmt.Fprintf(stderr, "queue run: tier %s: %s\n", tier.Name, tier.Status)
 	}
+	table, err := parseRoutes(qf.routes, qf.codeowners)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 2
+	}
+	if table != nil {
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if set["lanes"] {
+			fmt.Fprintln(stderr, "queue run: -routes replaces -lanes; the lanes come from the routing table")
+			return 2
+		}
+	}
 	ctx, stop := signalContext()
 	defer stop()
 	ctx, cancel := withDuration(ctx, qf.duration)
 	defer cancel()
-	if lanes > 1 {
-		defs := laneDefs(qf.base, lanes)
+	var route mergeq.Router
+	var defs []mergeq.Lane
+	switch {
+	case table != nil:
+		defs = namedLaneDefs(qf.base, table.lanes)
+		if route, err = qf.routerFor(table); err != nil {
+			fmt.Fprintln(stderr, "queue run:", err)
+			return 2
+		}
+	case lanes > 1:
+		defs = laneDefs(qf.base, lanes)
+		route = mergeq.ByNumber(lanes)
+	}
+	if qf.integrate && len(defs) == 0 {
+		fmt.Fprintln(stderr, "queue run: -integration needs lanes: -lanes N or -routes FILE")
+		return 2
+	}
+	if len(defs) > 0 {
 		if err := checkLaneBases(ctx, f, qf.base, defs); err != nil {
 			fmt.Fprintln(stderr, "queue run:", err)
 			return 2
 		}
-		p, wait, err := startLanes(ctx, f, defs, cfg, w, qf.poll, stderr)
-		if err != nil {
-			fmt.Fprintln(stderr, "queue run:", err)
-			return 2
-		}
-		if qf.metricsAddr != "" {
-			serveMetrics(ctx, qf.metricsAddr, p.WritePrometheus, stderr)
-		}
+		var integ *mergeq.Integrator
+		var irec *obs.Recorder
 		if qf.integrate {
-			rec := obs.NewRecorder(f, w, "integrate")
-			g, err := mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
+			irec = obs.NewRecorder(f, w, "integration")
+			integ, err = mergeq.NewIntegrator(irec, qf.base, defs, cfg)
 			if err != nil {
 				fmt.Fprintln(stderr, "queue run:", err)
 				return 2
 			}
-			go integrateLoop(ctx, g, qf.poll, stderr)
+		}
+		p, wait, err := startLanes(ctx, f, route, defs, cfg, w, qf.poll, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, "queue run:", err)
+			return 2
+		}
+		if integ != nil {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				loop(ctx, integ, irec, qf.poll, stderr)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+		}
+		if qf.metricsAddr != "" {
+			pp, ii := p, integ
+			serveMetrics(ctx, qf.metricsAddr, func(w io.Writer) {
+				snaps := make([]mergeq.LabelledSnapshot, 0, len(defs)+1)
+				for i, d := range defs {
+					snaps = append(snaps, mergeq.LabelledSnapshot{Lane: d.Name, Snap: pp.Queue(i).Snapshot()})
+				}
+				if ii != nil {
+					snaps = append(snaps, mergeq.LabelledSnapshot{Lane: "integration", Snap: ii.Snapshot()})
+				}
+				mergeq.WriteSnapshots(w, snaps)
+			}, stderr)
 		}
 		wait()
 		return 0

@@ -33,6 +33,7 @@ type pr struct {
 	queued   bool
 	failed   bool
 	comments []string
+	files    map[string]bool // paths the PR changes
 }
 
 // Forge is safe for concurrent use.
@@ -177,7 +178,11 @@ func (f *Forge) AddPR(number int, base string, files map[string]string, priority
 		merged[k] = v
 	}
 	c := f.newCommit(fmt.Sprintf("pr %d", number), []string{tip.sha}, merged)
-	f.prs[number] = &pr{number: number, head: c.sha, priority: priority}
+	p := &pr{number: number, head: c.sha, priority: priority, files: map[string]bool{}}
+	for k := range files {
+		p.files[k] = true
+	}
+	f.prs[number] = p
 	return c.sha
 }
 
@@ -200,6 +205,9 @@ func (f *Forge) Push(number int, files map[string]string) string {
 		merged[k] = v
 	}
 	p.head = f.newCommit(fmt.Sprintf("pr %d update", number), []string{p.head}, merged).sha
+	for k := range files {
+		p.files[k] = true
+	}
 	return p.head
 }
 
@@ -207,6 +215,19 @@ func (f *Forge) set(n int, fn func(*pr)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fn(f.prs[n])
+}
+
+// prFiles lists the paths a PR changes, sorted.
+func prFiles(p *pr) []string {
+	if p == nil {
+		return nil
+	}
+	out := make([]string, 0, len(p.files))
+	for k := range p.files {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ExternalPush simulates a non-queue writer adding a commit on base.
@@ -310,7 +331,8 @@ func (f *Forge) ListQueued(_ context.Context, base string) ([]forge.PR, error) {
 	tip := f.ancestors(f.refs[base])
 	for _, p := range f.prs {
 		if p.queued && !p.failed && !tip[p.head] {
-			out = append(out, forge.PR{Number: p.number, HeadSHA: p.head, Priority: p.priority, Hold: p.hold})
+			pr := forge.PR{Number: p.number, HeadSHA: p.head, Priority: p.priority, Hold: p.hold, Files: prFiles(p)}
+			out = append(out, pr)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })

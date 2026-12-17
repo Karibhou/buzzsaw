@@ -4,204 +4,142 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"sync"
-	"time"
 
-	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
 
-// IntegratorConfig tunes the integration lane.
-type IntegratorConfig struct {
-	Trunk     string // branch the lane branches are merged into
-	RefPrefix string // temporary branch prefix; default "buzzsaw/integrate"
-	Now       func() time.Time
-	Trigger   citrigger.Trigger
-	RunID     string
-}
+// integrationSuffix extends a config's ref prefix so the integration queue's
+// temporary branches never collide with a lane's.
+const integrationSuffix = "/integration"
 
-// IntegratorStats are cumulative counters.
-type IntegratorStats struct {
-	Integrations int // lane tips landed on the trunk
-	Builds       int // integration builds started
-	Conflicts    int // lane tips that could not merge onto the trunk
-	Failures     int // integration builds that went red
-}
-
-type integration struct {
-	name  string
-	sha   string
-	lanes []int
-	tips  []string
-}
-
-// Integrator is the integration lane. It merges the tips of the lane branches
-// into the trunk through the same temporary branch, CI and fast-forward path
-// the Queue uses, so the trunk only ever receives a tree that passed CI.
+// Integrator merges lane branches into the trunk. It is a Queue whose members
+// are the lanes: a lane branch whose tip has moved past what the trunk already
+// integrated is one queued change, batched, built and landed like a PR. A lane
+// tip that fails integration alone, or conflicts with the trunk, is parked
+// until its lane lands newer content and the branch moves. Lane members carry
+// negative numbers in lane order, so they cannot collide with real
+// PR numbers.
 //
-// It tries every lane tip in one build. If that build conflicts or goes red it
-// falls back to one lane at a time, and a lane tip that fails alone is skipped
-// until the lane moves, so one bad lane cannot stall the others.
+// After a restart a lane whose tip equals the trunk tip is known integrated; a
+// lane whose tip the trunk already contains but does not equal is rebuilt once
+// and lands as a no-op.
 type Integrator struct {
-	f     forge.Forge
-	cfg   IntegratorConfig
-	lanes []Lane
-
-	mu     sync.Mutex
-	seq    int
-	cur    *integration
-	single bool
-	bad    map[string]string // lane name to the tip that failed alone
-	stats  IntegratorStats
+	q *Queue
+	w *integratorForge
 }
 
-// NewIntegrator returns an integration lane for the given lanes.
-func NewIntegrator(f forge.Forge, lanes []Lane, cfg IntegratorConfig) (*Integrator, error) {
-	if cfg.Trunk == "" || len(lanes) == 0 {
-		return nil, errors.New("mergeq: integrator needs a trunk and lanes")
+// NewIntegrator builds the integration queue over the lane branches, landing
+// on trunk. cfg.RefPrefix gains "/integration", so a lane named integration is
+// rejected: its temporary branches would share a prefix with the integration
+// queue's.
+func NewIntegrator(f forge.Forge, trunk string, lanes []Lane, cfg Config) (*Integrator, error) {
+	if f == nil || trunk == "" || len(lanes) == 0 {
+		return nil, errors.New("mergeq: integration needs a forge, a trunk and lanes")
 	}
-	if cfg.RefPrefix == "" {
-		cfg.RefPrefix = "buzzsaw/integrate"
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
-	if cfg.Trigger == nil {
-		cfg.Trigger = citrigger.Noop{}
-	}
-	if cfg.RunID == "" {
-		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
-	}
-	return &Integrator{f: f, cfg: cfg, lanes: lanes, bad: map[string]string{}}, nil
-}
-
-// Stats returns the counters.
-func (g *Integrator) Stats() IntegratorStats {
-	g.mu.Lock()
-	snapshot := g.stats
-	g.mu.Unlock()
-	return snapshot
-}
-
-// Tick advances the integration lane one step: it checks the build in flight,
-// or starts one when a lane tip is not yet on the trunk.
-func (g *Integrator) Tick(ctx context.Context) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.cur != nil {
-		return g.check(ctx)
-	}
-	return g.start(ctx)
-}
-
-func (g *Integrator) start(ctx context.Context) error {
-	trunkTip, err := g.f.BaseTip(ctx, g.cfg.Trunk)
-	if err != nil {
-		return err
-	}
-	var members []forge.PR
-	var idx []int
-	var tips []string
-	for i, l := range g.lanes {
-		tip, err := g.f.BaseTip(ctx, l.Base)
-		if err != nil {
-			return fmt.Errorf("%s: %w", l.Name, err)
+	seen := map[string]bool{}
+	for _, l := range lanes {
+		if l.Name == "" || l.Base == "" || seen[l.Name] {
+			return nil, fmt.Errorf("mergeq: lane %q needs a unique name and a base", l.Name)
 		}
-		if g.bad[l.Name] == tip {
+		if l.Name == "integration" {
+			return nil, errors.New("mergeq: a lane must not be named integration, its temp branches would collide with the integration queue's")
+		}
+		seen[l.Name] = true
+	}
+	w := &integratorForge{Forge: f, trunk: trunk, lanes: lanes,
+		integrated: map[string]string{}, parked: map[string]string{}, heads: map[int]string{}}
+	qcfg := cfg
+	qcfg.Base = trunk
+	if qcfg.RefPrefix == "" {
+		qcfg.RefPrefix = defaultRefPrefix
+	}
+	qcfg.RefPrefix += integrationSuffix
+	return &Integrator{q: New(w, qcfg), w: w}, nil
+}
+
+// Tick runs one reconcile pass of the integration queue.
+func (i *Integrator) Tick(ctx context.Context) error { return i.q.Tick(ctx) }
+
+// Stats returns the integration queue's counters.
+func (i *Integrator) Stats() Stats { return i.q.Stats() }
+
+// InFlight returns the number of integration batches currently building.
+func (i *Integrator) InFlight() int { return i.q.InFlight() }
+
+// Snapshot returns the integration queue's metrics.
+func (i *Integrator) Snapshot() Snapshot { return i.q.Snapshot() }
+
+// integratorForge shows a trunk queue the lane branches as queued changes.
+type integratorForge struct {
+	forge.Forge
+	trunk string
+	lanes []Lane
+	// integrated holds, per lane base branch, the tip the trunk already
+	// merged; parked the tip that failed integration and waits for a new one.
+	integrated map[string]string
+	parked     map[string]string
+	heads      map[int]string // member number to the lane tip it was listed at
+}
+
+func (w *integratorForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error) {
+	trunkTip, err := w.Forge.BaseTip(ctx, w.trunk)
+	if err != nil {
+		return nil, err
+	}
+	var out []forge.PR
+	for i, l := range w.lanes {
+		tip, err := w.Forge.BaseTip(ctx, l.Base)
+		if err != nil {
+			return nil, fmt.Errorf("lane %s: %w", l.Name, err)
+		}
+		if tip == trunkTip || tip == w.integrated[l.Base] || tip == w.parked[l.Base] {
 			continue
 		}
-		// Lane tips are passed as heads; the PR number is the lane index so a
-		// conflict names the lane.
-		members = append(members, forge.PR{Number: i, HeadSHA: tip})
-		idx = append(idx, i)
-		tips = append(tips, tip)
+		// The queue breaks ties by ascending number. Keep the configured lane order.
+		n := i - len(w.lanes)
+		w.heads[n] = tip
+		out = append(out, forge.PR{Number: n, HeadSHA: tip})
 	}
-	if len(members) == 0 {
-		return nil
-	}
-	if !g.single {
-		_, err := g.build(ctx, trunkTip, members, idx, tips)
-		return err
-	}
-	// One lane at a time; a tip already on the trunk is a no-op, so move on.
-	for i := range members {
-		started, err := g.build(ctx, trunkTip, members[i:i+1], idx[i:i+1], tips[i:i+1])
-		if err != nil || started {
-			return err
-		}
-	}
-	g.single = false
-	return nil
+	return out, nil
 }
 
-// build creates and triggers one integration branch. It reports whether a build
-// is now in flight.
-func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge.PR, idx []int, tips []string) (bool, error) {
-	g.seq++
-	name := fmt.Sprintf("%s/%s-%d", g.cfg.RefPrefix, g.cfg.RunID, g.seq)
-	sha, err := g.f.CreateTempRef(ctx, name, trunkTip, members)
-	var ce *forge.ConflictError
-	if errors.As(err, &ce) {
-		g.stats.Conflicts++
-		g.blame(ce.PR, idx, tips)
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if sha == trunkTip {
-		return false, g.f.DeleteRef(ctx, name)
-	}
-	g.stats.Builds++
-	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
-		_ = g.f.DeleteRef(ctx, name)
-		return false, err
-	}
-	g.cur = &integration{name: name, sha: sha, lanes: idx, tips: tips}
-	return true, nil
+// ListRefs forwards to the wrapped forge when it can list branches, so the
+// queue's orphan cleanup keeps working behind the wrapper.
+func (w *integratorForge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	return forge.ListRefsOn(ctx, w.Forge, prefix)
 }
 
-// blame handles a conflict on lane laneIdx: alone it is skipped until the lane
-// moves, in a combined build the next attempt goes one lane at a time.
-func (g *Integrator) blame(laneIdx int, idx []int, tips []string) {
-	if len(idx) == 1 {
-		g.bad[g.lanes[laneIdx].Name] = tips[0]
+// settle records the tip the lane member numbered n landed or parked at.
+func (w *integratorForge) settle(n int, table map[string]string) {
+	tip, ok := w.heads[n]
+	if !ok {
 		return
 	}
-	g.single = true
+	table[w.lanes[n+len(w.lanes)].Base] = tip
 }
 
-func (g *Integrator) check(ctx context.Context) error {
-	c := g.cur
-	st, err := g.f.RefStatus(ctx, c.name, c.sha)
-	if err != nil {
-		return err
-	}
-	switch st.State {
-	case forge.Pending:
+// laneCall settles a lane member (negative number) into table; a real PR
+// number goes to call.
+func (w *integratorForge) laneCall(number int, table map[string]string, call func() error) error {
+	if number < 0 {
+		w.settle(number, table)
 		return nil
-	case forge.Failure:
-		g.stats.Failures++
-		g.cur = nil
-		if len(c.lanes) == 1 {
-			g.bad[g.lanes[c.lanes[0]].Name] = c.tips[0]
-			g.single = false
-		} else {
-			g.single = true
-		}
-		return g.f.DeleteRef(ctx, c.name)
 	}
-	err = g.f.FastForward(ctx, g.cfg.Trunk, c.sha)
-	g.cur = nil
-	if errors.Is(err, forge.ErrBaseMoved) {
-		// Someone pushed to the trunk; rebuild on the next tick.
-		return g.f.DeleteRef(ctx, c.name)
+	return call()
+}
+
+// Comment on a real PR passes through; the landing of a lane member (the
+// trunk queue comments on every member it lands) is recorded as integrated.
+func (w *integratorForge) Comment(ctx context.Context, number int, body string) error {
+	return w.laneCall(number, w.integrated, func() error { return w.Forge.Comment(ctx, number, body) })
+}
+
+// Dequeue of a real PR passes through; a lane member the queue gave up on is
+// parked at the tip it was listed at, until its branch moves.
+func (w *integratorForge) Dequeue(ctx context.Context, number int, reason string) error {
+	if number >= 0 {
+		return w.Forge.Dequeue(ctx, number, reason)
 	}
-	if err != nil {
-		return err
-	}
-	g.stats.Integrations += len(c.lanes)
-	g.single = false
-	return g.f.DeleteRef(ctx, c.name)
+	w.settle(number, w.parked)
+	return nil
 }

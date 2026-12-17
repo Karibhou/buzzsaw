@@ -66,6 +66,11 @@ type Config struct {
 	ExcludeBranchPrefixes []string
 	// AllowForks admits PRs whose head repository is not Repo.
 	AllowForks bool
+	// FetchFiles fills PR.Files with the paths each admitted PR changes
+	// (GET /pulls/{n}/files), which path and CODEOWNERS routing need. It costs
+	// one request per listed PR per tick, so it stays off unless routing by
+	// files is used.
+	FetchFiles bool
 	// DryRun refuses every non-GET request, so the adapter can watch a live
 	// repository without any chance of writing to it.
 	DryRun     bool
@@ -316,10 +321,38 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 				}
 			}
 			if queued && !failed {
+				if g.c.FetchFiles {
+					files, err := g.prFiles(ctx, p.Number)
+					if err != nil {
+						return nil, err
+					}
+					pr.Files = files
+				}
 				out = append(out, pr)
 			}
 		}
 		if len(prs) < perPage {
+			break
+		}
+	}
+	return out, nil
+}
+
+// prFiles lists the paths a PR changes, page by page.
+func (g *Forge) prFiles(ctx context.Context, number int) ([]string, error) {
+	var out []string
+	for page := 1; page <= maxPages; page++ {
+		var fs []struct {
+			Filename string `json:"filename"`
+		}
+		q := url.Values{"per_page": {fmt.Sprint(perPage)}, "page": {fmt.Sprint(page)}}
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/files?%s", number, q.Encode()), nil, &fs); err != nil {
+			return nil, err
+		}
+		for _, f := range fs {
+			out = append(out, f.Filename)
+		}
+		if len(fs) < perPage {
 			break
 		}
 	}

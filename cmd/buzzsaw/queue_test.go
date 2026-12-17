@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 )
 
@@ -160,5 +163,103 @@ func TestCheckLaneBases(t *testing.T) {
 	f.CreateRef("main-lane-1", root)
 	if err := checkLaneBases(context.Background(), f, "main", laneDefs("main", 2)); err != nil {
 		t.Fatalf("existing lane branches must pass: %v", err)
+	}
+}
+
+// writeFile is a test helper for routing tables.
+func writeFile(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "routes")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestParseRoutesPathMode(t *testing.T) {
+	p := writeFile(t, "# pattern lane\n/docs/**\tdocs\n/internal/** core\n*\tmixed\n")
+	got, err := parseRoutes(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &routingTable{
+		entries: []mergeq.PathPatternRule{{Pattern: "/docs/**", Lane: "docs"}, {Pattern: "/internal/**", Lane: "core"}},
+		owners:  map[string]string{},
+		mixed:   "mixed",
+		lanes:   []string{"core", "docs", "mixed"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseRoutes = %+v, want %+v", got, want)
+	}
+	if got, err := parseRoutes("", ""); err != nil || got != nil {
+		t.Fatalf("no -routes must parse to nothing, got %+v %v", got, err)
+	}
+}
+
+func TestParseRoutesCodeownersMode(t *testing.T) {
+	p := writeFile(t, "@org/docs docs\n@org/core core\n* mixed\n")
+	got, err := parseRoutes(p, "CODEOWNERS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.mixed != "mixed" || len(got.entries) != 0 || got.owners["@org/core"] != "core" {
+		t.Fatalf("parseRoutes = %+v", got)
+	}
+}
+
+func TestParseRoutesRejectsBadTables(t *testing.T) {
+	cases := []struct {
+		name, content, codeowners string
+	}{
+		{"no mixed lane", "/docs/** docs\n", ""},
+		{"two mixed lanes", "* a\n* b\n", ""},
+		{"one field", "/docs/**\n", ""},
+		{"three fields", "/docs/** docs extra\n", ""},
+		{"branch-unsafe lane name", "/docs/** docs/x\n", ""},
+		{"missing file", "", ""}, // parse of a path that does not exist
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := c.content
+			if p != "" {
+				p = writeFile(t, p)
+			} else {
+				p = filepath.Join(t.TempDir(), "missing")
+			}
+			if _, err := parseRoutes(p, c.codeowners); err == nil {
+				t.Fatalf("table %q must be rejected", c.content)
+			}
+		})
+	}
+}
+
+func TestNamedLaneDefs(t *testing.T) {
+	want := []mergeq.Lane{{Name: "core", Base: "main-lane-core"}, {Name: "docs", Base: "main-lane-docs"}}
+	if got := namedLaneDefs("main", []string{"core", "docs"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("namedLaneDefs = %+v, want %+v", got, want)
+	}
+}
+
+// TestRouterForCodeowners checks the -codeowners wiring end to end: the router
+// a table builds routes by the owners of the files a PR touches.
+func TestRouterForCodeowners(t *testing.T) {
+	qf := &queueFlags{codeowners: writeFile(t, "/docs/ @org/docs\n/internal/ @org/core\n")}
+	table, err := parseRoutes(writeFile(t, "@org/docs docs\n@org/core core\n* mixed\n"), qf.codeowners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := qf.routerFor(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := func(files ...string) forge.PR { return forge.PR{Files: files} }
+	if got := route(pr("docs/a.md")); got != "docs" {
+		t.Errorf("docs file routed to %q", got)
+	}
+	if got := route(pr("internal/x.go")); got != "core" {
+		t.Errorf("internal file routed to %q", got)
+	}
+	if got := route(pr("docs/a.md", "internal/x.go")); got != "mixed" {
+		t.Errorf("cross-area PR routed to %q", got)
 	}
 }

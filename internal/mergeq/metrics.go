@@ -86,9 +86,27 @@ func (s Snapshot) WritePrometheus(w io.Writer, lane string) {
 // each metric family documented once and one sample per lane, in lane order
 // (a lexicographic sort would put lane-10 before lane-2).
 func (p *Partitioned) WritePrometheus(w io.Writer) {
-	snaps := make([]labelled, len(p.lanes))
+	snaps := make([]LabelledSnapshot, len(p.lanes))
 	for i, l := range p.lanes {
-		snaps[i] = labelled{lane: l.Name, snap: p.queues[i].Snapshot()}
+		snaps[i] = LabelledSnapshot{Lane: l.Name, Snap: p.queues[i].Snapshot()}
 	}
-	writeFamilies(w, snaps)
+	WriteSnapshots(w, snaps)
+}
+
+// LabelledSnapshot is one snapshot with the lane label it is exposed under.
+type LabelledSnapshot struct {
+	Lane string
+	Snap Snapshot
+}
+
+// WriteSnapshots writes one exposition for several labelled snapshots: each
+// metric family is documented once and every snapshot adds one sample. An
+// empty lane means a queue that runs alone and needs no label. Use it to
+// expose lanes and the integration queue on one endpoint.
+func WriteSnapshots(w io.Writer, snaps []LabelledSnapshot) {
+	ls := make([]labelled, len(snaps))
+	for i, s := range snaps {
+		ls[i] = labelled{lane: s.Lane, snap: s.Snap}
+	}
+	writeFamilies(w, ls)
 }

@@ -111,3 +111,13 @@ type FileLister interface {
 	// ListFiles returns the paths changed by PR number.
 	ListFiles(ctx context.Context, number int) ([]string, error)
 }
+
+// ListRefsOn lists refs with prefix on f when f implements RefLister, and
+// reports none when it does not. Wrappers around a Forge forward to it this
+// way, because embedding the Forge interface alone hides the optional method.
+func ListRefsOn(ctx context.Context, f Forge, prefix string) ([]string, error) {
+	if l, ok := f.(RefLister); ok {
+		return l.ListRefs(ctx, prefix)
+	}
+	return nil, nil
+}

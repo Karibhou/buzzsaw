@@ -140,31 +140,45 @@ containerised Forgejo and Gitea in CI, a live GitLab, and write-path conformance
 Tiers are config presets (`-tier NAME`, `mergeq.TierByName`); explicit `-batch`, `-depth` and `-lanes` override them.
 Every number below is **simulated** on the fake forge. Nothing at 1M or 5M has been run against a real host.
 
-| Preset | Offered load | Shape | Status |
-|---|---|---|---|
-| `250k` | 28.5/hr avg, 86/hr peak | one lane, B=6, D=5 | simulated 80/hr at 1% bad; usable live |
-| `1m` | 114 avg, 342 peak | one lane, B=8, D=11 | simulated; holds 342/hr only at about 0% post-CI failures, so not a 1M answer |
-| `1m-lanes` | 342 peak | 4 lanes of the 250k preset, split by PR number | simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 1m-lanes`, or any count with `-lanes N`) |
-| `5m` | 571 avg, 1,712 peak | 20 lanes of the 250k preset | simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 5m`, or any count with `-lanes N`) |
+|     Preset |            Offered load |                                          Shape |                                                                                                                                                                                                                                            Status |
+|-----------:|------------------------:|-----------------------------------------------:|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------:|
+|     `250k` | 28.5/hr avg, 86/hr peak |                             one lane, B=6, D=5 |                                                                                                                                                                                                            simulated 80/hr at 1% bad; usable live |
+|       `1m` |       114 avg, 342 peak |                            one lane, B=8, D=11 |                                                                                                                                                                     simulated; holds 342/hr only at about 0% post-CI failures, so not a 1M answer |
+| `1m-lanes` |                342 peak | 4 lanes of the 250k preset, split by PR number | simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 1m-lanes`, or any count with `-lanes N`); the integration queue that merges lane branches into the trunk (`-integration`) is simulated only, never run live |
+|       `5m` |     571 avg, 1,712 peak |                    20 lanes of the 250k preset |       simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 5m`, or any count with `-lanes N`); the integration queue that merges lane branches into the trunk (`-integration`) is simulated only, never run live |
 
-Routing: `ByNumber` (what `queue run` uses) ignores what a PR touches. `ByPath` (first matching prefix rule) and `ByOwners`
-(CODEOWNERS text mapped to lanes; last matching line wins) route by touched files. Files come from the optional
-`forge.PR.Files` field, or from the optional `forge.FileLister` interface that `Partitioned` calls when `Files` is nil. Only the
-fake forge implements `FileLister` so far; no GitHub, Forgejo or GitLab adapter lists PR files yet, so on a real host path and
-CODEOWNERS routing fall back to the fallback lane until one does. `queue run` has no path or CODEOWNERS flag yet.
-Integration lane: `mergeq.Integrator` merges each lane branch tip into the trunk through a temporary branch, CI and a
-fast-forward, the same path a lane uses. It builds all pending tips in one branch; on a conflict or red build it retries one
-lane at a time and skips a lane tip that fails alone until the lane moves. It does not rebase lane branches, so lanes whose
-changes overlap in the same files will conflict at integration. `queue run -integrate` runs it next to the lanes.
-Verified by unit tests on the fake forge (path routing, CODEOWNERS parsing, lanes integrating into the trunk, a conflicting
-lane skipped while the others land). The tier throughput numbers below were simulated without the integration lane, so they do
-not include its extra builds. Nothing here has run against a real host.
-Each lane gets its own base and temp-ref prefix (`<prefix>/<lane>`).
+Lane routing: by PR number (`-lanes N`), by the files a PR touches, or by CODEOWNERS ownership (both via
+`-routes`, see below). Each lane gets its own base and temp-ref prefix (`<prefix>/<lane>`).
 `buzzsaw queue run` names lane i's landing branch `<base>-lane-<i>` (the dash keeps the ref outside the trunk branch's
 namespace: git cannot store `refs/heads/main/lane-0` next to an existing `refs/heads/main`) and refuses to start until
 the operator has created those branches at the trunk tip (for example `git push origin main:refs/heads/main-lane-0`).
 PRs must target the lane branch they route to. Lane runs share one event log (the lane is the variant, so
 `queue report` summarises each lane) and one metrics endpoint (every sample carries a `lane` label).
+
+Routing by files and the integration queue (v0, simulated only):
+
+* **File lists.** `forge.PR.Files` carries the paths a PR changes. The GitHub adapter fills it on demand
+  (`FetchFiles`, set by `queue run` whenever `-routes` is given). The file list is fetched for each listed PR on every tick. The fake forge
+  always fills it. The Forgejo, Gitea and GitLab adapters do not yet, so with those forges every PR routes
+  to the mixed lane.
+* **Path routing** (`-routes FILE`, lines of `PATTERN LANE`): a PR whose files all match rules of one lane routes
+  there; a PR touching several lanes, matching no rule, or reported without files routes to the lane the required
+  `*` line names (the mixed lane). Pattern syntax follows CODEOWNERS: a leading slash anchors at the root, a
+  trailing slash matches a directory's contents, a pattern without a slash matches a file name at any depth,
+  `*` matches within one segment and `**` across segments. The first matching rule wins.
+* **CODEOWNERS routing** (`-routes FILE` plus `-codeowners FILE`): the routes file lines become `OWNER LANE`, and
+  a file's owners are those on the last matching CODEOWNERS pattern (a `!` pattern clears them). A PR whose files
+  all resolve to one lane routes there, everything else to the mixed lane.
+* **Integration queue** (`-integration`, also available as `-integrate`): a queue whose members are the lane branches. A
+  lane tip that has moved past what the trunk integrated is a queued change, batched, built and landed like a
+  PR (lane members carry negative numbers in lane order). A lane tip that fails integration alone or
+  conflicts is parked until the lane lands newer content and its branch moves; cross-lane breakage therefore needs
+  an operator. After a restart a lane whose tip equals the trunk tip is known integrated, but a lane the trunk
+  already contains without being at its tip is rebuilt once and lands as a no-op. A lane must not be named
+  `integration`, because its temp branches would share the integration queue's prefix.
+* Lanes a routing table names land on `<base>-lane-<NAME>`, so lane names must be letters, digits and dashes.
+  A PR that targets a lane branch its files do not route to is dropped by that lane's router and queued by
+  no lane: the operator sees it sit admitted but unmerged.
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-metrics-addr` (Prometheus text at `/metrics`).
@@ -188,31 +202,41 @@ costs about log2(B) build cycles of isolation and discards everything stacked be
 Keeping post-CI failures near 1% (green PR checks required before admission, flaky-test
 quarantine) matters more than any queue tuning.
 
-Tier simulations (`BUZZSAW_SIM_TIERS=1 go test ./internal/mergeq -run SimulateTiers -v`, about 1.5 min, seed 86, all simulated):
+Tier simulations (`BUZZSAW_SIM_TIERS=1 go test ./internal/mergeq -run SimulateTiers -v`, seed 86, all simulated):
 
-| Config | Load | Bad rate | Result |
-|---|---|---|---|
-| 250k B6 D5 | 86/hr | 1% | 80.3 merges/hr, p90 73 min |
-| 250k B6 D5 | 86/hr | 3% | 50.3 merges/hr, p90 2 h 11 |
-| 250k + parallel bisect | 86/hr | 1% / 3% | p90 59 min / 56.3 merges/hr, p90 1 h 35 |
-| 250k + adaptive batch | 86/hr | 1% | no gain (more builds per merge) |
-| 1m B8 D11, one lane | 342/hr | 0% | 316 merges/hr, p90 13 min |
-| 1m B8 D11, one lane | 342/hr | 0.2% / 0.5% / 1% / 3% | about 213-233 / 118-124 / 85 / 47 merges/hr |
-| 4 lanes of 250k | 342/hr | 1% / 3% | keeps up, p90 about 1 h 58 / 54 unmerged after a 6 h drain |
-| 20 lanes of 250k | 1,712/hr | 1% / 3% | keeps up, p90 about 2 h / 206 unmerged |
+|                            Config |     Load |              Bad rate |                                                              Result |
+|----------------------------------:|---------:|----------------------:|--------------------------------------------------------------------:|
+|                        250k B6 D5 |    86/hr |                    1% |                                          80.3 merges/hr, p90 73 min |
+|                        250k B6 D5 |    86/hr |                    3% |                                          50.3 merges/hr, p90 2 h 11 |
+|            250k + parallel bisect |    86/hr |               1% / 3% |                             p90 59 min / 56.3 merges/hr, p90 1 h 35 |
+|             250k + adaptive batch |    86/hr |                    1% |                                     no gain (more builds per merge) |
+|               1m B8 D11, one lane |   342/hr |                    0% |                                           316 merges/hr, p90 13 min |
+|               1m B8 D11, one lane |   342/hr | 0.2% / 0.5% / 1% / 3% |                         about 213-233 / 118-124 / 85 / 47 merges/hr |
+|                   4 lanes of 250k |   342/hr |               1% / 3% |          keeps up, p90 about 1 h 58 / 54 unmerged after a 6 h drain |
+|     4 lanes of 250k + integration |   342/hr |               1% / 3% |  same lane throughput, builds per merge 0.30 to 0.37 / 0.44 to 0.53 |
+| 4 path-routed lanes + integration |   342/hr |               1% / 3% | 173 merges/hr, p90 1 h 32 / 120.5 merges/hr, p90 4 h 19, no backlog |
+|                  20 lanes of 250k | 1,712/hr |               1% / 3% |                              keeps up, p90 about 2 h / 206 unmerged |
+|    20 lanes of 250k + integration | 1,712/hr |               1% / 3% |  same lane throughput, builds per merge 0.28 to 0.43 / 0.45 to 0.63 |
 
 Parallel bisect and adaptive batch did not help at 342/hr. Stacked speculation means one red batch discards everything behind it.
+
+The integration queue costs about 0.07 to 0.18 extra builds per merge at these loads (one integration batch
+amortises several lane landings). Path-routed lanes beat number-routed lanes at 342/hr (173 versus 152 merges/hr
+at 1% bad) because bad PRs concentrate in the mixed lane instead of bisecting inside every lane. All numbers are
+simulated on the fake forge.
 
 ## Running it
 
 ```
-buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-lanes N [-integrate]] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
+buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-lanes N] [-routes routes.txt [-codeowners CODEOWNERS]] [-integration] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
 buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -admit-labels lgtm,approved -variants 6:5:0,1:4:0,6:5:0.02 -ci-wall 12m -events shadow.jsonl
 buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
 ```
 
 * `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
-* with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and lane branches reach the trunk only with `-integrate`.
+* with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and the lane branches reach the trunk only through `-integration`.
+* with `-routes FILE` the lanes come from the routing table instead of `-lanes`: lines of `PATTERN LANE` route by the files a PR touches, or `OWNER LANE` together with `-codeowners FILE` route by ownership. The one `*` line names the mixed lane, which takes PRs touching several lanes. Each lane lands on `<base>-lane-<NAME>`.
+* with `-integration` `run` also starts the integration queue, which merges the lane branches into `-base` (see the integration queue bullet above).
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 
