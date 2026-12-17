@@ -31,6 +31,8 @@ bin/buzzsaw loop     --repo OWNER/REPO --profile hive     # unstick and queue fe
 
 Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.json`, `docs/recommendation-schema.json`, `docs/using-buzzsaw-with-hive.md`). `GET /v1/panel` is served from a background-refreshed cache (`BUZZSAW_PANEL_REFRESH`, default 10m; first request returns `state: warming`). Other knobs: `BUZZSAW_JOB_BUDGET` (default 300 job fetches per refresh) and `BUZZSAW_RATE_FLOOR` (default 100).
 
+`serve` also measures how long checks wait for a runner (`queue_seconds` and `capacity` in `/v1/panel`) and detects a runner capacity shortfall; it can open one hive issue for it, but filing is off by default (dry run) until you set `BUZZSAW_CAPACITY_FILE_ISSUES=true` or `--capacity-file-issues`. See `docs/capacity-detection.md`.
+
 ## Forges
 
 | `--forge` | Host | Queue | Unstick |
