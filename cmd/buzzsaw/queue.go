@@ -57,6 +57,8 @@ func runQueue(args []string, stdout, stderr io.Writer) int {
 
 type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
+	exclude                                                                                string
+	allowForks                                                                             bool
 	batch, depth                                                                           int
 	poll, maxWait, duration                                                                time.Duration
 }
@@ -73,6 +75,8 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.required, "required-checks", "", "comma list of check names that must exist and pass on a build")
 	fs.StringVar(&q.holds, "hold-labels", "hold", "comma list of labels that hold a PR")
 	fs.StringVar(&q.prefix, "ref-prefix", "buzzsaw/queue", "temporary branch prefix")
+	fs.StringVar(&q.exclude, "exclude-branches", "sync/,topup/", "GitHub: comma list of head branch prefixes never queued (forward-merge PRs); empty disables")
+	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
 	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
 	fs.DurationVar(&q.poll, "poll", defaultPoll, "reconcile interval")
@@ -96,7 +100,8 @@ func (q *queueFlags) options(dry bool) forges.Options {
 		env = forges.DefaultTokenEnv(q.forgeName)
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
-		Labels: policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)}}
+		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
+		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
 }
 
 func (q *queueFlags) adapter(dry bool) (forge.Forge, error) { return forges.Open(q.options(dry)) }

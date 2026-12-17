@@ -38,6 +38,11 @@ const (
 	defaultBaseURL = "https://api.github.com"
 )
 
+// DefaultExcludeBranchPrefixes are forward-merge branches.
+var DefaultExcludeBranchPrefixes = []string{"sync/", "topup/"}
+
+const secondaryLimitWait = time.Minute
+
 // Config selects the repository and the labels that carry policy.
 type Config struct {
 	BaseURL        string // https://ghe.example.com/api/v3 for GHE
@@ -52,6 +57,12 @@ type Config struct {
 	// AdmitLabels, when set, replaces QueueLabel: a PR is admitted when it
 	// carries every one of these labels (for example lgtm and approved).
 	AdmitLabels []string
+	// ExcludeBranchPrefixes lists head branch prefixes that never enter the
+	// queue (forward-merge PRs must stay merge commits, not batched).
+	// nil means DefaultExcludeBranchPrefixes; an empty non-nil slice disables.
+	ExcludeBranchPrefixes []string
+	// AllowForks admits PRs whose head repository is not Repo.
+	AllowForks bool
 	// DryRun refuses every non-GET request, so the adapter can watch a live
 	// repository without any chance of writing to it.
 	DryRun     bool
@@ -84,6 +95,9 @@ func New(c Config) *Forge {
 	}
 	if len(c.HoldLabels) == 0 {
 		c.HoldLabels = []string{defaultHold}
+	}
+	if c.ExcludeBranchPrefixes == nil {
+		c.ExcludeBranchPrefixes = DefaultExcludeBranchPrefixes
 	}
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: httpTimeout}
@@ -132,7 +146,7 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	g.noteRateLimit(resp)
+	g.noteRateLimit(resp, body)
 	g.noteRemaining(resp)
 	if resp.StatusCode >= 300 {
 		msg := string(body)
@@ -156,7 +170,7 @@ const (
 
 // noteRateLimit records when a spent limit resets, so every later call waits
 // instead of burning requests that can only fail.
-func (g *Forge) noteRateLimit(resp *http.Response) {
+func (g *Forge) noteRateLimit(resp *http.Response, body []byte) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 		return
 	}
@@ -167,6 +181,9 @@ func (g *Forge) noteRateLimit(resp *http.Response) {
 		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 			until = time.Unix(reset, 0).Add(rateLimitSlack)
 		}
+	}
+	if until.IsZero() && strings.Contains(strings.ToLower(string(body)), "rate limit") {
+		until = time.Now().Add(secondaryLimitWait) // secondary limit without headers
 	}
 	if until.IsZero() {
 		return
@@ -229,6 +246,19 @@ func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	return r.Object.SHA, nil
 }
 
+// excluded reports whether a PR must stay out of the queue.
+func (g *Forge) excluded(headRef string, sameRepo bool) bool {
+	if !sameRepo && !g.c.AllowForks {
+		return true
+	}
+	for _, p := range g.c.ExcludeBranchPrefixes {
+		if p != "" && strings.HasPrefix(headRef, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
 	var out []forge.PR
 	for page := 1; page <= maxPages; page++ {
@@ -236,7 +266,11 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 			Number int  `json:"number"`
 			Draft  bool `json:"draft"`
 			Head   struct {
-				SHA string `json:"sha"`
+				SHA  string `json:"sha"`
+				Ref  string `json:"ref"`
+				Repo *struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"`
 			} `json:"head"`
 			Labels []struct {
 				Name string `json:"name"`
@@ -247,6 +281,9 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 			return nil, err
 		}
 		for _, p := range prs {
+			if g.excluded(p.Head.Ref, p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, g.c.Repo)) {
+				continue
+			}
 			pr := forge.PR{Number: p.Number, HeadSHA: p.Head.SHA, Hold: p.Draft}
 			queued, failed := false, false
 			have := map[string]bool{}

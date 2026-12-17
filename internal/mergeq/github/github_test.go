@@ -104,7 +104,7 @@ func mock(f *fake.Forge) http.Handler {
 				if st.Priority > 0 {
 					ls = append(ls, map[string]string{"name": "queue/hotfix"})
 				}
-				list = append(list, map[string]any{"number": st.Number, "head": map[string]string{"sha": st.Head}, "labels": ls})
+				list = append(list, map[string]any{"number": st.Number, "head": map[string]any{"sha": st.Head, "ref": "feat/x", "repo": map[string]string{"full_name": "o/r"}}, "labels": ls})
 			}
 			out(w, 200, list)
 		case r.Method == "POST" && cmts.MatchString(p):
@@ -302,5 +302,42 @@ func TestRefStatusFailureInCancelledSuite(t *testing.T) {
 	suiteConclusion = "failure"
 	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Failure {
 		t.Fatalf("a failure in a finished run is a failure: %+v", st)
+	}
+}
+
+func TestListQueuedExcludesForwardMergeAndForks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pr := func(n int, ref, repo string) string {
+			return `{"number":` + strconv.Itoa(n) + `,"head":{"sha":"s` + strconv.Itoa(n) + `","ref":"` + ref + `","repo":{"full_name":"` + repo + `"}},"labels":[{"name":"queue"}]}`
+		}
+		_, _ = w.Write([]byte("[" + strings.Join([]string{pr(1, "feat/a", "o/r"), pr(2, "sync/v5-to-v6", "o/r"),
+			pr(3, "topup/x", "o/r"), pr(4, "feat/b", "evil/r")}, ",") + "]"))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	got, err := g.ListQueued(context.Background(), "main")
+	if err != nil || len(got) != 1 || got[0].Number != 1 {
+		t.Fatalf("only the same-repo non-forward-merge PR is admitted: %+v %v", got, err)
+	}
+	g = github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", AllowForks: true, ExcludeBranchPrefixes: []string{}})
+	if got, _ := g.ListQueued(context.Background(), "main"); len(got) != 4 {
+		t.Fatalf("exclusions can be lifted: %+v", got)
+	}
+}
+
+func TestSecondaryRateLimitWithoutHeadersBacksOff(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit."}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	_, _ = g.BaseTip(context.Background(), "main")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := g.BaseTip(ctx, "main"); err == nil || calls != 1 {
+		t.Fatalf("must wait instead of retrying: calls=%d err=%v", calls, err)
 	}
 }

@@ -38,6 +38,9 @@ type Options struct {
 	DryRun   bool
 	Labels   policy.Labels
 	Priority map[string]int
+	// GitHub only: head branch prefixes kept out of the queue (nil = sync/, topup/) and fork admission.
+	ExcludeBranches []string
+	AllowForks      bool
 }
 
 // DefaultTokenEnv is the token variable consulted when none is named.
@@ -71,7 +74,8 @@ func Open(o Options) (forge.Forge, error) {
 	case "", GitHub:
 		return github.New(github.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, QueueLabel: o.Labels.Queue,
 			AdmitLabels: o.Labels.AdmitAll, RequiredChecks: o.Labels.RequiredChecks, HoldLabels: o.Labels.Hold,
-			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun}), nil
+			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun,
+			ExcludeBranchPrefixes: o.ExcludeBranches, AllowForks: o.AllowForks}), nil
 	case Forgejo, Gitea:
 		if url == "" {
 			return nil, fmt.Errorf("%s needs an API base URL (-api-url or %s), for example https://host/api/v1", o.Forge, URLEnv)
