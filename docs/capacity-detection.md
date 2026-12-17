@@ -1,0 +1,76 @@
+# Runner capacity detection
+
+Buzzsaw measures how long checks wait for a runner, detects a runner capacity shortfall, and opens one issue in hive (`hivecommons/hive`) so hive can fix it. Buzzsaw does not remediate and holds no cloud credentials. All numbers are `measured`.
+
+## Queue wait: what is measured
+
+Per job (check run), queue wait = `started_at` minus `created_at` from the GitHub REST jobs API (`GET /repos/{repo}/actions/runs/{id}/jobs`). The job `created_at` is when the job became queued for a runner. For a job behind `needs`, it is when its dependencies finished, so time waiting on other jobs is not counted as runner wait. The workflow run `created_at` or head push time is not used: it would include `needs` time and run level approximations. A job with no `created_at` or `started_at` (for example run level timing used over the job budget) gives no sample. Unknown is `null`, never `0`.
+
+Jobs still queued are the starved ones and never get a `started_at`, so a completed-only measure hides a stuck pool. Each queued job therefore counts its wait so far (now minus `created_at`). Live queued and in progress runs are read with `GET /repos/{repo}/actions/runs?status=queued|in_progress` and their jobs, oldest first, up to `BUZZSAW_CAPACITY_JOB_BUDGET` runs per refresh (default 60). When more runs are pending than are read, counts are a lower bound and the issue says so.
+
+Outputs:
+
+- Panel `queue_seconds` (p50/p90, `queue_seconds_n`): whole 24h window, completed plus queued jobs. Null when there are no samples.
+- Per check (job name) p50/p90 and per head (worst job wait per head SHA) in the evidence.
+- History for sparklines (same store as review time): `queue_seconds_p50`, `queue_seconds_p90`, `queued_checks`, hourly, null for missing buckets.
+
+## Detector
+
+Trigger (either, sustained for 15 min):
+
+1. Recent queue wait p90 above 5 min. Recent = jobs started in the last 30 min plus jobs still queued. Needs at least 5 samples, otherwise unknown.
+2. At least `BUZZSAW_CAPACITY_QUEUED` (100) checks queued and the running count has not grown since the queue first passed that number.
+
+Severity: `critical` when p90 is at least 15 min or at least 400 checks are queued, otherwise `warning`.
+
+Hysteresis and recovery: an active shortfall closes only after p90 stays under 2 min (or the queue is idle with nothing queued) for 30 min and queued checks are under the threshold. Between 2 and 5 min nothing changes. Missing data clears pending timers, never starts a recovery, and never opens a shortfall.
+
+## Issue filing
+
+Filing goes through the `IssueForge` interface (find by marker, create, comment, close), implemented for GitHub REST and an in-memory fake for tests. REST only; the write token needs issues write on the target repo.
+
+- Opens one issue: title `Runner capacity shortfall: queue wait p90 X min`, label `bug`, assignee `clubanderson`, body under 60,000 characters with the evidence tables (per check p50/p90, queued vs running, runner pools by `runs-on` labels, affected PRs as `owner/repo#N`), the window, suggested checks (ARC pending pods, node counts, autoscaler args, ephemeral storage) and a hidden marker `<!-- buzzsaw:capacity repo=OWNER/REPO -->`.
+- Later detections add a comment, at most once per hour.
+- On recovery it comments and closes the issue.
+- Dedupe: state is kept at `<cachedir>/capacity/<repo>.json` and the marker is searched in open `bug` issues before creating, so restarts, even with the state lost, adopt the open issue instead of duplicating. A failed write is retried on the next refresh.
+
+## Dry run (default)
+
+Filing is off by default. The detector still runs, the panel reports `dry_run: true` and `last_action` says what it would do. Nothing is written to any forge.
+
+## Panel
+
+`capacity` in `/v1/panel`: `state` (`ok`, `watching`, `shortfall`, `unknown`), `severity`, `summary` (for example `Runner capacity: shortfall detected, issue #123`), `issue_number`, `issue_url`, `recent_queue_p90_seconds`, `queued_checks`, `running_checks` (null when unknown) and `evidence`. A shortfall also adds a `runner-capacity` recommendation card.
+
+## Enable filing
+
+```
+BUZZSAW_CAPACITY_FILE_ISSUES=true buzzsaw serve ...
+# or
+buzzsaw serve --capacity-file-issues
+```
+
+The token is `BUZZSAW_CAPACITY_TOKEN`, else `GH_TOKEN` / `gh auth token`. The state file needs a persistent cache dir (no `--no-cache`).
+
+## Settings
+
+| Env | Flag | Default |
+|---|---|---|
+| `BUZZSAW_CAPACITY_FILE_ISSUES` | `--capacity-file-issues` | false (dry run) |
+| `BUZZSAW_CAPACITY_ISSUE_REPO` | `--capacity-issue-repo` | `hivecommons/hive` |
+| `BUZZSAW_CAPACITY_TOKEN` | | falls back to `GH_TOKEN` |
+| `BUZZSAW_CAPACITY_DISABLED` | | false |
+| `BUZZSAW_CAPACITY_ASSIGNEE` | | `clubanderson` |
+| `BUZZSAW_CAPACITY_WAIT_P90` | | 5m |
+| `BUZZSAW_CAPACITY_SUSTAIN` | | 15m |
+| `BUZZSAW_CAPACITY_RECOVER_P90` | | 2m |
+| `BUZZSAW_CAPACITY_RECOVER_FOR` | | 30m |
+| `BUZZSAW_CAPACITY_CRITICAL_P90` | | 15m |
+| `BUZZSAW_CAPACITY_RECENT_WINDOW` | | 30m |
+| `BUZZSAW_CAPACITY_COMMENT_EVERY` | | 1h |
+| `BUZZSAW_CAPACITY_QUEUED` | | 100 |
+| `BUZZSAW_CAPACITY_CRITICAL_QUEUED` | | 400 |
+| `BUZZSAW_CAPACITY_MIN_SAMPLES` | | 5 |
+| `BUZZSAW_CAPACITY_JOB_BUDGET` | | 60 |
+
+The detector runs on each panel refresh (`BUZZSAW_PANEL_REFRESH`), so timings are accurate to that interval.

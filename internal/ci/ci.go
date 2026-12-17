@@ -25,7 +25,17 @@ type Job struct {
 	CreatedAt   time.Time `json:"created_at"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	// Status is the native state (queued, in_progress, completed); empty when unknown.
+	Status string `json:"status,omitempty"`
+	// Labels are the runs-on labels the job asked for; they name the runner pool.
+	Labels []string `json:"labels,omitempty"`
 }
+
+// Job states reported in Job.Status.
+const (
+	StatusQueued     = "queued"
+	StatusInProgress = "in_progress"
+)
 
 // Ran reports whether the job consumed runner time.
 func (j Job) Ran() bool {
@@ -94,6 +104,22 @@ type Adapter interface {
 	PullRequest(ctx context.Context, number int) (PullRequest, error)
 	// PullRequestFiles returns the paths changed by a PR.
 	PullRequestFiles(ctx context.Context, number int) ([]string, error)
+}
+
+// PendingInfo describes a PendingRuns read.
+type PendingInfo struct {
+	// QueuedRuns and InProgressRuns are the run counts the API reports.
+	QueuedRuns     int
+	InProgressRuns int
+	// Truncated is set when more runs were pending than were read with jobs.
+	Truncated bool
+}
+
+// PendingSource is an optional Adapter capability: runs that have not
+// finished, with their jobs, so queued work that has not started yet is seen.
+// budget caps the per-run job reads.
+type PendingSource interface {
+	PendingRuns(ctx context.Context, budget int) ([]Run, PendingInfo, error)
 }
 
 // MergeCounter is an optional Adapter capability: the number of PRs merged in

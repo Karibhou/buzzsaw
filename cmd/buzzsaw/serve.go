@@ -4,8 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/server"
 )
 
@@ -15,6 +17,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", server.DefaultAddr, "listen address (localhost by default; the API spends your GitHub rate limit)")
 	cacheDir := fs.String("cache-dir", "", "cache directory (default: user cache dir)")
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
+	fileIssues := fs.Bool("capacity-file-issues", false, "file and update the runner capacity issue in hive (default: dry run, env "+capacity.EnvFileIssues+")")
+	issueRepo := fs.String("capacity-issue-repo", "", "repository that receives the capacity issue (default "+capacity.DefaultIssueRepo+", env "+capacity.EnvIssueRepo+")")
 	spec := fs.Bool("print-openapi", false, "print the OpenAPI document and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -27,6 +31,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 		stdout.Write(b)
 		return 0
+	}
+	if *fileIssues {
+		os.Setenv(capacity.EnvFileIssues, "true")
+	}
+	if *issueRepo != "" {
+		os.Setenv(capacity.EnvIssueRepo, *issueRepo)
 	}
 	if *cacheDir == "" {
 		*cacheDir = app.DefaultCacheDir()

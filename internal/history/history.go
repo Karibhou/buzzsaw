@@ -39,6 +39,8 @@ const (
 	MinutesPerPR  = "minutes_per_merged_pr"
 	HeadsPerPR    = "heads_per_merged_pr"
 	QueueP50      = "queue_seconds_p50"
+	QueueP90      = "queue_seconds_p90"
+	QueuedChecks  = "queued_checks"
 	ReviewWaitP50 = "review_wait_minutes_p50"
 	InReviewP50   = "in_review_minutes_p50"
 	ThrottledPct  = "throttled_share"
@@ -57,6 +59,8 @@ var Stats = []Meta{
 	{MinutesPerPR, "min", "down"},
 	{HeadsPerPR, "heads", "down"},
 	{QueueP50, "s", "down"},
+	{QueueP90, "s", "down"},
+	{QueuedChecks, "checks", "down"},
 	{ReviewWaitP50, "min", "down"},
 	{InReviewP50, "min", "down"},
 	{ThrottledPct, "ratio", "down"},

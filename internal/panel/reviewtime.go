@@ -94,6 +94,10 @@ func (p *Panel) HistoryValues() map[string]float64 {
 	}
 	if p.QueueSeconds != nil {
 		v[history.QueueP50] = p.QueueSeconds.P50
+		v[history.QueueP90] = p.QueueSeconds.P90
+	}
+	if c := p.Capacity; c != nil && c.QueuedChecks != nil {
+		v[history.QueuedChecks] = float64(*c.QueuedChecks)
 	}
 	if r := p.ReviewTime; r != nil {
 		if r.WaitMinutes.N > 0 {

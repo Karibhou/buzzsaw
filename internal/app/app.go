@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
@@ -44,6 +45,8 @@ type Source struct {
 	// Review overrides the review source for the panel; by default a hive gate
 	// is built from BUZZSAW_HIVE_URL when set.
 	Review review.Gate
+	// Capacity overrides the capacity detector manager; tests use it.
+	Capacity *capacity.Manager
 }
 
 // ParseTime accepts YYYY-MM-DD or RFC3339.
@@ -239,6 +242,8 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		}
 	}
 	gate := s.withReview(ctx, &pn, until)
+	s.withCapacity(ctx, &pn, ad, runs, since, now)
+	s.withCapacity(ctx, &pn, ad, runs, since, now)
 	s.withReviewTimeAndHistory(ctx, &pn, ad, runs, mergedList, gate, until)
 	return pn, nil
 }

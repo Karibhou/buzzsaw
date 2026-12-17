@@ -83,11 +83,13 @@ type apiRun struct {
 }
 
 type apiJob struct {
-	Name        string    `json:"name"`
-	Conclusion  string    `json:"conclusion"`
-	CreatedAt   time.Time `json:"created_at"`
-	StartedAt   time.Time `json:"started_at"`
+	Labels      []string  `json:"labels"`
+	Status      string    `json:"status"`
 	CompletedAt time.Time `json:"completed_at"`
+	StartedAt   time.Time `json:"started_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	Conclusion  string    `json:"conclusion"`
+	Name        string    `json:"name"`
 }
 
 // ListRuns implements ci.Adapter.
@@ -229,7 +231,7 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 		run.PRs = append(run.PRs, ci.PRRef{Number: p.Number, BaseRef: p.Base.Ref})
 	}
 	for _, j := range jobs {
-		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt})
+		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Status: j.Status, Labels: j.Labels})
 	}
 	return run
 }

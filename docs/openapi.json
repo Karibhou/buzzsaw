@@ -65,6 +65,135 @@
       }
     },
     "schemas": {
+      "Capacity": {
+        "description": "Runner capacity detector status. Buzzsaw only observes and files an issue in hive; it never remediates. dry_run is true unless filing is enabled. Unknown values are null, never 0.",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "properties": {
+              "affected_prs": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "checks": {
+                "items": {
+                  "properties": {
+                    "n": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "p50_seconds": {
+                      "type": "number"
+                    },
+                    "p90_seconds": {
+                      "type": "number"
+                    },
+                    "queued": {
+                      "type": "integer"
+                    },
+                    "running": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pools": {
+                "items": {
+                  "properties": {
+                    "n": {
+                      "type": "integer"
+                    },
+                    "p50_seconds": {
+                      "type": "number"
+                    },
+                    "p90_seconds": {
+                      "type": "number"
+                    },
+                    "pool": {
+                      "description": "runs-on labels",
+                      "type": "string"
+                    },
+                    "queued": {
+                      "type": "integer"
+                    },
+                    "running": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "issue_number": {
+            "type": "integer"
+          },
+          "issue_url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "last_action": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "queued_checks": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "recent_queue_p90_seconds": {
+            "description": "Queue wait p90 over the recent window including queued jobs (measured).",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "running_checks": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "severity": {
+            "enum": [
+              "warning",
+              "critical"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "ok",
+              "watching",
+              "shortfall",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "description": "For example: Runner capacity: shortfall detected, issue #N.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Diagnosis": {
         "properties": {
           "backend": {
@@ -581,6 +710,9 @@
           "branch": {
             "type": "string"
           },
+          "capacity": {
+            "$ref": "#/components/schemas/Capacity"
+          },
           "computed_at": {
             "format": "date-time",
             "type": "string"
@@ -649,7 +781,7 @@
             "type": "string"
           },
           "queue_seconds": {
-            "description": "Runner queue wait (job created_at to started_at, measured). Null when no per job data was read (quick phase), never 0.",
+            "description": "Runner queue wait (job created_at to started_at, measured), including the wait so far of jobs still queued when the live queue was read. Null when there are no samples (quick phase without a live queue read), never 0.",
             "properties": {
               "p50": {
                 "type": "number"

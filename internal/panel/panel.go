@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/history"
 	"github.com/hivecommons/buzzsaw/internal/measure"
@@ -97,6 +98,8 @@ type Panel struct {
 	QueueSeconds       *Dist  `json:"queue_seconds"`
 	QueueSecondsN      int    `json:"queue_seconds_n"`
 	QueueSecondsDefine string `json:"queue_seconds_defined_as"`
+	// Capacity is the runner capacity detector status; absent when the detector is disabled.
+	Capacity *capacity.Status `json:"capacity,omitempty"`
 	// ReviewTime is reviewer wait and in review time per head; set when review evidence was read.
 	ReviewTime *reviewtime.Summary `json:"review_time,omitempty"`
 	// History is the hourly series behind the sparklines; absent when history is disabled.

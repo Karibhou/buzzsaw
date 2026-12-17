@@ -234,6 +234,25 @@
           "min_headroom_pct": {"type": "number"}, "pool_throttled": {"type": "boolean"}
         }
       },
+      "Capacity": {
+        "type": "object",
+        "description": "Runner capacity detector status. Buzzsaw only observes and files an issue in hive; it never remediates. dry_run is true unless filing is enabled. Unknown values are null, never 0.",
+        "properties": {
+          "state": {"type": "string", "enum": ["ok", "watching", "shortfall", "unknown"]},
+          "severity": {"type": "string", "enum": ["warning", "critical"]},
+          "summary": {"type": "string", "description": "For example: Runner capacity: shortfall detected, issue #N."},
+          "dry_run": {"type": "boolean"},
+          "issue_number": {"type": "integer"}, "issue_url": {"type": "string", "format": "uri"},
+          "since": {"type": "string", "format": "date-time"},
+          "recent_queue_p90_seconds": {"type": ["number", "null"], "description": "Queue wait p90 over the recent window including queued jobs (measured)."},
+          "queued_checks": {"type": ["integer", "null"]}, "running_checks": {"type": ["integer", "null"]},
+          "last_action": {"type": "string"}, "last_error": {"type": "string"},
+          "evidence": {"type": "object", "properties": {
+            "checks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "p50_seconds": {"type": "number"}, "p90_seconds": {"type": "number"}, "n": {"type": "integer"}, "queued": {"type": "integer"}, "running": {"type": "integer"}}}},
+            "pools": {"type": "array", "items": {"type": "object", "properties": {"pool": {"type": "string", "description": "runs-on labels"}, "queued": {"type": "integer"}, "running": {"type": "integer"}, "p50_seconds": {"type": "number"}, "p90_seconds": {"type": "number"}, "n": {"type": "integer"}}}},
+            "affected_prs": {"type": "array", "items": {"type": "integer"}}}}
+        }
+      },
       "ReviewTime": {
         "type": "object",
         "description": "Reviewer time per head. Wait starts when the head is review eligible (required CI green); see docs/review-time.md.",
@@ -274,9 +293,10 @@
           "merged_prs_seen": {"type": "integer", "description": "Merged PRs the GitHub API reports in the window."}, "merged_prs_attributed": {"type": "integer", "description": "Merged PRs with runs in the window; merged_prs uses the API count when larger."}, "attribution_coverage": {"type": "number", "description": "merged_prs / merged_prs_seen, capped at 1."}, "attribution_warning": {"type": "string", "description": "Present when coverage is below 0.9."},
           "state": {"type": "string", "enum": ["warming", "fresh", "stale"], "description": "Served from a background-refreshed cache; warming means no result yet."}, "phase": {"type": "string", "enum": ["quick", "full"], "description": "quick uses run-level timing only; full adds per-job data under the job budget."}, "computed_at": {"type": "string", "format": "date-time"}, "refreshing": {"type": "boolean"}, "last_error": {"type": "string"},
           "review": {"$ref": "#/components/schemas/ReviewCapacity"},
-          "queue_seconds": {"type": ["object", "null"], "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}, "description": "Runner queue wait (job created_at to started_at, measured). Null when no per job data was read (quick phase), never 0."},
+          "queue_seconds": {"type": ["object", "null"], "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}, "description": "Runner queue wait (job created_at to started_at, measured), including the wait so far of jobs still queued when the live queue was read. Null when there are no samples (quick phase without a live queue read), never 0."},
           "queue_seconds_n": {"type": "integer", "description": "Jobs behind queue_seconds."},
           "queue_seconds_defined_as": {"type": "string"},
+          "capacity": {"$ref": "#/components/schemas/Capacity"},
           "review_time": {"$ref": "#/components/schemas/ReviewTime"},
           "history": {"$ref": "#/components/schemas/History"},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job", "review"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
