@@ -416,12 +416,22 @@ func (a *Adapter) attributePRs(ctx context.Context, out []ci.Run, raw []apiRun, 
 	return nil
 }
 
-// MergedPRCount implements ci.MergeCounter by listing recently updated PRs and
-// counting those merged inside the window onto the query branch.
+// MergedPRCount implements ci.MergeCounter.
 func (a *Adapter) MergedPRCount(ctx context.Context, q ci.Query) (int, error) {
-	n := 0
+	prs, err := a.MergedPRs(ctx, q)
+	return len(prs), err
+}
+
+// MergedPRs implements ci.MergeLister by listing recently updated closed PRs
+// and keeping those merged in the window. The listing is sorted by update
+// time, which is never earlier than merge time, so it stops at the first PR
+// last updated before the window; this avoids the 1000 result cap of search.
+func (a *Adapter) MergedPRs(ctx context.Context, q ci.Query) ([]ci.MergedPR, error) {
+	var out []ci.MergedPR
 	for page := 1; page <= maxPRPages; page++ {
 		var d []struct {
+			Number    int        `json:"number"`
+			CreatedAt time.Time  `json:"created_at"`
 			UpdatedAt time.Time  `json:"updated_at"`
 			MergedAt  *time.Time `json:"merged_at"`
 			Base      struct {
@@ -430,7 +440,7 @@ func (a *Adapter) MergedPRCount(ctx context.Context, q ci.Query) (int, error) {
 		}
 		path := fmt.Sprintf("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d&page=%d", a.repo, perPage, page)
 		if err := a.api.Get(ctx, path, &d); err != nil {
-			return 0, err
+			return nil, err
 		}
 		stop := false
 		for _, p := range d {
@@ -444,11 +454,11 @@ func (a *Adapter) MergedPRCount(ctx context.Context, q ci.Query) (int, error) {
 			if p.MergedAt.Before(q.Since) || (!q.Until.IsZero() && p.MergedAt.After(q.Until)) {
 				continue
 			}
-			n++
+			out = append(out, ci.MergedPR{Number: p.Number, CreatedAt: p.CreatedAt, MergedAt: *p.MergedAt})
 		}
 		if stop || len(d) < perPage {
 			break
 		}
 	}
-	return n, nil
+	return out, nil
 }

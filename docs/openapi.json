@@ -393,6 +393,87 @@
           "runs_per_head": {
             "type": "number"
           },
+          "scoreboard": {
+            "description": "Impact view derived from merged PR timestamps (measured), not from runs.",
+            "properties": {
+              "builds_defined_as": {
+                "type": "string"
+              },
+              "builds_per_merge": {
+                "type": "number"
+              },
+              "gap_to_avg_per_hr": {
+                "type": "number"
+              },
+              "gap_to_peak_per_hr": {
+                "type": "number"
+              },
+              "last_1h_per_hr": {
+                "type": "number"
+              },
+              "last_6h_per_hr": {
+                "type": "number"
+              },
+              "merge_paths": {
+                "description": "null when the queue marker search failed.",
+                "properties": {
+                  "direct": {
+                    "type": "integer"
+                  },
+                  "queue_admitted": {
+                    "type": "integer"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "merges_per_hr": {
+                "type": "number"
+              },
+              "minutes_to_merge": {
+                "description": "PR opened to merged; includes human wait.",
+                "properties": {
+                  "p50": {
+                    "type": "number"
+                  },
+                  "p90": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "pct_of_avg_pace": {
+                "type": "number"
+              },
+              "pct_of_peak_pace": {
+                "type": "number"
+              },
+              "peak_hour_merges": {
+                "type": "integer"
+              },
+              "rescued_by_unstick": {
+                "properties": {
+                  "count": {
+                    "description": "null until an unstick ledger source is configured.",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "since": {
             "format": "date-time",
             "type": "string"

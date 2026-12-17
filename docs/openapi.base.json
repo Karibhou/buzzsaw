@@ -194,6 +194,13 @@
           "runs_per_head": {"type": "number"}, "jobs_per_head": {"type": "number"},
           "minutes_per_head_mean": {"type": "number"}, "minutes_per_head_p50": {"type": "number"}, "total_minutes": {"type": "number"},
           "wall_minutes_p50": {"type": "number"}, "wall_minutes_p90": {"type": "number"},
+          "scoreboard": {"type": "object", "description": "Impact view derived from merged PR timestamps (measured), not from runs.", "properties": {
+            "merges_per_hr": {"type": "number"}, "last_1h_per_hr": {"type": "number"}, "last_6h_per_hr": {"type": "number"}, "peak_hour_merges": {"type": "integer"},
+            "pct_of_avg_pace": {"type": "number"}, "pct_of_peak_pace": {"type": "number"}, "gap_to_avg_per_hr": {"type": "number"}, "gap_to_peak_per_hr": {"type": "number"},
+            "builds_per_merge": {"type": "number"}, "builds_defined_as": {"type": "string"},
+            "minutes_to_merge": {"type": "object", "description": "PR opened to merged; includes human wait.", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}},
+            "merge_paths": {"type": ["object", "null"], "description": "null when the queue marker search failed.", "properties": {"queue_admitted": {"type": "integer"}, "direct": {"type": "integer"}, "source": {"type": "string"}}},
+            "rescued_by_unstick": {"type": "object", "properties": {"count": {"type": ["integer", "null"], "description": "null until an unstick ledger source is configured."}, "reason": {"type": "string"}}}}},
           "queue_seconds": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}, "max": {"type": "number"}, "n": {"type": "integer"}}},
           "job_failure_rate": {"type": "number"}, "job_cancel_rate": {"type": "number"}, "run_failure_rate": {"type": "number"}, "run_cancel_rate": {"type": "number"},
           "cancelled_minutes_share": {"type": "number"},

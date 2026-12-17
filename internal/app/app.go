@@ -213,11 +213,61 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		}
 	}
 	pn := panel.Build(rep, d, links)
-	if mc, ok := ad.(ci.MergeCounter); ok {
-		// Best effort: a failure leaves coverage unreported.
+	if ml, ok := ad.(ci.MergeLister); ok {
+		// Best effort: a failure leaves coverage and the scoreboard unreported.
+		q := ci.Query{Since: since, Until: until, Branch: s.Branch}
+		if prs, merr := ml.MergedPRs(ctx, q); merr == nil {
+			var queue map[int]bool
+			if s.Adapter == nil {
+				if tok, terr := ghactions.Token(); terr == nil {
+					queue, _ = QueueMerged(ctx, ghactions.NewClient(tok), s.Repo, s.Branch, since)
+				}
+			}
+			pn.WithScoreboard(prs, queue, QueueMarkerSource)
+		}
+	} else if mc, ok := ad.(ci.MergeCounter); ok {
 		if seen, merr := mc.MergedPRCount(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch}); merr == nil {
 			pn.WithCoverage(seen)
 		}
 	}
 	return pn, nil
+}
+
+const (
+	// QueueMarker is the comment the buzzsaw queue leaves on each PR it lands.
+	QueueMarker = "Merged by buzzsaw queue"
+	// QueueMarkerSource describes how queue admission is detected.
+	QueueMarkerSource = `PR comment "` + QueueMarker + `" (search)`
+	searchPerPage     = 100
+	// searchMaxPage is GitHub's 1000 result cap on search.
+	searchMaxPage = 10
+)
+
+// QueueMerged returns the numbers of PRs merged into base since a time that
+// carry the queue's landing comment. Read-only, one search request per 100
+// hits; the result is empty, not an error, when the queue never ran.
+func QueueMerged(ctx context.Context, api ghactions.API, repo, base string, since time.Time) (map[int]bool, error) {
+	q := fmt.Sprintf(`repo:%s is:pr is:merged merged:>=%s "%s" in:comments`, repo, since.UTC().Format("2006-01-02T15:04:05Z"), QueueMarker)
+	if base != "" {
+		q += " base:" + base
+	}
+	out := map[int]bool{}
+	for page := 1; page <= searchMaxPage; page++ {
+		var r struct {
+			Items []struct {
+				Number int `json:"number"`
+			} `json:"items"`
+		}
+		v := url.Values{"q": {q}, "per_page": {fmt.Sprint(searchPerPage)}, "page": {fmt.Sprint(page)}}
+		if err := api.Get(ctx, "search/issues?"+v.Encode(), &r); err != nil {
+			return nil, err
+		}
+		for _, i := range r.Items {
+			out[i.Number] = true
+		}
+		if len(r.Items) < searchPerPage {
+			break
+		}
+	}
+	return out, nil
 }

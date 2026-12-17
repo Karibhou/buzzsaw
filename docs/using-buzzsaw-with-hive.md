@@ -58,6 +58,15 @@ A card has `issue_url` when a `buzzsaw` labeled issue with the matching hidden i
 marker exists (read only, best effort). The spec is `docs/openapi.json` and the
 recommendation schema is `docs/recommendation-schema.json`.
 
+The `scoreboard` object is the impact view, derived from merged PR timestamps
+(measured, not from runs): merge rate overall, last 1h and last 6h, busiest hour,
+percent of and gap to the 28.5 and 86 per hour pace, builds per merge (head commits
+built per merged PR), PR opened to merged minutes (includes human wait),
+`merge_paths` (queue admitted vs direct; queue admission is detected by the
+"Merged by buzzsaw queue" PR comment, and the field is null if that search fails)
+and `rescued_by_unstick` (null with a reason until an unstick ledger is wired in;
+it is never guessed).
+
 Hive reads `/v1/panel` through its own backend and caches the result; see the Hive
 docs for the opt-in setting. Example:
 

@@ -101,3 +101,16 @@ type Adapter interface {
 type MergeCounter interface {
 	MergedPRCount(ctx context.Context, q Query) (int, error)
 }
+
+// MergedPR is a PR merged in the query window.
+type MergedPR struct {
+	Number    int       `json:"number"`
+	CreatedAt time.Time `json:"created_at"`
+	MergedAt  time.Time `json:"merged_at"`
+}
+
+// MergeLister is an optional Adapter capability: the PRs merged in the query
+// window with their open and merge times.
+type MergeLister interface {
+	MergedPRs(ctx context.Context, q Query) ([]MergedPR, error)
+}

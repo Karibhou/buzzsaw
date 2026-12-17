@@ -87,9 +87,11 @@ type Panel struct {
 	AttributionCoverage *float64 `json:"attribution_coverage,omitempty"`
 	// AttributionWarning is set when coverage is below MinAttributionCoverage.
 	AttributionWarning string `json:"attribution_warning,omitempty"`
-	QueueSeconds       Dist   `json:"queue_seconds"`
-	Sinks              []Sink `json:"sinks"`
-	Recommendations    []Card `json:"recommendations"`
+	// Scoreboard is the impact view against the pace; set when merged PR times are known.
+	Scoreboard      *Scoreboard `json:"scoreboard,omitempty"`
+	QueueSeconds    Dist        `json:"queue_seconds"`
+	Sinks           []Sink      `json:"sinks"`
+	Recommendations []Card      `json:"recommendations"`
 	// Serving metadata set by the cached /v1/panel handler.
 	State      string     `json:"state,omitempty"` // warming, fresh or stale
 	Phase      string     `json:"phase,omitempty"` // quick (run-level timing only) or full
