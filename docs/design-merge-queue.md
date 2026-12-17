@@ -106,6 +106,11 @@ Actions on `buzzsaw/queue/**`, GitLab CI, Forgejo Actions, Tekton Pipelines as C
 `X-Buzzsaw-Signature-256`). CI reports back through commit statuses or check runs on the
 temp commit; adapters read it with `RefStatus`.
 
+Also provided: `GitHubActions` (workflow_dispatch on the temp ref with `sha`, `base`
+and `prs` inputs, for workflows that pushes by `GITHUB_TOKEN` cannot start) and `Tekton`,
+a stub returning `ErrNotImplemented`. Until a native Tekton trigger lands, use `Webhook`
+against an EventListener, or `Noop` with Pipelines as Code. GitLab pipeline trigger is open.
+
 ### 5. Conformance suite (`internal/mergeq/forgetest`)
 
 Every adapter runs `forgetest.Run` against a host harness: exact head SHAs and holds;
@@ -113,6 +118,9 @@ temp ref merges, does not move base, lands by fast-forward and leaves PRs merged
 pending then success then failure states; conflicts name the PR and clean up;
 `ErrBaseMoved`; idempotent delete; dequeue and comment. The in-memory fake and the
 GitHub adapter (against a REST mock backed by the same git model) pass it in v0.
+A new adapter adds a test that calls `forgetest.Run` with a `Harness` (see
+`internal/mergeq/fake/fake_test.go` for the smallest example). Forgejo, Gitea and GitLab
+harnesses and a real-host smoke tier remain open.
 
 ### 6. Tiers (per `buzzsaw-plan`)
 

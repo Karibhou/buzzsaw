@@ -115,6 +115,25 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				t.Fatalf("want ErrBaseMoved, got %v", err)
 			}
 		}},
+		{"BaseTipAdvancesToLandedCommit", func(t *testing.T, h Harness) {
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/t5", tip, prs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.FinishCI()
+			if err := h.Forge.FastForward(ctx, h.Base, sha); err != nil {
+				t.Fatal(err)
+			}
+			if now, _ := h.Forge.BaseTip(ctx, h.Base); now != sha {
+				t.Fatalf("base tip = %s, want landed %s", now, sha)
+			}
+			if got, _ := h.Forge.ListQueued(ctx, h.Base); len(got) != 0 {
+				t.Fatalf("landed PR still queued: %v", got)
+			}
+		}},
 		{"DequeueRemovesAdmissionAndComments", func(t *testing.T, h Harness) {
 			h.AddQueuedPR(1, map[string]string{"a": "1"})
 			if err := h.Forge.Comment(ctx, 1, "hello"); err != nil {
