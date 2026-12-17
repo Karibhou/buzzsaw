@@ -53,6 +53,9 @@ type PR struct {
 	Priority   int
 	Hold       bool
 	EnqueuedAt time.Time
+	// Files lists the paths the PR changes. Optional: nil means unknown, and a
+	// path router then sends the PR to its fallback lane.
+	Files []string
 }
 
 // ErrBaseMoved means the base branch was not a fast-forward ancestor of the
@@ -100,4 +103,11 @@ type Notifier interface {
 type RefLister interface {
 	// ListRefs returns branch names that start with prefix.
 	ListRefs(ctx context.Context, prefix string) ([]string, error)
+}
+
+// FileLister is optional: a forge that can list the files a PR changes lets
+// path and CODEOWNERS routers place PRs in lanes.
+type FileLister interface {
+	// ListFiles returns the paths changed by PR number.
+	ListFiles(ctx context.Context, number int) ([]string, error)
 }

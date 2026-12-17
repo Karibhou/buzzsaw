@@ -13,8 +13,7 @@ type Router func(forge.PR) string
 
 // ByNumber spreads PRs over n lanes named lane-0..lane-(n-1) by PR number. It
 // is deterministic but ignores what a PR touches, so it only suits lanes whose
-// changes cannot conflict. Routing by path or CODEOWNERS needs file lists the
-// forge contract does not carry yet.
+// changes cannot conflict. ByPath and ByOwners route by what a PR touches.
 func ByNumber(n int) Router {
 	return func(p forge.PR) string { return LaneName(p.Number % n) }
 }
@@ -41,8 +40,15 @@ func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error)
 	if err != nil {
 		return nil, err
 	}
+	fl, canList := l.Forge.(forge.FileLister)
 	out := all[:0:0]
 	for _, p := range all {
+		if canList && p.Files == nil {
+			// A failed lookup leaves Files nil: routers treat that as unknown.
+			if files, err := fl.ListFiles(ctx, p.Number); err == nil {
+				p.Files = files
+			}
+		}
 		if l.route(p) == l.lane {
 			out = append(out, p)
 		}
@@ -52,8 +58,8 @@ func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error)
 
 // Partitioned runs one Queue per lane over a shared forge. Each lane lands on
 // its own base branch with its own temporary-branch prefix, so lanes never
-// touch each other's builds. Merging lane branches into the trunk is a separate
-// integration step that this type does not perform.
+// touch each other's builds. Merging lane branches into the trunk is the
+// Integrator's job.
 type Partitioned struct {
 	lanes  []Lane
 	queues []*Queue

@@ -64,7 +64,7 @@ type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
 	exclude                                                                                string
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
-	allowForks, adaptive, parallel                                                         bool
+	allowForks, adaptive, parallel, integrate                                              bool
 	tier, metricsAddr, appKeyFile                                                          string
 	appID, appInstall                                                                      int64
 	batch, depth, minBatch, lanes                                                          int
@@ -89,9 +89,10 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.triggerSecretEnv, "trigger-secret-env", "", "environment variable holding the HMAC secret for webhook and tekton")
 	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the trigger token (github-actions or gitlab API token, default the forge token; tekton bearer token, no default: the forge token is never sent to an EventListener)")
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
+	fs.BoolVar(&q.integrate, "integrate", false, "with lanes: also run the integration lane, which merges the lane branches into the trunk through a CI-tested temporary branch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch, -depth and -lanes override it; see docs/design-merge-queue.md for what is simulated")
-	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; nothing merges lane branches into the trunk")
+	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; lane branches reach the trunk only with -integrate")
 	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
@@ -305,6 +306,21 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 	}
 }
 
+// integrateLoop ticks the integration lane until ctx ends. Transient errors
+// are logged and retried.
+func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration, stderr io.Writer) {
+	for {
+		if err := g.Tick(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "integrate tick: %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(poll):
+		}
+	}
+}
+
 func withDuration(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if d > 0 {
 		return context.WithTimeout(ctx, d)
@@ -325,7 +341,7 @@ func laneDefs(base string, n int) []mergeq.Lane {
 
 // checkLaneBases fails fast when a lane's landing branch does not exist. The
 // operator creates the lane branches at the trunk tip; buzzsaw never merges
-// them into the trunk, because the integration lane is not built.
+// them into the trunk unless -integrate runs the integration lane.
 func checkLaneBases(ctx context.Context, f forge.Forge, trunk string, defs []mergeq.Lane) error {
 	for _, d := range defs {
 		if _, err := f.BaseTip(ctx, d.Base); err != nil {
@@ -409,6 +425,15 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		}
 		if qf.metricsAddr != "" {
 			serveMetrics(ctx, qf.metricsAddr, p.WritePrometheus, stderr)
+		}
+		if qf.integrate {
+			rec := obs.NewRecorder(f, w, "integrate")
+			g, err := mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
+			if err != nil {
+				fmt.Fprintln(stderr, "queue run:", err)
+				return 2
+			}
+			go integrateLoop(ctx, g, qf.poll, stderr)
 		}
 		wait()
 		return 0

@@ -33,7 +33,7 @@ func TestTierPresetsApplyAndLimitsAreStated(t *testing.T) {
 			t.Errorf("%s: status must say what is simulated: %q", n, tr.Status)
 		}
 		if tr.Lanes > 1 && !strings.Contains(tr.Status, "integration lane") {
-			t.Errorf("%s: multi-lane tiers must say the integration lane is not built: %q", n, tr.Status)
+			t.Errorf("%s: multi-lane tiers must mention the integration lane: %q", n, tr.Status)
 		}
 	}
 	if _, err := mergeq.TierByName("10m"); err == nil {

@@ -1,6 +1,12 @@
 package fake
 
-import "github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+)
 
 // PRState is the raw admission state of a PR, used by host mock servers.
 type PRState struct {
@@ -88,4 +94,28 @@ func (f *Forge) Contains(tip, sha string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.ancestors(tip)[sha]
+}
+
+// ListFiles implements forge.FileLister: the paths a PR head changes against
+// its first parent.
+func (f *Forge) ListFiles(_ context.Context, number int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.prs[number]
+	if !ok {
+		return nil, fmt.Errorf("fake: no PR %d", number)
+	}
+	head := f.commits[p.head]
+	var parent map[string]string
+	if len(head.parents) > 0 {
+		parent = f.commits[head.parents[0]].files
+	}
+	var out []string
+	for k, v := range head.files {
+		if pv, ok := parent[k]; !ok || pv != v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
