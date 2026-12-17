@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
@@ -55,6 +56,8 @@ type Scoreboard struct {
 	Rescued        Rescued     `json:"rescued_by_unstick"`
 	// Review is set when a review source is configured; see Review.
 	Review *Review `json:"review,omitempty"`
+	// ReviewTime is set when review evidence was read; see reviewtime.Summary.
+	ReviewTime *reviewtime.Summary `json:"review_time,omitempty"`
 }
 
 // WithScoreboard derives the scoreboard from the merged PR list. queue is the

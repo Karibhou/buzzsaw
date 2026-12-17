@@ -114,3 +114,35 @@ type MergedPR struct {
 type MergeLister interface {
 	MergedPRs(ctx context.Context, q Query) ([]MergedPR, error)
 }
+
+// CheckRun is the latest result of one CI check on a head. A zero CompletedAt
+// means it is still running.
+type CheckRun struct {
+	Name        string    `json:"name"`
+	Conclusion  string    `json:"conclusion"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+// ReviewEvent is one reviewer perspective event on a PR head. Kind is
+// ReviewDone for a posted verdict or comment, ReviewStarted for a start of
+// review timestamp. Events read from comments are always ReviewDone.
+type ReviewEvent struct {
+	HeadSHA string    `json:"head_sha"`
+	Kind    string    `json:"kind"`
+	At      time.Time `json:"at"`
+}
+
+// Review event kinds.
+const (
+	ReviewStarted = "started"
+	ReviewDone    = "done"
+)
+
+// ReviewSource is an optional Adapter capability: read-only CI check results
+// per head and reviewer events per PR, used for reviewer time.
+type ReviewSource interface {
+	// CheckRuns returns the latest check runs on a head commit.
+	CheckRuns(ctx context.Context, sha string) ([]CheckRun, error)
+	// ReviewEvents returns reviewer events on a PR, for every head.
+	ReviewEvents(ctx context.Context, number int) ([]ReviewEvent, error)
+}

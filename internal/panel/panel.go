@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/history"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
@@ -41,7 +43,7 @@ type Dist struct {
 // Sink is a minute sink per head.
 type Sink struct {
 	Name           string  `json:"name"`
-	Kind           string  `json:"kind"`
+	Kind           string  `json:"kind"` // workflow, job or review
 	MinutesPerHead float64 `json:"minutes_per_head"`
 	Share          float64 `json:"share_of_total"`
 }
@@ -90,10 +92,19 @@ type Panel struct {
 	// Scoreboard is the impact view against the pace; set when merged PR times are known.
 	Scoreboard *Scoreboard `json:"scoreboard,omitempty"`
 	// Review is the reviewer capacity view; set when a review source is configured.
-	Review          *Review `json:"review,omitempty"`
-	QueueSeconds    Dist    `json:"queue_seconds"`
-	Sinks           []Sink  `json:"sinks"`
-	Recommendations []Card  `json:"recommendations"`
+	Review *Review `json:"review,omitempty"`
+	// QueueSeconds is runner queue wait (job created to started); null when no per job data was read.
+	QueueSeconds       *Dist  `json:"queue_seconds"`
+	QueueSecondsN      int    `json:"queue_seconds_n"`
+	QueueSecondsDefine string `json:"queue_seconds_defined_as"`
+	// ReviewTime is reviewer wait and in review time per head; set when review evidence was read.
+	ReviewTime *reviewtime.Summary `json:"review_time,omitempty"`
+	// History is the hourly series behind the sparklines; absent when history is disabled.
+	History *history.View `json:"history,omitempty"`
+	// Inputs for review time cards, not serialized.
+	ciMinutesPerHead, ciWallP50 float64
+	Sinks                       []Sink `json:"sinks"`
+	Recommendations             []Card `json:"recommendations"`
 	// Serving metadata set by the cached /v1/panel handler.
 	State      string     `json:"state,omitempty"` // warming, fresh or stale
 	Phase      string     `json:"phase,omitempty"` // quick (run-level timing only) or full
@@ -113,9 +124,11 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 		MinutesPerMergedPR:  Dist{P50: rep.Merged.MinutesPerPRP50, P90: rep.Merged.MinutesPerPRP90},
 		MinutesPerMergedAvg: rep.Merged.MinutesPerPR,
 		HeadsPerMergedPR:    rep.Merged.HeadsPerPRMean,
-		QueueSeconds:        Dist{P50: rep.QueueSeconds.P50, P90: rep.QueueSeconds.P90},
-		Sinks:               []Sink{}, Recommendations: []Card{},
+		QueueSecondsDefine:  QueueDefinedAs,
+		ciMinutesPerHead:    rep.MinutesPerHead, ciWallP50: rep.WallMinutesP50,
+		Sinks: []Sink{}, Recommendations: []Card{},
 	}
+	p.WithQueue(rep.QueueSeconds)
 	if hours > 0 {
 		p.MergesPerHr = stats.Round(float64(rep.Merged.Count)/hours, decimals)
 	}

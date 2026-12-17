@@ -235,6 +235,8 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 }
 
 // runLevelJobs approximates a run as one job spanning its own start and last update.
+// CreatedAt is left zero: a run has no runner queue time, so the job must not
+// feed a queue sample (it would read as a measured 0 s).
 func runLevelJobs(r apiRun) []apiJob {
 	start := r.StartedAt
 	if start.IsZero() {
@@ -243,7 +245,7 @@ func runLevelJobs(r apiRun) []apiJob {
 	if r.UpdatedAt.IsZero() || r.UpdatedAt.Before(start) {
 		return nil
 	}
-	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, CreatedAt: start, StartedAt: start, CompletedAt: r.UpdatedAt}}
+	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, StartedAt: start, CompletedAt: r.UpdatedAt}}
 }
 
 // cachedJobs returns jobs for a completed run from memory or the disk cache.

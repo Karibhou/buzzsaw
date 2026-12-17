@@ -117,3 +117,5 @@ about 20 to 27 percent in that regime. Once throughput exceeds demand it no long
 at 28.5/hr. At 86/hr the pool needs about 90 to 120 reviews/hr (450 to 600 perspective
 runs/hr) before the merge stage, not review, is the limit. Under throttling the readiness
 policy trades a higher lead p50 for a far smaller backlog of stale heads.
+
+See also `docs/review-time.md` for review wait and in-review clocks.

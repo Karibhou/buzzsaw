@@ -84,6 +84,19 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 	return c.snapshot(e)
 }
 
+// panels returns every cached computed panel, for /metrics.
+func (c *panelCache) panels() []panel.Panel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []panel.Panel
+	for _, e := range c.entries {
+		if e.p != nil {
+			out = append(out, *e.p)
+		}
+	}
+	return out
+}
+
 func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 	if e.p == nil {
 		return panel.Panel{SchemaVersion: panel.SchemaVersion, Repo: e.src.Repo, Branch: e.src.Branch, State: stateWarming, Refreshing: e.refreshing, LastError: e.lastErr,

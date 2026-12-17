@@ -49,6 +49,64 @@ type hiveItem struct {
 	CIState      string    `json:"ci_state"`
 	PendingSince time.Time `json:"pending_since"`
 	Superseded   *struct{} `json:"superseded"`
+	// Optional timing fields. Older hive builds omit them; see docs/review-time.md.
+	ReviewRequestedAt time.Time `json:"review_requested_at"`
+	Perspectives      []struct {
+		StartedAt time.Time `json:"started_at"`
+		DoneAt    time.Time `json:"done_at"`
+	} `json:"perspectives"`
+	ThrottledIntervals []struct {
+		Start time.Time `json:"start"`
+		End   time.Time `json:"end"`
+	} `json:"throttled_intervals"`
+}
+
+// Timing is the optional per head review timing hive reports. Every field is
+// zero or empty when the hive API does not publish it.
+type Timing struct {
+	Number      int
+	HeadSHA     string
+	RequestedAt time.Time
+	Starts      []time.Time
+	Dones       []time.Time
+	// Throttled are spans hive reports for the head; nil when not published.
+	Throttled [][2]time.Time
+}
+
+// Timings returns the per head timing fields of /api/review/queue. Entries
+// without any timing field are left out, so an older hive yields none.
+func (g *HiveGate) Timings(ctx context.Context) ([]Timing, error) {
+	var out []Timing
+	for page := 0; page < maxPages; page++ {
+		var q hiveQueue
+		if err := g.get(ctx, fmt.Sprintf("%s?limit=%d&offset=%d", queuePath, pageSize, page*pageSize), &q); err != nil {
+			return nil, err
+		}
+		for _, it := range q.Items {
+			if g.Repo != "" && !strings.EqualFold(it.Repo, g.Repo) {
+				continue
+			}
+			t := Timing{Number: it.Number, HeadSHA: it.HeadSHA, RequestedAt: it.ReviewRequestedAt}
+			for _, p := range it.Perspectives {
+				if !p.StartedAt.IsZero() {
+					t.Starts = append(t.Starts, p.StartedAt)
+				}
+				if !p.DoneAt.IsZero() {
+					t.Dones = append(t.Dones, p.DoneAt)
+				}
+			}
+			for _, iv := range it.ThrottledIntervals {
+				t.Throttled = append(t.Throttled, [2]time.Time{iv.Start, iv.End})
+			}
+			if !t.RequestedAt.IsZero() || len(t.Starts) > 0 || len(t.Dones) > 0 || len(t.Throttled) > 0 {
+				out = append(out, t)
+			}
+		}
+		if !q.HasMore {
+			break
+		}
+	}
+	return out, nil
 }
 
 type hiveQueue struct {

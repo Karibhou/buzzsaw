@@ -129,6 +129,57 @@
         ],
         "type": "object"
       },
+      "History": {
+        "description": "Hourly series per stat for sparklines. A missing bucket is null, never 0. Retention is BUZZSAW_HISTORY_RETENTION (default 168h).",
+        "properties": {
+          "backfilled_until": {
+            "description": "Buckets up to this time were backfilled from run level data.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "bucket_seconds": {
+            "type": "integer"
+          },
+          "retention_hours": {
+            "type": "number"
+          },
+          "stats": {
+            "additionalProperties": {
+              "properties": {
+                "better": {
+                  "enum": [
+                    "up",
+                    "down"
+                  ],
+                  "type": "string"
+                },
+                "timestamps": {
+                  "items": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "Issue": {
         "properties": {
           "body": {
@@ -503,6 +554,20 @@
         },
         "type": "object"
       },
+      "MinutesDist": {
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "p50": {
+            "type": "number"
+          },
+          "p90": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "Panel": {
         "properties": {
           "attribution_coverage": {
@@ -525,6 +590,9 @@
           },
           "heads_per_merged_pr": {
             "type": "number"
+          },
+          "history": {
+            "$ref": "#/components/schemas/History"
           },
           "last_error": {
             "type": "string"
@@ -581,6 +649,7 @@
             "type": "string"
           },
           "queue_seconds": {
+            "description": "Runner queue wait (job created_at to started_at, measured). Null when no per job data was read (quick phase), never 0.",
             "properties": {
               "p50": {
                 "type": "number"
@@ -589,7 +658,17 @@
                 "type": "number"
               }
             },
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "queue_seconds_defined_as": {
+            "type": "string"
+          },
+          "queue_seconds_n": {
+            "description": "Jobs behind queue_seconds.",
+            "type": "integer"
           },
           "recommendations": {
             "items": {
@@ -645,6 +724,9 @@
           "review": {
             "$ref": "#/components/schemas/ReviewCapacity"
           },
+          "review_time": {
+            "$ref": "#/components/schemas/ReviewTime"
+          },
           "schema_version": {
             "type": "string"
           },
@@ -658,7 +740,8 @@
                 "kind": {
                   "enum": [
                     "workflow",
-                    "job"
+                    "job",
+                    "review"
                   ],
                   "type": "string"
                 },
@@ -914,6 +997,58 @@
           "throttled": {
             "description": "Waiting PRs with no review dispatched because reviewer provider headroom is below the floor.",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ReviewTime": {
+        "description": "Reviewer time per head. Wait starts when the head is review eligible (required CI green); see docs/review-time.md.",
+        "properties": {
+          "estimated_heads": {
+            "type": "integer"
+          },
+          "heads": {
+            "type": "integer"
+          },
+          "in_review_minutes": {
+            "$ref": "#/components/schemas/MinutesDist"
+          },
+          "in_review_minutes_per_head": {
+            "type": "number"
+          },
+          "label": {
+            "description": "estimate when any review start came from a comment timestamp.",
+            "enum": [
+              "measured",
+              "estimate"
+            ],
+            "type": "string"
+          },
+          "open": {
+            "description": "Heads whose clock is still running; left out of the distributions.",
+            "type": "integer"
+          },
+          "prs_sampled": {
+            "type": "integer"
+          },
+          "prs_total": {
+            "type": "integer"
+          },
+          "throttled_minutes": {
+            "$ref": "#/components/schemas/MinutesDist"
+          },
+          "throttled_share": {
+            "description": "Throttled time over total review wait; null when the split is unknown.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait_minutes": {
+            "$ref": "#/components/schemas/MinutesDist"
+          },
+          "wait_minutes_per_head": {
+            "type": "number"
           }
         },
         "type": "object"

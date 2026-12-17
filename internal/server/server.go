@@ -69,6 +69,15 @@ func New(b Backend, opts ...Option) http.Handler {
 	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		if pc == nil {
+			return
+		}
+		for _, p := range pc.panels() {
+			p.WriteMetrics(w)
+		}
+	})
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
 		spec, err := Spec()
 		if err != nil {

@@ -218,10 +218,12 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		}
 	}
 	pn := panel.Build(rep, d, links)
+	var mergedList []ci.MergedPR
 	if ml, ok := ad.(ci.MergeLister); ok {
 		// Best effort: a failure leaves coverage and the scoreboard unreported.
 		q := ci.Query{Since: since, Until: until, Branch: s.Branch}
 		if prs, merr := ml.MergedPRs(ctx, q); merr == nil {
+			mergedList = prs
 			var queue map[int]bool
 			if s.Adapter == nil {
 				if tok, terr := ghactions.Token(); terr == nil {
@@ -236,7 +238,8 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 			pn.WithCoverage(seen)
 		}
 	}
-	s.withReview(ctx, &pn, until)
+	gate := s.withReview(ctx, &pn, until)
+	s.withReviewTimeAndHistory(ctx, &pn, ad, runs, mergedList, gate, until)
 	return pn, nil
 }
 
@@ -258,12 +261,15 @@ func (s Source) reviewGate() review.Gate {
 }
 
 // withReview adds the review view, best effort: a failure leaves it unreported.
-func (s Source) withReview(ctx context.Context, pn *panel.Panel, now time.Time) {
+// It returns the report read, or nil when there is none.
+func (s Source) withReview(ctx context.Context, pn *panel.Panel, now time.Time) *review.Report {
 	if g := s.reviewGate(); g != nil {
 		if rep, err := g.Report(ctx); err == nil {
 			pn.WithReview(panel.ReviewFromReport(rep, now))
+			return &rep
 		}
 	}
+	return nil
 }
 
 const (

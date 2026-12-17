@@ -234,6 +234,33 @@
           "min_headroom_pct": {"type": "number"}, "pool_throttled": {"type": "boolean"}
         }
       },
+      "ReviewTime": {
+        "type": "object",
+        "description": "Reviewer time per head. Wait starts when the head is review eligible (required CI green); see docs/review-time.md.",
+        "properties": {
+          "label": {"type": "string", "enum": ["measured", "estimate"], "description": "estimate when any review start came from a comment timestamp."},
+          "heads": {"type": "integer"}, "open": {"type": "integer", "description": "Heads whose clock is still running; left out of the distributions."},
+          "wait_minutes": {"$ref": "#/components/schemas/MinutesDist"},
+          "throttled_minutes": {"$ref": "#/components/schemas/MinutesDist"},
+          "in_review_minutes": {"$ref": "#/components/schemas/MinutesDist"},
+          "throttled_share": {"type": ["number", "null"], "description": "Throttled time over total review wait; null when the split is unknown."},
+          "wait_minutes_per_head": {"type": "number"}, "in_review_minutes_per_head": {"type": "number"},
+          "estimated_heads": {"type": "integer"}, "prs_sampled": {"type": "integer"}, "prs_total": {"type": "integer"}
+        }
+      },
+      "MinutesDist": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}, "n": {"type": "integer"}}},
+      "History": {
+        "type": "object",
+        "description": "Hourly series per stat for sparklines. A missing bucket is null, never 0. Retention is BUZZSAW_HISTORY_RETENTION (default 168h).",
+        "properties": {
+          "bucket_seconds": {"type": "integer"}, "retention_hours": {"type": "number"},
+          "backfilled_until": {"type": "string", "format": "date-time", "description": "Buckets up to this time were backfilled from run level data."},
+          "stats": {"type": "object", "additionalProperties": {"type": "object", "properties": {
+            "unit": {"type": "string"}, "better": {"type": "string", "enum": ["up", "down"]},
+            "timestamps": {"type": "array", "items": {"type": "string", "format": "date-time"}},
+            "values": {"type": "array", "items": {"type": ["number", "null"]}}}}}
+        }
+      },
       "Panel": {
         "type": "object",
         "required": ["schema_version", "repo", "merges_per_hr", "pace", "sinks", "recommendations"],
@@ -247,8 +274,12 @@
           "merged_prs_seen": {"type": "integer", "description": "Merged PRs the GitHub API reports in the window."}, "merged_prs_attributed": {"type": "integer", "description": "Merged PRs with runs in the window; merged_prs uses the API count when larger."}, "attribution_coverage": {"type": "number", "description": "merged_prs / merged_prs_seen, capped at 1."}, "attribution_warning": {"type": "string", "description": "Present when coverage is below 0.9."},
           "state": {"type": "string", "enum": ["warming", "fresh", "stale"], "description": "Served from a background-refreshed cache; warming means no result yet."}, "phase": {"type": "string", "enum": ["quick", "full"], "description": "quick uses run-level timing only; full adds per-job data under the job budget."}, "computed_at": {"type": "string", "format": "date-time"}, "refreshing": {"type": "boolean"}, "last_error": {"type": "string"},
           "review": {"$ref": "#/components/schemas/ReviewCapacity"},
-          "queue_seconds": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}},
-          "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
+          "queue_seconds": {"type": ["object", "null"], "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}, "description": "Runner queue wait (job created_at to started_at, measured). Null when no per job data was read (quick phase), never 0."},
+          "queue_seconds_n": {"type": "integer", "description": "Jobs behind queue_seconds."},
+          "queue_seconds_defined_as": {"type": "string"},
+          "review_time": {"$ref": "#/components/schemas/ReviewTime"},
+          "history": {"$ref": "#/components/schemas/History"},
+          "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job", "review"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "recommendations": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "title": {"type": "string"}, "rule": {"type": "string"}, "size": {"type": "string"},
             "est_minutes_saved_per_head": {"type": "object", "properties": {"value": {"type": "number"}, "label": {"type": "string", "enum": ["estimate", "measured"]}}},
