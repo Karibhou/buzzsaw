@@ -64,7 +64,7 @@ percent of and gap to the 28.5 and 86 per hour pace, builds per merge (head comm
 built per merged PR), PR opened to merged minutes (includes human wait),
 `merge_paths` (queue admitted vs direct; queue admission is detected by the
 "Merged by buzzsaw queue" PR comment, and the field is null if that search fails)
-and `rescued_by_unstick` (null with a reason until an unstick ledger is wired in;
+and `rescued_by_unstick` (merged PRs the loop applied rerun-failed or update-branch to, read from the loop ledger in the cache directory; null with a reason until `buzzsaw loop --apply` has saved state;
 it is never guessed).
 
 Hive reads `/v1/panel` through its own backend and caches the result; see the Hive

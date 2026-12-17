@@ -14,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
@@ -224,6 +225,7 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 				}
 			}
 			pn.WithScoreboard(prs, queue, QueueMarkerSource)
+			pn.WithRescued(rescued(s, prs))
 		}
 	} else if mc, ok := ad.(ci.MergeCounter); ok {
 		if seen, merr := mc.MergedPRCount(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch}); merr == nil {
@@ -270,4 +272,34 @@ func QueueMerged(ctx context.Context, api ghactions.API, repo, base string, sinc
 		}
 	}
 	return out, nil
+}
+
+// rescued counts merged PRs the loop applied an unstick action to, from the
+// loop ledger saved next to the cache. A missing state file means the loop
+// never ran with --apply here, which is reported as unknown, not zero.
+func rescued(s Source, prs []ci.MergedPR) (*int, string) {
+	dir := s.CacheDir
+	if dir == "" {
+		dir = DefaultCacheDir()
+	}
+	path := loop.DefaultStatePath(dir, s.Repo)
+	if _, err := os.Stat(path); err != nil {
+		return nil, panel.ReasonNoLedger
+	}
+	st, err := loop.LoadState(path)
+	if err != nil {
+		return nil, "loop state unreadable: " + err.Error()
+	}
+	merged := map[int]bool{}
+	for _, m := range prs {
+		merged[m.Number] = true
+	}
+	seen := map[int]bool{}
+	for _, e := range st.Ledger {
+		if merged[e.PR] {
+			seen[e.PR] = true
+		}
+	}
+	n := len(seen)
+	return &n, ""
 }
