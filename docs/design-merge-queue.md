@@ -94,7 +94,10 @@ To avoid duplicated forge clients:
    in its own module with no dependency on Hive (Hive needs go 1.26, Buzzsaw 1.24).
 2. Hive adds a `QueueForge` interface equal to `mergeq/forge.Forge`, implemented by thin
    methods on its existing GitHub/Gitea/Forgejo/GitLab types, and runs the same
-   conformance suite in its tests (copy of the suite or a small shared module `forgecontract`).
+   conformance suite in its tests.
+   Decision (ADR): the suite stays in this repo and Hive copies it, pinned to a buzzsaw tag.
+   A shared `forgecontract` module is deferred until a second consumer needs it; two Go
+   versions (1.24 and 1.26) and the release cadence make a shared module a cost today.
 3. Until then Buzzsaw's adapters are minimal REST clients; they are replaceable by Hive's
    clients behind the same interface with no core change.
 
@@ -121,8 +124,16 @@ pending then success then failure states; conflicts name the PR and clean up;
 `ErrBaseMoved`; idempotent delete; dequeue and comment. The in-memory fake and the
 GitHub adapter (against a REST mock backed by the same git model) pass it in v0.
 A new adapter adds a test that calls `forgetest.Run` with a `Harness` (see
-`internal/mergeq/fake/fake_test.go` for the smallest example). Forgejo, Gitea and GitLab
-harnesses and a real-host smoke tier remain open.
+`internal/mergeq/fake/fake_test.go` for the smallest example). `forgetest.Run` also covers
+the optional `RefLister` when an adapter implements it. All four forges (GitHub, Forgejo,
+Gitea, GitLab) run the suite in CI against REST mocks backed by the shared git model:
+that proves the adapters follow each host's documented API, not that a real host behaves the same.
+
+Real-host smoke tier: `internal/mergeq/forges/smoke_test.go` is read-only (DryRun refuses
+any non-GET request) and skipped by default. Run it with
+`BUZZSAW_SMOKE_FORGE=gitea BUZZSAW_SMOKE_REPO=owner/name [BUZZSAW_SMOKE_URL=...] [BUZZSAW_SMOKE_BASE=main] go test ./internal/mergeq/forges -run Smoke -v`
+plus the forge's token variable. Run once against github.com (public repo, no token). Not done:
+containerised Forgejo and Gitea in CI, a live GitLab, and write-path conformance on a real host.
 
 ### 6. Tiers (per `buzzsaw-plan`)
 
