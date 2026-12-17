@@ -200,7 +200,8 @@
             "builds_per_merge": {"type": "number"}, "builds_defined_as": {"type": "string"},
             "minutes_to_merge": {"type": "object", "description": "PR opened to merged; includes human wait.", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}},
             "merge_paths": {"type": ["object", "null"], "description": "null when the queue marker search failed.", "properties": {"queue_admitted": {"type": "integer"}, "direct": {"type": "integer"}, "source": {"type": "string"}}},
-            "rescued_by_unstick": {"type": "object", "properties": {"count": {"type": ["integer", "null"], "description": "null until an unstick ledger source is configured."}, "reason": {"type": "string"}}}}},
+            "rescued_by_unstick": {"type": "object", "properties": {"count": {"type": ["integer", "null"], "description": "null until an unstick ledger source is configured."}, "reason": {"type": "string"}}},
+            "review": {"$ref": "#/components/schemas/ReviewCapacity"}}},
           "queue_seconds": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}, "max": {"type": "number"}, "n": {"type": "integer"}}},
           "job_failure_rate": {"type": "number"}, "job_cancel_rate": {"type": "number"}, "run_failure_rate": {"type": "number"}, "run_cancel_rate": {"type": "number"},
           "cancelled_minutes_share": {"type": "number"},
@@ -220,6 +221,19 @@
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
         }
       },
+      "ReviewCapacity": {
+        "type": "object",
+        "description": "Review capacity read from the review source (hive), measured. Present only when BUZZSAW_HIVE_URL is set.",
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "pending": {"type": "integer", "description": "Open PRs waiting for reviews on their current head."},
+          "throttled": {"type": "integer", "description": "Waiting PRs with no review dispatched because reviewer provider headroom is below the floor."},
+          "ready": {"type": "integer"},
+          "oldest_wait_seconds": {"type": "number"},
+          "headroom_pct": {"type": ["number", "null"], "description": "Lowest provider headroom; null when there is no reading."},
+          "min_headroom_pct": {"type": "number"}, "pool_throttled": {"type": "boolean"}
+        }
+      },
       "Panel": {
         "type": "object",
         "required": ["schema_version", "repo", "merges_per_hr", "pace", "sinks", "recommendations"],
@@ -232,6 +246,7 @@
           "minutes_per_merged_pr": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}}, "minutes_per_merged_pr_mean": {"type": "number"}, "heads_per_merged_pr": {"type": "number"},
           "merged_prs_seen": {"type": "integer", "description": "Merged PRs the GitHub API reports in the window."}, "merged_prs_attributed": {"type": "integer", "description": "Merged PRs with runs in the window; merged_prs uses the API count when larger."}, "attribution_coverage": {"type": "number", "description": "merged_prs / merged_prs_seen, capped at 1."}, "attribution_warning": {"type": "string", "description": "Present when coverage is below 0.9."},
           "state": {"type": "string", "enum": ["warming", "fresh", "stale"], "description": "Served from a background-refreshed cache; warming means no result yet."}, "phase": {"type": "string", "enum": ["quick", "full"], "description": "quick uses run-level timing only; full adds per-job data under the job budget."}, "computed_at": {"type": "string", "format": "date-time"}, "refreshing": {"type": "boolean"}, "last_error": {"type": "string"},
+          "review": {"$ref": "#/components/schemas/ReviewCapacity"},
           "queue_seconds": {"type": "object", "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "recommendations": {"type": "array", "items": {"type": "object", "properties": {

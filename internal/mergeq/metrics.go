@@ -15,6 +15,20 @@ type Snapshot struct {
 	Held        int
 	BatchTarget int
 	OldestWait  time.Duration
+
+	// Review readiness (zero without a review gate). ReviewPending and
+	// ReviewThrottled count admitted PRs kept out of batches for want of
+	// reviews on their current head. ReviewOrder lists them closest to merge
+	// first; ReviewNext is the subset worth a scarce review slot now (heads
+	// about to be superseded are left out). ReviewHeadroomPct is review.Unknown
+	// when the gate reports no reading.
+	ReviewPending     int
+	ReviewThrottled   int
+	ReviewOldestWait  time.Duration
+	ReviewMeanWait    time.Duration
+	ReviewHeadroomPct float64
+	ReviewOrder       []int
+	ReviewNext        []int
 }
 
 // Snapshot returns the current metrics.
@@ -25,6 +39,19 @@ func (q *Queue) Snapshot() Snapshot {
 	if !q.oldest.IsZero() {
 		s.OldestWait = q.cfg.Now().Sub(q.oldest)
 	}
+	s.ReviewPending, s.ReviewThrottled = q.rv.pending, q.rv.throttled
+	s.ReviewHeadroomPct = q.rv.headroom
+	if q.cfg.Review == nil {
+		s.ReviewHeadroomPct = 0
+	}
+	if !q.rv.oldest.IsZero() {
+		s.ReviewOldestWait = q.cfg.Now().Sub(q.rv.oldest)
+	}
+	if n := q.stats.ReviewWaits; n > 0 {
+		s.ReviewMeanWait = q.stats.ReviewWaitTotal / time.Duration(n)
+	}
+	s.ReviewOrder = append([]int(nil), q.rv.order...)
+	s.ReviewNext = append([]int(nil), q.rv.next...)
 	return s
 }
 
@@ -51,6 +78,12 @@ var families = []family{
 	{"queued", "gauge", "Admitted PRs not held.", func(s Snapshot) float64 { return float64(s.Queued) }},
 	{"held", "gauge", "Admitted PRs on hold.", func(s Snapshot) float64 { return float64(s.Held) }},
 	{"batch_target", "gauge", "Batch size the queue builds now.", func(s Snapshot) float64 { return float64(s.BatchTarget) }},
+	{"review_waits_total", "counter", "PRs whose wait for reviews on the current head ended.", func(s Snapshot) float64 { return float64(s.Stats.ReviewWaits) }},
+	{"review_wait_seconds_total", "counter", "Summed wait for reviews of those PRs (measured).", func(s Snapshot) float64 { return s.Stats.ReviewWaitTotal.Seconds() }},
+	{"review_gate_errors_total", "counter", "Ticks where the review gate could not be read and the queue failed open.", func(s Snapshot) float64 { return float64(s.Stats.ReviewGateErrors) }},
+	{"review_pending", "gauge", "Admitted PRs waiting for reviews on their current head.", func(s Snapshot) float64 { return float64(s.ReviewPending) }},
+	{"review_throttled", "gauge", "Admitted PRs waiting for reviews that cannot be dispatched (reviewer headroom below the floor).", func(s Snapshot) float64 { return float64(s.ReviewThrottled) }},
+	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 }
 

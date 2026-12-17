@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
@@ -11,6 +12,7 @@ import (
 	bzloop "github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
@@ -31,6 +33,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	allow := fs.String("allow", "", "comma list of actions --apply may run (default "+strings.Join(bzloop.DefaultAllow, ",")+")")
 	queueLabel := fs.String("queue-label", policy.DefaultQueueLabel, "admission label the queue reads")
 	failedLabel := fs.String("failed-label", policy.DefaultFailedLabel, "label the queue puts on ejected PRs")
+	hiveURL := fs.String("hive-url", os.Getenv(app.HiveURLEnv), "hive dashboard URL (read-only); the loop then holds branch updates that would supersede a review (env "+app.HiveURLEnv+")")
 	statePath := fs.String("state", "", "guard state file (default "+bzloop.StateEnv+" or a per-repo file in the cache dir)")
 	cacheDir := fs.String("cache-dir", "", "cache directory (default: user cache dir)")
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
@@ -72,6 +75,9 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	}
 	cfg := bzloop.Config{Repo: *repo, Base: *base, Rules: rules, Unstick: ucfg, MaxReadmits: *maxReadmits, Cooldown: *cooldown,
 		Allow: split(*allow), Labels: policy.Labels{Queue: *queueLabel, Failed: *failedLabel}}
+	if *hiveURL != "" {
+		cfg.Review = &review.HiveGate{BaseURL: *hiveURL, Repo: *repo, Token: os.Getenv(app.HiveTokenEnv)}
+	}
 	path := *statePath
 	if path == "" {
 		path = bzloop.DefaultStatePath(dir, *repo)

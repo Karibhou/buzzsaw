@@ -470,6 +470,9 @@
                   }
                 },
                 "type": "object"
+              },
+              "review": {
+                "$ref": "#/components/schemas/ReviewCapacity"
               }
             },
             "type": "object"
@@ -638,6 +641,9 @@
           },
           "repo": {
             "type": "string"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewCapacity"
           },
           "schema_version": {
             "type": "string"
@@ -873,6 +879,43 @@
           "labels"
         ],
         "title": "Buzzsaw Recommendation",
+        "type": "object"
+      },
+      "ReviewCapacity": {
+        "description": "Review capacity read from the review source (hive), measured. Present only when BUZZSAW_HIVE_URL is set.",
+        "properties": {
+          "headroom_pct": {
+            "description": "Lowest provider headroom; null when there is no reading.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "min_headroom_pct": {
+            "type": "number"
+          },
+          "oldest_wait_seconds": {
+            "type": "number"
+          },
+          "pending": {
+            "description": "Open PRs waiting for reviews on their current head.",
+            "type": "integer"
+          },
+          "pool_throttled": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "integer"
+          },
+          "throttled": {
+            "description": "Waiting PRs with no review dispatched because reviewer provider headroom is below the floor.",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "Sink": {

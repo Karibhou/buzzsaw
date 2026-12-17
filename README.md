@@ -23,7 +23,7 @@ bin/buzzsaw unstick  --repo OWNER/REPO --profile hive     # read-only PR backlog
 bin/buzzsaw loop     --repo OWNER/REPO --profile hive     # unstick and queue feed each other (dry run)
 ```
 
-`queue` has three subcommands: `run` (live adapter, temporary branches; `--forge github|forgejo|gitea|gitlab`), `shadow` (virtual queues, read-only against a live repo) and `report` (summarise an event log). See `docs/design-merge-queue.md`.
+`queue` has three subcommands: `run` (live adapter, temporary branches; `--forge github|forgejo|gitea|gitlab`), `shadow` (virtual queues, read-only against a live repo) and `report` (summarise an event log). See `docs/design-merge-queue.md`. With `--hive-url` the queue also waits for reviews without ejecting (`docs/review-readiness.md`).
 
 `unstick` classifies why open PRs are not merging (infra-stale, own-trivial, real failure, conflict, needs-human) and plans paced batches; read-only by default, `--apply` runs only allowlisted actions behind a kill switch. See `docs/unstick.md`.
 

@@ -53,6 +53,8 @@ type Scoreboard struct {
 	MinutesToMerge Dist        `json:"minutes_to_merge"`
 	MergePaths     *MergePaths `json:"merge_paths"`
 	Rescued        Rescued     `json:"rescued_by_unstick"`
+	// Review is set when a review source is configured; see Review.
+	Review *Review `json:"review,omitempty"`
 }
 
 // WithScoreboard derives the scoreboard from the merged PR list. queue is the

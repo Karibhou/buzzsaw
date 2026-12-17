@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
@@ -327,5 +328,31 @@ func TestLedger(t *testing.T) {
 	}
 	if rep2, _ := Collect(context.Background(), h, cfg, st); fmt.Sprint(rep2.Ledger) != fmt.Sprint(want) {
 		t.Fatalf("report ledger = %+v", rep2.Ledger)
+	}
+}
+
+func TestBranchUpdateHeldWhileReviewed(t *testing.T) {
+	rec := unstick.Recommendation{PR: 1, RecommendedAction: ActUpdateBranch}
+	rec.Evidence.HeadSHA = "h1"
+	for _, tc := range []struct {
+		name    string
+		entry   *review.Entry
+		wantAct string
+	}{
+		{"no review activity updates the branch", nil, ActUpdateBranch},
+		{"reviewed head is not superseded", &review.Entry{Number: 1, HeadSHA: "h1", State: review.Ready}, ActWait},
+		{"review in flight is not superseded", &review.Entry{Number: 1, HeadSHA: "h1", State: review.Pending, WaitingSince: t0}, ActWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := decider{cfg: Config{Cooldown: time.Minute}, st: NewState(), now: t0, review: &review.Report{}}
+			if tc.entry != nil {
+				d.review.Entries = []review.Entry{*tc.entry}
+			}
+			rt := Route{PR: 1}
+			d.touch(&rt, rec, d.st.pr(1))
+			if rt.Action != tc.wantAct {
+				t.Fatalf("action %s (%s), want %s", rt.Action, rt.Reason, tc.wantAct)
+			}
+		})
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 )
@@ -40,6 +41,9 @@ type Source struct {
 	Backend   string // "github-actions" (default)
 	// Adapter overrides adapter construction; used by tests.
 	Adapter ci.Adapter
+	// Review overrides the review source for the panel; by default a hive gate
+	// is built from BUZZSAW_HIVE_URL when set.
+	Review review.Gate
 }
 
 // ParseTime accepts YYYY-MM-DD or RFC3339.
@@ -232,7 +236,34 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 			pn.WithCoverage(seen)
 		}
 	}
+	s.withReview(ctx, &pn, until)
 	return pn, nil
+}
+
+// HiveURLEnv and HiveTokenEnv configure the read-only hive review source.
+const (
+	HiveURLEnv   = "BUZZSAW_HIVE_URL"
+	HiveTokenEnv = "BUZZSAW_HIVE_TOKEN"
+)
+
+// reviewGate is the explicit gate, else a hive gate when BUZZSAW_HIVE_URL is set.
+func (s Source) reviewGate() review.Gate {
+	if s.Review != nil {
+		return s.Review
+	}
+	if u := os.Getenv(HiveURLEnv); u != "" {
+		return &review.HiveGate{BaseURL: u, Repo: s.Repo, Token: os.Getenv(HiveTokenEnv)}
+	}
+	return nil
+}
+
+// withReview adds the review view, best effort: a failure leaves it unreported.
+func (s Source) withReview(ctx context.Context, pn *panel.Panel, now time.Time) {
+	if g := s.reviewGate(); g != nil {
+		if rep, err := g.Report(ctx); err == nil {
+			pn.WithReview(panel.ReviewFromReport(rep, now))
+		}
+	}
 }
 
 const (

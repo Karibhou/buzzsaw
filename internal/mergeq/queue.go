@@ -23,6 +23,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 )
 
 const (
@@ -54,6 +55,12 @@ type Config struct {
 	// RunID makes temporary branch names unique per process so a restart never
 	// collides with branches left by a crashed run. Defaults to the start time.
 	RunID string
+	// Review, when set, gates batch formation on review readiness: only PRs
+	// whose current head has its required reviews are batched. A PR waiting for
+	// review (pending or throttled) stays admitted; it is never ejected, and no
+	// batch is built or restacked for it. A gate error fails open so a broken
+	// review source never stalls the queue (counted in Stats.ReviewGateErrors).
+	Review review.Gate
 }
 
 // Stats are cumulative counters.
@@ -67,6 +74,27 @@ type Stats struct {
 	RedBatches     int // builds that finished red
 	GreenBatches   int // builds that finished green and landed
 	OrphansRemoved int // temporary branches from an earlier run deleted at start
+
+	ReviewWaits      int           // PRs whose review wait ended (head became review ready)
+	ReviewWaitTotal  time.Duration // sum of those waits
+	ReviewGateErrors int           // ticks where the review gate could not be read
+}
+
+// reviewWait tracks how long one head has waited for its reviews.
+type reviewWait struct {
+	sha   string
+	since time.Time
+}
+
+// reviewView is the review picture of the last tick.
+type reviewView struct {
+	notReady  map[int]bool
+	pending   int
+	throttled int
+	oldest    time.Time
+	headroom  float64
+	order     []int // every waiting PR, closest to merge first
+	next      []int // the PRs to spend scarce review slots on now
 }
 
 type batch struct {
@@ -94,6 +122,8 @@ type Queue struct {
 	seen     map[int]time.Time
 	seq      int
 	stats    Stats
+	waits    map[int]reviewWait
+	rv       reviewView
 }
 
 // New applies defaults.
@@ -122,7 +152,7 @@ func New(f forge.Forge, cfg Config) *Queue {
 	if cfg.RunID == "" {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
-	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, curB: cfg.BatchSize}
+	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize}
 }
 
 // Stats returns the counters.
@@ -163,6 +193,7 @@ func (q *Queue) Tick(ctx context.Context) error {
 	}
 
 	q.observe(byNum, now)
+	q.gateReviews(ctx, byNum, now)
 	if err := q.validate(ctx, byNum); err != nil {
 		return err
 	}
@@ -425,7 +456,7 @@ func (q *Queue) nextMembers(byNum map[int]forge.PR) picked {
 		q.fixed = q.fixed[1:]
 		var live []forge.PR
 		for _, m := range g {
-			if cur, ok := byNum[m.Number]; ok && !cur.Hold {
+			if cur, ok := byNum[m.Number]; ok && !cur.Hold && !q.rv.notReady[m.Number] {
 				live = append(live, cur)
 			}
 		}
@@ -446,7 +477,7 @@ func (q *Queue) nextMembers(byNum map[int]forge.PR) picked {
 	}
 	var pool []forge.PR
 	for _, p := range byNum {
-		if !p.Hold && !inFlight[p.Number] {
+		if !p.Hold && !inFlight[p.Number] && !q.rv.notReady[p.Number] {
 			pool = append(pool, p)
 		}
 	}

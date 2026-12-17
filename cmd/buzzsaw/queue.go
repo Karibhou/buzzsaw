@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghapp"
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -21,6 +22,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/shadow"
 )
 
@@ -66,6 +68,8 @@ type queueFlags struct {
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
 	allowForks, adaptive, parallel, integrate                                              bool
 	tier, metricsAddr, appKeyFile                                                          string
+	hiveURL, hiveTokenEnv                                                                  string
+	minHeadroom                                                                            float64
 	appID, appInstall                                                                      int64
 	batch, depth, minBatch, lanes                                                          int
 	poll, maxWait, duration                                                                time.Duration
@@ -96,6 +100,9 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
+	fs.StringVar(&q.hiveURL, "hive-url", os.Getenv(app.HiveURLEnv), "hive dashboard URL; when set, only PRs with required reviews on their current head are batched, and PRs waiting for review stay queued (read-only, env "+app.HiveURLEnv+")")
+	fs.StringVar(&q.hiveTokenEnv, "hive-token-env", app.HiveTokenEnv, "environment variable holding an optional bearer token for the hive dashboard")
+	fs.Float64Var(&q.minHeadroom, "review-min-headroom", review.DefaultMinHeadroomPct, "reviewer provider headroom percent under which reviews count as throttled (hive's dispatch floor)")
 	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics on this address (for example :9102)")
 	fs.Int64Var(&q.appID, "app-id", envInt64(appIDEnv), "GitHub: App id; with -app-key-file the queue mints and refreshes installation tokens scoped to -repo (env "+appIDEnv+")")
 	fs.Int64Var(&q.appInstall, "app-installation-id", envInt64(appInstallEnv), "GitHub: installation id (default: discovered from -repo)")
@@ -168,6 +175,9 @@ func (q *queueFlags) options(dry bool) forges.Options {
 func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (mergeq.Config, int, *mergeq.Tier, error) {
 	cfg := mergeq.Config{Base: q.base, BatchSize: q.batch, Depth: q.depth, MaxWait: q.maxWait, RefPrefix: q.prefix,
 		Now: time.Now, Trigger: trig, AdaptiveBatch: q.adaptive, MinBatch: q.minBatch, ParallelBisect: q.parallel}
+	if q.hiveURL != "" {
+		cfg.Review = &review.HiveGate{BaseURL: q.hiveURL, Repo: q.repo, Token: os.Getenv(q.hiveTokenEnv), MinHeadroomPct: q.minHeadroom}
+	}
 	lanes := q.lanes
 	if lanes < 1 {
 		return cfg, 0, nil, fmt.Errorf("-lanes must be at least 1, got %d", lanes)

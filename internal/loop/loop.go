@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
@@ -109,6 +110,10 @@ type Config struct {
 	// Allow lists the actions apply may execute; empty means DefaultAllow.
 	Allow []string
 	Now   func() time.Time
+	// Review, when set, tells the loop which heads have reviews done or in
+	// flight, so it does not push a branch update that would supersede them.
+	// A read failure is ignored: the loop then acts as it does without a gate.
+	Review review.Gate
 }
 
 func (c *Config) fill() {
@@ -152,6 +157,8 @@ type Route struct {
 	// NotBefore is when a cooling PR may next be acted on.
 	NotBefore *time.Time `json:"not_before,omitempty"`
 	Parked    bool       `json:"parked,omitempty"`
+	// Review is the review state of the head (ready, pending, throttled); empty without a review gate.
+	Review string `json:"review,omitempty"`
 }
 
 // Guards report the loop guard settings and which PRs they currently hold.
@@ -245,6 +252,11 @@ func Collect(ctx context.Context, h Host, cfg Config, st *State) (Report, error)
 		labels[p.Number] = p.Labels
 	}
 	d := decider{cfg: cfg, st: st, now: cfg.Now()}
+	if cfg.Review != nil {
+		if r, rerr := cfg.Review.Report(ctx); rerr == nil {
+			d.review = &r
+		}
+	}
 	for _, r := range ur.Recommendations {
 		rep.recs[r.PR] = r
 		rep.Routes = append(rep.Routes, d.route(r, labels[r.PR]))
@@ -260,6 +272,8 @@ type decider struct {
 	cfg Config
 	st  *State
 	now time.Time
+	// review is the review gate read for this run, nil when unavailable.
+	review *review.Report
 }
 
 func (d *decider) route(rec unstick.Recommendation, labels []string) Route {
@@ -278,6 +292,9 @@ func (d *decider) route(rec unstick.Recommendation, labels []string) Route {
 	rt.Parked = slices.Contains(labels, ParkedLabel) || ps.Parked
 	if failed {
 		rt.Direction = DirToUnstick
+	}
+	if d.review != nil {
+		rt.Review = d.review.Status(rec.PR, rec.Evidence.HeadSHA).State.String()
 	}
 	switch {
 	case queued:
@@ -377,6 +394,15 @@ func (d *decider) touch(rt *Route, rec unstick.Recommendation, ps *PRState) {
 		rt.Action, rt.NotBefore = ActWait, &until
 		rt.Reason = act + " already done at this head, waiting for CI before trying again"
 		return
+	}
+	if act == ActUpdateBranch && d.review != nil {
+		// The queue merges heads onto its own base, so a branch update is not
+		// needed to land. It would supersede the review of the current head.
+		if e := d.review.Status(rec.PR, rec.Evidence.HeadSHA); e.State == review.Ready || !e.WaitingSince.IsZero() {
+			rt.Action = ActWait
+			rt.Reason = "branch update held: it would supersede the review of the current head (" + e.State.String() + ")"
+			return
+		}
 	}
 	rt.Action, rt.Reason = act, rec.Reason
 }
