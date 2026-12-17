@@ -63,9 +63,11 @@ var ErrDryRun = errors.New("github: dry run, write refused")
 
 // Forge is the GitHub adapter.
 type Forge struct {
-	c     Config
-	mu    sync.Mutex
-	until time.Time // do not call the API before this: the rate limit is spent
+	c              Config
+	mu             sync.Mutex
+	until          time.Time // do not call the API before this: the rate limit is spent
+	remaining      int       // last X-RateLimit-Remaining seen, valid when remainingKnown
+	remainingKnown bool
 }
 
 // New fills defaults.
@@ -131,6 +133,7 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	g.noteRateLimit(resp)
+	g.noteRemaining(resp)
 	if resp.StatusCode >= 300 {
 		msg := string(body)
 		if len(msg) > maxErrBody {
@@ -176,6 +179,29 @@ func (g *Forge) noteRateLimit(resp *http.Response) {
 		g.until = until
 	}
 	g.mu.Unlock()
+}
+
+func (g *Forge) noteRemaining(resp *http.Response) {
+	n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	g.remaining, g.remainingKnown = n, true
+	g.mu.Unlock()
+}
+
+// RateRemaining is the request budget GitHub reported on the latest response.
+func (g *Forge) RateRemaining() (int, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.remaining, g.remainingKnown
+}
+
+// Request is one REST call under /repos/OWNER/REPO, sharing the adapter's auth,
+// dry-run guard and rate-limit handling. It returns the HTTP status.
+func (g *Forge) Request(ctx context.Context, method, path string, in, out any) (int, error) {
+	return g.do(ctx, method, path, in, out)
 }
 
 func (g *Forge) waitRateLimit(ctx context.Context) error {

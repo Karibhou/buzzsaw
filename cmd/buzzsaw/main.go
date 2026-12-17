@@ -18,6 +18,7 @@ Commands:
   measure   measure CI cost and latency for a repository
   queue     run, shadow or report on the forge-neutral merge queue
   serve     serve measure, diagnose and size over HTTP
+  unstick   classify stuck PRs and plan paced, allowlisted unsticking
   size      size runners, nodes, cost and merge queue for a merge rate
   version   print the version
 
@@ -40,6 +41,8 @@ func run(args []string) int {
 		return runQueue(args[1:], os.Stdout, os.Stderr)
 	case "serve":
 		return runServe(args[1:], os.Stdout, os.Stderr)
+	case "unstick":
+		return runUnstick(args[1:], os.Stdout, os.Stderr)
 	case "size":
 		return runSize(args[1:], os.Stdout, os.Stderr)
 	case "measure":

@@ -79,6 +79,9 @@ const RateFloorEnv = "BUZZSAW_RATE_FLOOR"
 
 const defaultRateFloor = 100
 
+// RateFloor is the configured rate-limit floor.
+func RateFloor() int { return rateFloor() }
+
 func rateFloor() int {
 	if n, err := strconv.Atoi(os.Getenv(RateFloorEnv)); err == nil && n >= 0 {
 		return n

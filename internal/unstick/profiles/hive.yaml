@@ -1,0 +1,113 @@
+version: 1
+name: hive
+# Never block a merge: Prow-style tide, the probot DCO app, mobile screenshots.
+ignore_checks:
+  - '^tide$'
+  - '(?i)^dco$'
+  - '(?i)probot'
+  - '(?i)mobile-shots'
+merge:
+  method: squash
+  # Hive merges green PRs with admin squash, so behind and blocked still merge.
+  states: [clean, unstable, has_hooks, behind, blocked]
+  min_checks: 3
+apply:
+  allowed_actions: [update-branch, rerun-failed, merge]
+pr_rules:
+  - id: fork
+    match: {fork: true}
+    class: needs-human
+    action: skip
+    reason: fork PR, outsider review required
+  - id: hive-bot
+    match: {bot: true}
+    class: needs-human
+    action: skip
+    reason: pipeline-managed bot PR, its stage labels drive it
+  - id: draft
+    match: {draft: true}
+    class: needs-human
+    action: skip
+    reason: draft PR
+  - id: hold
+    match: {labels_any: [hold, do-not-merge/hold, needs-human]}
+    class: needs-human
+    action: skip
+    reason: a hold or needs-human label is set
+  - id: needs-rebase
+    match: {labels_any: [needs-rebase]}
+    class: conflict
+    action: comment
+    reason: labeled needs-rebase, only the author can resolve the conflict
+  - id: conflict
+    match: {mergeable_state: [dirty]}
+    class: conflict
+    action: comment
+    reason: merge conflict with the base branch, only the author can resolve it
+  - id: dockerfile-review
+    match: {files_any: ['**/Dockerfile', '**/Dockerfile.*', 'Dockerfile*']}
+    class: needs-human
+    action: skip
+    reason: green but touches a Dockerfile, held for maintainer review
+check_rules:
+  - id: docker-hub-pull
+    output_regex: '(?i)toomanyrequests|429 too many requests|unauthorized: incorrect username or password|failed to copy: httpReadSeeker|buildkit.*(pull|resolve)|error pulling image|registry-1\.docker\.io'
+    base: green
+    class: infra-stale
+    action: rerun-failed
+    confidence: 0.9
+    reason: "%s failed pulling from a registry (Docker Hub auth or 429) and passes on the base branch"
+  - id: docker-hub-corroborated
+    check_regex: '(?i)docker|build|image|buildkit'
+    base: green
+    min_failing_prs: 3
+    class: infra-stale
+    action: rerun-failed
+    confidence: 0.7
+    reason: "%s fails on several open PRs at once and passes on the base branch, so the cause is not these PRs"
+  - id: registry-outage-on-base
+    output_regex: '(?i)toomanyrequests|429 too many requests|unauthorized: incorrect username or password|registry-1\.docker\.io'
+    base: red
+    class: base-broken
+    action: skip
+    confidence: 0.85
+    reason: "%s fails the same way on the base branch, wait for the registry or credentials fix"
+  - id: runner-capability
+    output_regex: '(?i)no runner matching|runner has received a shutdown signal|lost communication with the server|requested labels'
+    class: infra-stale
+    action: rerun-failed
+    confidence: 0.75
+    reason: "%s lost or could not get a runner with the required capability"
+  - id: pr-type-title
+    check_regex: '(?i)^pr[ _-]?type'
+    class: own-trivial
+    action: fix-title
+    confidence: 0.95
+    proposal: Prefix the title with one of the type emojis (feature, bug fix, docs, proposal, breaking, other).
+    reason: "%s is red: the PR title has no type emoji"
+  - id: changelog-fragment
+    check_regex: '(?i)changelog|fragment'
+    class: own-trivial
+    action: comment
+    confidence: 0.8
+    proposal: Name the changelog fragment as the check output requires.
+    reason: "%s is red: changelog fragment name is wrong or missing"
+  - id: pr-template
+    check_regex: '(?i)pr[ _-]?template|pr[ _-]?description|pr[ _-]?checklist'
+    class: own-trivial
+    action: comment
+    confidence: 0.8
+    proposal: Fill the template fields the check names.
+    reason: "%s is red: PR template fields are missing"
+  - id: docs-rows
+    check_regex: '(?i)docs?[ _-]?(row|table|index|coverage)|doc-check'
+    class: own-trivial
+    action: comment
+    confidence: 0.75
+    proposal: Add the missing documentation rows the check lists.
+    reason: "%s is red: a documentation row is missing"
+default_failure:
+  class: real-failure
+  action: skip
+  confidence: 0.7
+  reason: "%s failed (test, build or coverage) and matches no known infrastructure or trivial signature"

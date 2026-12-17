@@ -754,6 +754,120 @@
         },
         "type": "object"
       },
+      "UnstickRecommendation": {
+        "properties": {
+          "class": {
+            "enum": [
+              "merge-ready",
+              "pending",
+              "infra-stale",
+              "own-trivial",
+              "real-failure",
+              "conflict",
+              "needs-human",
+              "base-broken",
+              "stale-branch",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "evidence": {
+            "description": "checks (name, conclusion, base_conclusion, failing_on_prs, rule), base {branch, sha}, head_sha, mergeable_state, rule, proposal, notes",
+            "type": "object"
+          },
+          "pr": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recommended_action": {
+            "enum": [
+              "update-branch",
+              "rerun-failed",
+              "fix-title",
+              "comment",
+              "merge",
+              "skip"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr",
+          "class",
+          "reason",
+          "recommended_action",
+          "confidence",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "UnstickReport": {
+        "properties": {
+          "base": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "sha": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "budget": {
+            "description": "max_calls, calls_used, cache_hits, stopped, rate_remaining",
+            "type": "object"
+          },
+          "forge": {
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "dry-run",
+              "apply"
+            ],
+            "type": "string"
+          },
+          "plan": {
+            "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]",
+            "type": "object"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/UnstickRecommendation"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "summary": {
+            "description": "total, classes, actions, merge_ready, unlockable, estimated_merges_unlocked (an estimate)",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "metric": {
         "additionalProperties": false,
         "properties": {
@@ -1055,6 +1169,56 @@
           }
         },
         "summary": "Size runners, nodes, cost and merge queue for a merge rate"
+      }
+    },
+    "/v1/unstick": {
+      "get": {
+        "description": "Deterministic, read-only. Classifies every open PR (infra-stale, own-trivial, real-failure, conflict, needs-human, base-broken, stale-branch, merge-ready, pending, unknown), recommends update-branch, rerun-failed, fix-title, comment, merge or skip, and plans paced batches. Results are cached for BUZZSAW_UNSTICK_TTL (default 2m). Nothing can be applied over HTTP; use `buzzsaw unstick --apply`.",
+        "operationId": "unstick",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "in": "query",
+            "name": "base",
+            "schema": {
+              "default": "main",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile",
+            "schema": {
+              "default": "default",
+              "enum": [
+                "default",
+                "hive"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnstickReport"
+                }
+              }
+            },
+            "description": "Unstick report"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Why open PRs are not merging, and the paced next action for each"
       }
     }
   }

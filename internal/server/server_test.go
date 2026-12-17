@@ -16,6 +16,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
+	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
 func fakeBackend(t *testing.T) Backend {
@@ -212,5 +213,32 @@ func TestPanelCacheDoesNotRetryFailedRefreshPerRequest(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("backend called %d times, want 1", got)
+	}
+}
+
+func TestUnstickEndpointCachesAndValidates(t *testing.T) {
+	var calls int
+	b := Backend{Unstick: func(_ context.Context, q UnstickQuery) (unstick.Report, error) {
+		calls++
+		return unstick.Report{SchemaVersion: unstick.SchemaVersion, Repo: q.Repo, Profile: q.Profile}, nil
+	}}
+	srv := httptest.NewServer(New(b))
+	defer srv.Close()
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(srv.URL + "/v1/unstick?repo=o/r&profile=hive")
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("status %v err %v", resp.StatusCode, err)
+		}
+		resp.Body.Close()
+	}
+	if calls != 1 {
+		t.Errorf("backend called %d times, want 1 (cached)", calls)
+	}
+	for _, u := range []string{"/v1/unstick", "/v1/unstick?repo=o/r&profile=../x"} {
+		resp, _ := http.Get(srv.URL + u)
+		if resp.StatusCode != 400 {
+			t.Errorf("%s: status %d, want 400", u, resp.StatusCode)
+		}
+		resp.Body.Close()
 	}
 }

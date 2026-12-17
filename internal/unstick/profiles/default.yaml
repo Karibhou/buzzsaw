@@ -1,0 +1,84 @@
+version: 1
+name: default
+# Checks that never block a merge and are never classified.
+ignore_checks: []
+merge:
+  method: squash
+  states: [clean, unstable, has_hooks]
+  min_checks: 1
+apply:
+  # The executor may do nothing outside this list.
+  allowed_actions: [update-branch, rerun-failed, merge]
+pr_rules:
+  - id: fork
+    match: {fork: true}
+    class: needs-human
+    action: skip
+    reason: fork PR, outsider review required
+  - id: bot
+    match: {bot: true}
+    class: needs-human
+    action: skip
+    reason: bot-managed PR, owned by its pipeline
+  - id: draft
+    match: {draft: true}
+    class: needs-human
+    action: skip
+    reason: draft PR
+  - id: hold
+    match: {labels_any: [hold, do-not-merge, do-not-merge/hold, needs-human]}
+    class: needs-human
+    action: skip
+    reason: a hold label is set
+  - id: conflict
+    match: {mergeable_state: [dirty]}
+    class: conflict
+    action: comment
+    reason: merge conflict with the base branch, only the author can resolve it
+check_rules:
+  - id: registry-rate-limit
+    output_regex: '(?i)toomanyrequests|429 too many requests|rate limit exceeded|unauthorized: incorrect username or password|error pulling image|failed to copy: httpReadSeeker'
+    base: green
+    class: infra-stale
+    action: rerun-failed
+    confidence: 0.85
+    reason: "%s failed with a registry or network signature and passes on the base branch"
+  - id: infra-outage-on-base
+    output_regex: '(?i)toomanyrequests|429 too many requests|unauthorized: incorrect username or password|error pulling image'
+    base: red
+    class: base-broken
+    action: skip
+    confidence: 0.8
+    reason: "%s fails on the base branch too, the cause is not fixed yet"
+  - id: runner-lost
+    output_regex: '(?i)runner has received a shutdown signal|lost communication with the server|no runner matching|runner is not available'
+    class: infra-stale
+    action: rerun-failed
+    confidence: 0.75
+    reason: "%s lost its runner"
+  - id: pr-title
+    check_regex: '(?i)(pr|pull request)[ _-]?(type|title)|semantic'
+    class: own-trivial
+    action: fix-title
+    confidence: 0.9
+    proposal: Start the PR title with an emoji prefix, for example a sparkles, bug, book, memo, warning or seedling emoji.
+    reason: "%s failed: the PR title does not follow the title convention"
+  - id: changelog
+    check_regex: '(?i)changelog|news fragment'
+    class: own-trivial
+    action: comment
+    confidence: 0.8
+    proposal: Add or rename the changelog fragment as the check output describes.
+    reason: "%s failed: changelog fragment missing or misnamed"
+  - id: template
+    check_regex: '(?i)pr[ _-]?template|description|checklist'
+    class: own-trivial
+    action: comment
+    confidence: 0.75
+    proposal: Fill the missing PR template fields named in the check output.
+    reason: "%s failed: PR template fields are incomplete"
+default_failure:
+  class: real-failure
+  action: skip
+  confidence: 0.7
+  reason: "%s failed and matches no known infrastructure or trivial signature"

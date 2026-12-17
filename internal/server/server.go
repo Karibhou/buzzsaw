@@ -15,6 +15,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/size"
+	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
 const (
@@ -30,6 +31,7 @@ type Backend struct {
 	Measure  func(ctx context.Context, s app.Source) (measure.Report, error)
 	Diagnose func(ctx context.Context, s app.Source, o diagnose.Options) (diagnose.Diagnosis, error)
 	Panel    func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error)
+	Unstick  func(ctx context.Context, q UnstickQuery) (unstick.Report, error)
 }
 
 // LiveBackend uses the real GitHub adapter. cacheDir may be empty.
@@ -45,6 +47,7 @@ func LiveBackend(cacheDir string, noCache bool) Backend {
 		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
 			return app.Panel(ctx, with(s), time.Now().UTC(), o)
 		},
+		Unstick: liveUnstick(cacheDir, noCache),
 	}
 }
 
@@ -54,6 +57,7 @@ func New(b Backend, opts ...Option) http.Handler {
 	for _, o := range opts {
 		o(&pc)
 	}
+	uc := &unstickCache{ttl: unstick.TTL()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
@@ -130,6 +134,28 @@ func New(b Backend, opts ...Option) http.Handler {
 		defer cancel()
 		p, err := b.Panel(ctx, src, opts)
 		respond(w, p, err)
+	})
+	mux.HandleFunc("GET /v1/unstick", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		uq := UnstickQuery{Repo: q.Get("repo"), Base: q.Get("base"), Profile: q.Get("profile")}
+		if uq.Repo == "" {
+			fail(w, http.StatusBadRequest, fmt.Errorf("repo is required"))
+			return
+		}
+		if uq.Base == "" {
+			uq.Base = "main"
+		}
+		if uq.Profile == "" {
+			uq.Profile = "default"
+		}
+		if _, err := unstick.LoadProfile(uq.Profile); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		rep, err := uc.get(ctx, b, uq)
+		respond(w, rep, err)
 	})
 	mux.HandleFunc("GET /v1/size", func(w http.ResponseWriter, r *http.Request) {
 		p, tier, err := sizeParams(r.URL.Query())
