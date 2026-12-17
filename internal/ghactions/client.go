@@ -106,6 +106,11 @@ func (c *Client) throttle(ctx context.Context) error {
 }
 
 func (c *Client) observe(resp *http.Response) {
+	// Search and other resources have their own small budgets; tracking them
+	// here would make every core call wait for a reset it does not need.
+	if res := resp.Header.Get("X-RateLimit-Resource"); res != "" && res != "core" {
+		return
+	}
 	rem, err1 := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
 	reset, err2 := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
 	if err1 != nil || err2 != nil {

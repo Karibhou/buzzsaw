@@ -243,23 +243,31 @@ func TestListRunsJobBudget(t *testing.T) {
 	}
 }
 
-func TestClientWaitsWhenRateLimitLow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-RateLimit-Remaining", "5")
-		w.Header().Set("X-RateLimit-Reset", "1030")
-		fmt.Fprint(w, `{"ok":true}`)
-	}))
-	defer srv.Close()
-	var slept []time.Duration
-	c := newTestClient(srv, &slept)
-	c.RateFloor = 10
-	var out struct{ OK bool }
-	for i := 0; i < 2; i++ {
-		if err := c.Get(context.Background(), "x", &out); err != nil {
-			t.Fatal(err)
+func TestClientRateLimitBuckets(t *testing.T) {
+	for _, tc := range []struct {
+		resource string
+		sleeps   int
+	}{{"", 1}, {"core", 1}, {"search", 0}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.resource != "" {
+				w.Header().Set("X-RateLimit-Resource", tc.resource)
+			}
+			w.Header().Set("X-RateLimit-Remaining", "5")
+			w.Header().Set("X-RateLimit-Reset", "1030")
+			fmt.Fprint(w, `{"ok":true}`)
+		}))
+		var slept []time.Duration
+		c := newTestClient(srv, &slept)
+		c.RateFloor = 10
+		var out struct{ OK bool }
+		for i := 0; i < 2; i++ {
+			if err := c.Get(context.Background(), "x", &out); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if len(slept) != 1 || slept[0] != 30*time.Second+rateLimitSlack {
-		t.Fatalf("slept=%v", slept)
+		srv.Close()
+		if len(slept) != tc.sleeps || (tc.sleeps == 1 && slept[0] != 30*time.Second+rateLimitSlack) {
+			t.Errorf("resource %q: slept=%v, want %d sleeps (search has its own budget)", tc.resource, slept, tc.sleeps)
+		}
 	}
 }
