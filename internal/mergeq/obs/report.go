@@ -123,6 +123,7 @@ func Summarize(events []Event, variant string, ciMinutes float64) Summary {
 }
 
 // Percentile is the nearest-rank percentile; zero for no samples.
+// Rule: one-based rank ceil(n*p/100), so p50 of 4 samples is the 2nd value.
 func Percentile(d []time.Duration, p int) time.Duration {
 	if len(d) == 0 {
 		return 0

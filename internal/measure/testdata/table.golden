@@ -20,3 +20,5 @@ Top jobs by minutes per head:
   8.0   tests / unit (2)  (n=5, p50 10.0 m, p90 10.0 m, fail 0.0%)
   2.4   docker / build    (n=2, p50 6.0 m, p90 6.0 m, fail 0.0%)
   2.4   tests / lint      (n=6, p50 2.0 m, p90 2.0 m, fail 0.0%)
+
+Percentiles (p50, p90) use index int(n*p) on sorted samples, so p50 of 4 samples is the 3rd value.

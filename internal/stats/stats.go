@@ -8,6 +8,7 @@ import (
 
 // Percentile returns the nearest-rank style percentile (p in 0..1) of xs
 // using index int(n*p), matching the original measure.py. xs is not modified.
+// Rule: zero-based index int(n*p), so p50 of 4 samples is the 3rd value.
 func Percentile(xs []float64, p float64) float64 {
 	if len(xs) == 0 {
 		return 0

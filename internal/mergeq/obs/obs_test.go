@@ -39,3 +39,24 @@ func TestRecorderAndSummary(t *testing.T) {
 		t.Fatalf("time to merge must include CI: %v", s.TTMp50)
 	}
 }
+
+func TestPercentileRule(t *testing.T) {
+	four := []time.Duration{40 * time.Second, 10 * time.Second, 30 * time.Second, 20 * time.Second}
+	tests := []struct {
+		name string
+		d    []time.Duration
+		p    int
+		want time.Duration
+	}{
+		{"p50 of 4 is the 2nd value", four, 50, 20 * time.Second},
+		{"p90 of 4 is the 4th value", four, 90, 40 * time.Second},
+		{"empty is zero", nil, 50, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Percentile(tc.d, tc.p); got != tc.want {
+				t.Fatalf("Percentile(%v, %d) = %v, want %v", tc.d, tc.p, got, tc.want)
+			}
+		})
+	}
+}

@@ -285,6 +285,7 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 		sums = append(sums, obs.Summarize(evs, v, *ciMin))
 	}
 	fmt.Fprint(stdout, obs.Markdown(sums))
+	fmt.Fprintln(stdout, "\nPercentiles (TTM p50, p90) use rank ceil(n*p/100) on sorted samples, so p50 of 4 samples is the 2nd value.")
 	if *repo == "" || len(evs) == 0 {
 		return 0
 	}
