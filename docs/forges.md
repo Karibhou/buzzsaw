@@ -42,7 +42,7 @@ CI status is the newest non-cancelled pipeline for the commit. If CI only runs f
 
 ## CI triggers
 
-Most CI starts on push to the temporary branch. Where it does not, `internal/mergeq/citrigger` offers `GitHubActions` (workflow dispatch), `GitLab` (pipelines API; the pipeline gets `BUZZSAW_SHA`, `BUZZSAW_BASE`, `BUZZSAW_PRS`), `Webhook` and a `Tekton` stub (native Tekton is not built; point `Webhook` at an EventListener or use Pipelines as Code).
+Most CI starts on push to the temporary branch. Where it does not, select a trigger with `buzzsaw queue run -trigger github-actions|gitlab|tekton|webhook`. Recipes, flags and the status contract are in [ci-triggers.md](ci-triggers.md).
 
 ## Limits
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
@@ -58,6 +59,7 @@ func runQueue(args []string, stdout, stderr io.Writer) int {
 type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
 	exclude                                                                                string
+	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
 	allowForks                                                                             bool
 	batch, depth                                                                           int
 	poll, maxWait, duration                                                                time.Duration
@@ -76,6 +78,11 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.holds, "hold-labels", "hold", "comma list of labels that hold a PR")
 	fs.StringVar(&q.prefix, "ref-prefix", "buzzsaw/queue", "temporary branch prefix")
 	fs.StringVar(&q.exclude, "exclude-branches", "sync/,topup/", "GitHub: comma list of head branch prefixes never queued (forward-merge PRs); empty disables")
+	fs.StringVar(&q.trigger, "trigger", citrigger.KindNoop, "how CI is told to build a temp branch: "+strings.Join(citrigger.Kinds(), ", ")+" (noop relies on push-triggered CI)")
+	fs.StringVar(&q.triggerURL, "trigger-url", "", "webhook or Tekton EventListener URL")
+	fs.StringVar(&q.triggerSecretEnv, "trigger-secret-env", "", "environment variable holding the HMAC secret for webhook and tekton")
+	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the token for github-actions, gitlab or a tekton bearer token (default: the forge token)")
+	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
 	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
@@ -102,6 +109,22 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
 		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
+}
+
+func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
+	tok := os.Getenv(forges.DefaultTokenEnv(q.forgeName))
+	if q.tokenEnv != "" {
+		tok = os.Getenv(q.tokenEnv)
+	}
+	if q.triggerTokenEnv != "" {
+		tok = os.Getenv(q.triggerTokenEnv)
+	}
+	var secret string
+	if q.triggerSecretEnv != "" {
+		secret = os.Getenv(q.triggerSecretEnv)
+	}
+	return citrigger.Open(citrigger.Options{Kind: q.trigger, Repo: q.repo, URL: q.triggerURL, Secret: secret,
+		Token: tok, Workflow: q.triggerWorkflow, APIURL: q.apiURL})
 }
 
 func (q *queueFlags) adapter(dry bool) (forge.Forge, error) { return forges.Open(q.options(dry)) }
@@ -183,6 +206,11 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
 	}
+	trig, err := qf.openTrigger()
+	if err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 2
+	}
 	w, closeFn, err := openEvents(qf.events, stdout)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
@@ -191,7 +219,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	defer closeFn()
 	rec := obs.NewRecorder(f, w, "live")
 	q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: qf.batch, Depth: qf.depth, MaxWait: qf.maxWait,
-		RefPrefix: qf.prefix, Now: time.Now})
+		RefPrefix: qf.prefix, Now: time.Now, Trigger: trig})
 	ctx, stop := signalContext()
 	defer stop()
 	ctx, cancel := withDuration(ctx, qf.duration)

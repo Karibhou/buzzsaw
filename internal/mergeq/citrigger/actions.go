@@ -78,13 +78,3 @@ func (g GitHubActions) Trigger(ctx context.Context, t Target) error {
 	}
 	return nil
 }
-
-// ErrNotImplemented marks a Trigger that is documented but not built yet.
-var ErrNotImplemented = errors.New("citrigger: not implemented")
-
-// Tekton is a placeholder for a native Tekton integration. Until it exists,
-// point Webhook at a Tekton EventListener, or rely on Pipelines as Code, which
-// starts on push to the temporary branch (use Noop).
-type Tekton struct{}
-
-func (Tekton) Trigger(context.Context, Target) error { return ErrNotImplemented }

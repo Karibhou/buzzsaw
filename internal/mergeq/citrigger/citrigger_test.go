@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,7 +75,5 @@ func TestTriggerImplementations(t *testing.T) {
 	var _ citrigger.Trigger = citrigger.Noop{}
 	var _ citrigger.Trigger = citrigger.Webhook{}
 	var _ citrigger.Trigger = citrigger.GitHubActions{}
-	if err := (citrigger.Tekton{}).Trigger(context.Background(), citrigger.Target{}); !errors.Is(err, citrigger.ErrNotImplemented) {
-		t.Fatalf("Tekton stub must report ErrNotImplemented, got %v", err)
-	}
+	var _ citrigger.Trigger = citrigger.Tekton{}
 }

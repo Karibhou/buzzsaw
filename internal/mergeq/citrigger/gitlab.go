@@ -54,6 +54,10 @@ func (g GitLab) Trigger(ctx context.Context, t Target) error {
 	api := restclient.Client{BaseURL: strings.TrimRight(base, "/") + "/projects/" + url.PathEscape(g.Project),
 		HeaderName: "PRIVATE-TOKEN", HeaderVal: g.Token, HTTP: c}
 	if _, err := api.Do(ctx, http.MethodPost, "/pipeline", body, nil); err != nil {
+		if code := restclient.Status(err); code != 0 {
+			// The response body is dropped so a host that echoes credentials cannot leak them into logs.
+			return fmt.Errorf("citrigger: gitlab pipeline create returned HTTP %d", code)
+		}
 		return fmt.Errorf("citrigger: gitlab pipeline create: %w", err)
 	}
 	return nil

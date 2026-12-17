@@ -107,9 +107,11 @@ Actions on `buzzsaw/queue/**`, GitLab CI, Forgejo Actions, Tekton Pipelines as C
 temp commit; adapters read it with `RefStatus`.
 
 Also provided: `GitHubActions` (workflow_dispatch on the temp ref with `sha`, `base`
-and `prs` inputs, for workflows that pushes by `GITHUB_TOKEN` cannot start) and `Tekton`,
-a stub returning `ErrNotImplemented`. Until a native Tekton trigger lands, use `Webhook`
-against an EventListener, or `Noop` with Pipelines as Code. GitLab pipeline trigger is open.
+and `prs` inputs, for workflows that pushes by `GITHUB_TOKEN` cannot start), `GitLab`
+(pipelines API) and `Tekton` (POST to a Tekton Triggers EventListener, signed for the
+stock github interceptor). `citrigger.Open` and `buzzsaw queue run -trigger KIND` select
+one. All HTTP triggers share one conformance test. Recipes, the status contract and what
+is and is not proven live are in `docs/ci-triggers.md`.
 
 ### 5. Conformance suite (`internal/mergeq/forgetest`)
 

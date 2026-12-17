@@ -47,6 +47,9 @@ type Webhook struct {
 }
 
 func (w Webhook) Trigger(ctx context.Context, t Target) error {
+	if t.PRs == nil {
+		t.PRs = []int{}
+	}
 	body, err := json.Marshal(t)
 	if err != nil {
 		return err
