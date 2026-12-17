@@ -87,7 +87,7 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.trigger, "trigger", citrigger.KindNoop, "how CI is told to build a temp branch: "+strings.Join(citrigger.Kinds(), ", ")+" (noop relies on push-triggered CI)")
 	fs.StringVar(&q.triggerURL, "trigger-url", "", "webhook or Tekton EventListener URL")
 	fs.StringVar(&q.triggerSecretEnv, "trigger-secret-env", "", "environment variable holding the HMAC secret for webhook and tekton")
-	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the token for github-actions, gitlab or a tekton bearer token (default: the forge token)")
+	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the trigger token (github-actions or gitlab API token, default the forge token; tekton bearer token, no default: the forge token is never sent to an EventListener)")
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch and -depth override it; see docs/design-merge-queue.md for what is simulated")
@@ -207,9 +207,17 @@ func serveMetrics(ctx context.Context, addr string, q *mergeq.Queue, stderr io.W
 }
 
 func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
-	tok := os.Getenv(forges.DefaultTokenEnv(q.forgeName))
-	if q.tokenEnv != "" {
-		tok = os.Getenv(q.tokenEnv)
+	// The forge token must never default into a Tekton trigger: Tekton sends
+	// it as a bearer token to the EventListener URL, which is not the forge
+	// and may not even be HTTPS. github-actions and gitlab are forge API
+	// callers, so they keep the forge-token default; Tekton requires an
+	// explicit -trigger-token-env.
+	var tok string
+	if q.trigger != citrigger.KindTekton {
+		tok = os.Getenv(forges.DefaultTokenEnv(q.forgeName))
+		if q.tokenEnv != "" {
+			tok = os.Getenv(q.tokenEnv)
+		}
 	}
 	if q.triggerTokenEnv != "" {
 		tok = os.Getenv(q.triggerTokenEnv)
