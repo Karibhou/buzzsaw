@@ -59,11 +59,21 @@ type Partitioned struct {
 	queues []*Queue
 }
 
-// NewPartitioned builds a queue per lane from cfg; cfg.Base is replaced by the
-// lane base and cfg.RefPrefix gains the lane name.
+// NewPartitioned builds a queue per lane from cfg over one shared forge;
+// cfg.Base is replaced by the lane base and cfg.RefPrefix gains the lane name.
 func NewPartitioned(f forge.Forge, route Router, lanes []Lane, cfg Config) (*Partitioned, error) {
+	return NewPartitionedFunc(func(Lane) forge.Forge { return f }, route, lanes, cfg)
+}
+
+// NewPartitionedFunc is NewPartitioned with a forge per lane, so a caller can
+// wrap each lane differently, for example an event recorder naming the lane.
+// The factory is called once per lane, in lane order.
+func NewPartitionedFunc(forgeFor func(Lane) forge.Forge, route Router, lanes []Lane, cfg Config) (*Partitioned, error) {
 	if len(lanes) == 0 || route == nil {
 		return nil, errors.New("mergeq: partitioned queue needs lanes and a router")
+	}
+	if forgeFor == nil {
+		return nil, errors.New("mergeq: partitioned queue needs a forge per lane")
 	}
 	seen := map[string]bool{}
 	p := &Partitioned{lanes: lanes}
@@ -79,7 +89,7 @@ func NewPartitioned(f forge.Forge, route Router, lanes []Lane, cfg Config) (*Par
 		lc := cfg
 		lc.Base = l.Base
 		lc.RefPrefix = prefix + "/" + l.Name
-		p.queues = append(p.queues, New(laneForge{Forge: f, lane: l.Name, base: l.Base, route: route}, lc))
+		p.queues = append(p.queues, New(laneForge{Forge: forgeFor(l), lane: l.Name, base: l.Base, route: route}, lc))
 	}
 	return p, nil
 }

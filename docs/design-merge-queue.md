@@ -137,19 +137,24 @@ containerised Forgejo and Gitea in CI, a live GitLab, and write-path conformance
 
 ### 6. Tiers (per `buzzsaw-plan`)
 
-Tiers are config presets (`-tier NAME`, `mergeq.TierByName`); explicit `-batch` and `-depth` override them.
+Tiers are config presets (`-tier NAME`, `mergeq.TierByName`); explicit `-batch`, `-depth` and `-lanes` override them.
 Every number below is **simulated** on the fake forge. Nothing at 1M or 5M has been run against a real host.
 
 | Preset | Offered load | Shape | Status |
 |---|---|---|---|
 | `250k` | 28.5/hr avg, 86/hr peak | one lane, B=6, D=5 | simulated 80/hr at 1% bad; usable live |
 | `1m` | 114 avg, 342 peak | one lane, B=8, D=11 | simulated; holds 342/hr only at about 0% post-CI failures, so not a 1M answer |
-| `1m-lanes` | 342 peak | 4 lanes of the 250k preset, split by PR number | simulated; keeps up at 1% bad, falls behind at 3%; library only (`NewPartitioned`) |
-| `5m` | 571 avg, 1,712 peak | 20 lanes of the 250k preset | simulated; keeps up at 1% bad, falls behind at 3%; library only |
+| `1m-lanes` | 342 peak | 4 lanes of the 250k preset, split by PR number | simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 1m-lanes`, or any count with `-lanes N`) |
+| `5m` | 571 avg, 1,712 peak | 20 lanes of the 250k preset | simulated; keeps up at 1% bad, falls behind at 3%; runs live on lane branches (`-tier 5m`, or any count with `-lanes N`) |
 
 Lane limits: routing is by PR number only (path or CODEOWNERS routing needs file lists the forge contract lacks).
 There is no integration lane that merges lane branches into the trunk, so lanes model throughput, not a complete 5M design.
 Each lane gets its own base and temp-ref prefix (`<prefix>/<lane>`).
+`buzzsaw queue run` names lane i's landing branch `<base>-lane-<i>` (the dash keeps the ref outside the trunk branch's
+namespace: git cannot store `refs/heads/main/lane-0` next to an existing `refs/heads/main`) and refuses to start until
+the operator has created those branches at the trunk tip (for example `git push origin main:refs/heads/main-lane-0`).
+PRs must target the lane branch they route to. Lane runs share one event log (the lane is the variant, so
+`queue report` summarises each lane) and one metrics endpoint (every sample carries a `lane` label).
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-metrics-addr` (Prometheus text at `/metrics`).
@@ -191,12 +196,13 @@ Parallel bisect and adaptive batch did not help at 342/hr. Stacked speculation m
 ## Running it
 
 ```
-buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
+buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-lanes N] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
 buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -admit-labels lgtm,approved -variants 6:5:0,1:4:0,6:5:0.02 -ci-wall 12m -events shadow.jsonl
 buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
 ```
 
 * `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
+* with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and nothing merges lane branches into the trunk.
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 

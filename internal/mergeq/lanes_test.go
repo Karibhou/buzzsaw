@@ -1,0 +1,109 @@
+package mergeq_test
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+)
+
+// listRecorder counts the ListQueued calls a lane's forge wrapper sees.
+type listRecorder struct {
+	forge.Forge
+	bases []string
+}
+
+func (l *listRecorder) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
+	l.bases = append(l.bases, base)
+	return l.Forge.ListQueued(ctx, base)
+}
+
+// laneSetup builds a fake host with n lane branches at the trunk tip.
+func laneSetup(n int) (*fake.Forge, *clock, []mergeq.Lane) {
+	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	f := fake.New(base, c.now, ciDelay)
+	root, _ := f.BaseTip(context.Background(), base)
+	var defs []mergeq.Lane
+	for i := 0; i < n; i++ {
+		name := mergeq.LaneName(i)
+		f.CreateRef(name, root)
+		defs = append(defs, mergeq.Lane{Name: name, Base: name})
+	}
+	return f, c, defs
+}
+
+func TestNewPartitionedFuncWrapsEachLaneWithItsOwnForge(t *testing.T) {
+	const n = 3
+	f, c, defs := laneSetup(n)
+	wrappers := map[string]*listRecorder{}
+	for _, d := range defs {
+		wrappers[d.Name] = &listRecorder{Forge: f}
+	}
+	cfg := mergeq.Config{BatchSize: 2, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	p, err := mergeq.NewPartitionedFunc(func(l mergeq.Lane) forge.Forge { return wrappers[l.Name] },
+		mergeq.ByNumber(n), defs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, w := range wrappers {
+		if len(w.bases) != 1 || w.bases[0] != name {
+			t.Errorf("lane %s saw ListQueued on %v, want its own base exactly once", name, w.bases)
+		}
+	}
+	if _, err := mergeq.NewPartitionedFunc(nil, mergeq.ByNumber(2),
+		[]mergeq.Lane{{Name: "a", Base: "x"}}, mergeq.Config{}); err == nil {
+		t.Fatal("a nil forge factory must be rejected")
+	}
+}
+
+func TestPartitionedPrometheusLabelsEachLaneOncePerFamily(t *testing.T) {
+	const n = 2
+	f, c, defs := laneSetup(n)
+	cfg := mergeq.Config{BatchSize: 2, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	p, err := mergeq.NewPartitioned(f, mergeq.ByNumber(n), defs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PR 1 routes to lane-1, PR 2 to lane-0; each lane gets one member.
+	f.AddPR(1, defs[1].Base, map[string]string{"a": "1"}, 0)
+	f.AddPR(2, defs[0].Base, map[string]string{"b": "1"}, 0)
+	f.Enqueue(1)
+	f.Enqueue(2)
+	for end := c.t.Add(time.Hour); c.t.Before(end); c.t = c.t.Add(tick) {
+		if err := p.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pr := range []int{1, 2} {
+		if !f.Merged(pr, defs[pr%n].Base) {
+			t.Fatalf("PR %d not merged on its lane", pr)
+		}
+	}
+	var buf bytes.Buffer
+	p.WritePrometheus(&buf)
+	out := buf.String()
+	for _, want := range []string{
+		`buzzsaw_queue_landed_total{lane="lane-0"} 1`,
+		`buzzsaw_queue_landed_total{lane="lane-1"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, "# HELP buzzsaw_queue_landed_total"); got != 1 {
+		t.Errorf("landed_total documented %d times, want 1 (one family):\n%s", got, out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "buzzsaw_queue_landed_total ") {
+			t.Errorf("unlabelled sample must not appear when lanes run: %q", line)
+		}
+	}
+}

@@ -67,7 +67,7 @@ type queueFlags struct {
 	allowForks, adaptive, parallel                                                         bool
 	tier, metricsAddr, appKeyFile                                                          string
 	appID, appInstall                                                                      int64
-	batch, depth, minBatch                                                                 int
+	batch, depth, minBatch, lanes                                                          int
 	poll, maxWait, duration                                                                time.Duration
 }
 
@@ -90,7 +90,8 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.triggerTokenEnv, "trigger-token-env", "", "environment variable holding the trigger token (github-actions or gitlab API token, default the forge token; tekton bearer token, no default: the forge token is never sent to an EventListener)")
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
-	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch and -depth override it; see docs/design-merge-queue.md for what is simulated")
+	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch, -depth and -lanes override it; see docs/design-merge-queue.md for what is simulated")
+	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; nothing merges lane branches into the trunk")
 	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
@@ -160,19 +161,22 @@ func (q *queueFlags) options(dry bool) forges.Options {
 		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
 }
 
-// queueConfig applies -tier, then explicit -batch and -depth, then the tuning flags.
-func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (mergeq.Config, error) {
+// queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
+// tuning flags. It returns the lane count and the resolved tier, nil when no
+// -tier was given.
+func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (mergeq.Config, int, *mergeq.Tier, error) {
 	cfg := mergeq.Config{Base: q.base, BatchSize: q.batch, Depth: q.depth, MaxWait: q.maxWait, RefPrefix: q.prefix,
 		Now: time.Now, Trigger: trig, AdaptiveBatch: q.adaptive, MinBatch: q.minBatch, ParallelBisect: q.parallel}
+	lanes := q.lanes
+	if lanes < 1 {
+		return cfg, 0, nil, fmt.Errorf("-lanes must be at least 1, got %d", lanes)
+	}
 	if q.tier == "" {
-		return cfg, nil
+		return cfg, lanes, nil, nil
 	}
 	t, err := mergeq.TierByName(q.tier)
 	if err != nil {
-		return cfg, err
-	}
-	if !t.LivePossible {
-		return cfg, fmt.Errorf("tier %s cannot run live: %s", t.Name, t.Status)
+		return cfg, lanes, nil, err
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -184,15 +188,19 @@ func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (merg
 	if set["depth"] {
 		cfg.Depth = d
 	}
-	return cfg, nil
+	if !set["lanes"] {
+		lanes = t.Lanes // the tier's lane count unless -lanes was set explicitly
+	}
+	return cfg, lanes, &t, nil
 }
 
-// serveMetrics exposes the queue's counters until ctx ends.
-func serveMetrics(ctx context.Context, addr string, q *mergeq.Queue, stderr io.Writer) {
+// serveMetrics exposes the queue's counters until ctx ends; write renders the
+// exposition, for one queue or one endpoint shared by lanes.
+func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stderr io.Writer) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		q.Snapshot().WritePrometheus(w, "")
+		write(w)
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
 	go func() {
@@ -304,6 +312,54 @@ func withDuration(ctx context.Context, d time.Duration) (context.Context, contex
 	return context.WithCancel(ctx)
 }
 
+// laneDefs names lane i's landing branch BASE-lane-i. The dash keeps the ref
+// outside BASE's namespace: git cannot store refs/heads/BASE-lane-0 under a
+// branch refs/heads/BASE, so a slash would collide with the trunk branch.
+func laneDefs(base string, n int) []mergeq.Lane {
+	defs := make([]mergeq.Lane, n)
+	for i := range defs {
+		defs[i] = mergeq.Lane{Name: mergeq.LaneName(i), Base: base + "-" + mergeq.LaneName(i)}
+	}
+	return defs
+}
+
+// checkLaneBases fails fast when a lane's landing branch does not exist. The
+// operator creates the lane branches at the trunk tip; buzzsaw never merges
+// them into the trunk, because the integration lane is not built.
+func checkLaneBases(ctx context.Context, f forge.Forge, trunk string, defs []mergeq.Lane) error {
+	for _, d := range defs {
+		if _, err := f.BaseTip(ctx, d.Base); err != nil {
+			return fmt.Errorf("cannot read lane branch %s (%v); if it does not exist, create it at the trunk tip first, for example: git push origin %s:refs/heads/%s; PRs merged by a lane land on its lane branch, and nothing merges lane branches into %s",
+				d.Base, err, trunk, d.Base, trunk)
+		}
+	}
+	return nil
+}
+
+// startLanes runs one queue per lane until ctx ends. Each lane's events carry
+// the lane name as the variant, so one event log and one report cover every
+// lane. The returned function waits for the lanes to stop.
+func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg mergeq.Config, w io.Writer, poll time.Duration, stderr io.Writer) (*mergeq.Partitioned, func(), error) {
+	recs := make(map[string]*obs.Recorder, len(defs))
+	for _, d := range defs {
+		recs[d.Name] = obs.NewRecorder(f, w, d.Name)
+	}
+	p, err := mergeq.NewPartitionedFunc(func(l mergeq.Lane) forge.Forge { return recs[l.Name] },
+		mergeq.ByNumber(len(defs)), defs, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	var wg sync.WaitGroup
+	for i, d := range defs {
+		wg.Add(1)
+		go func(i int, rec *obs.Recorder) {
+			defer wg.Done()
+			loop(ctx, p.Queue(i), rec, poll, stderr)
+		}(i, recs[d.Name])
+	}
+	return p, wg.Wait, nil
+}
+
 func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("queue run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -328,19 +384,39 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer closeFn()
-	rec := obs.NewRecorder(f, w, "live")
-	cfg, err := qf.queueConfig(fs, trig)
+	cfg, lanes, tier, err := qf.queueConfig(fs, trig)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
 	}
-	q := mergeq.New(rec, cfg)
+	if tier != nil {
+		fmt.Fprintf(stderr, "queue run: tier %s: %s\n", tier.Name, tier.Status)
+	}
 	ctx, stop := signalContext()
 	defer stop()
 	ctx, cancel := withDuration(ctx, qf.duration)
 	defer cancel()
+	if lanes > 1 {
+		defs := laneDefs(qf.base, lanes)
+		if err := checkLaneBases(ctx, f, qf.base, defs); err != nil {
+			fmt.Fprintln(stderr, "queue run:", err)
+			return 2
+		}
+		p, wait, err := startLanes(ctx, f, defs, cfg, w, qf.poll, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, "queue run:", err)
+			return 2
+		}
+		if qf.metricsAddr != "" {
+			serveMetrics(ctx, qf.metricsAddr, p.WritePrometheus, stderr)
+		}
+		wait()
+		return 0
+	}
+	rec := obs.NewRecorder(f, w, "live")
+	q := mergeq.New(rec, cfg)
 	if qf.metricsAddr != "" {
-		serveMetrics(ctx, qf.metricsAddr, q, stderr)
+		serveMetrics(ctx, qf.metricsAddr, func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, stderr)
 	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0

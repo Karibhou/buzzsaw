@@ -28,29 +28,67 @@ func (q *Queue) Snapshot() Snapshot {
 	return s
 }
 
+// family is one metric of the queue exposition.
+type family struct {
+	name string
+	kind string
+	help string
+	val  func(Snapshot) float64
+}
+
+// families lists every metric in exposition order.
+var families = []family{
+	{"builds_total", "counter", "Temporary commits created (one CI build each).", func(s Snapshot) float64 { return float64(s.Stats.BatchesBuilt) }},
+	{"landed_total", "counter", "PRs merged.", func(s Snapshot) float64 { return float64(s.Stats.Landed) }},
+	{"ejected_total", "counter", "PRs removed from the queue.", func(s Snapshot) float64 { return float64(s.Stats.Ejected) }},
+	{"bisects_total", "counter", "Red multi-member batches split.", func(s Snapshot) float64 { return float64(s.Stats.Bisects) }},
+	{"red_batches_total", "counter", "Builds that finished red.", func(s Snapshot) float64 { return float64(s.Stats.RedBatches) }},
+	{"green_batches_total", "counter", "Builds that finished green and landed.", func(s Snapshot) float64 { return float64(s.Stats.GreenBatches) }},
+	{"invalidations_total", "counter", "Batches discarded because inputs changed.", func(s Snapshot) float64 { return float64(s.Stats.Invalidations) }},
+	{"base_moved_total", "counter", "Times the base moved under a batch.", func(s Snapshot) float64 { return float64(s.Stats.BaseMovedCount) }},
+	{"orphans_removed_total", "counter", "Temporary branches from an earlier run deleted at start.", func(s Snapshot) float64 { return float64(s.Stats.OrphansRemoved) }},
+	{"in_flight", "gauge", "Batches building now.", func(s Snapshot) float64 { return float64(s.InFlight) }},
+	{"queued", "gauge", "Admitted PRs not held.", func(s Snapshot) float64 { return float64(s.Queued) }},
+	{"held", "gauge", "Admitted PRs on hold.", func(s Snapshot) float64 { return float64(s.Held) }},
+	{"batch_target", "gauge", "Batch size the queue builds now.", func(s Snapshot) float64 { return float64(s.BatchTarget) }},
+	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
+}
+
+// labelled is one snapshot with the lane it came from; an empty lane means a
+// queue that runs alone and needs no label.
+type labelled struct {
+	lane string
+	snap Snapshot
+}
+
+// writeFamilies states each metric family once and writes one sample per
+// snapshot, so several queues can share one endpoint.
+func writeFamilies(w io.Writer, snaps []labelled) {
+	for _, f := range families {
+		fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\n", f.name, f.help, f.name, f.kind)
+		for _, s := range snaps {
+			lbl := ""
+			if s.lane != "" {
+				lbl = fmt.Sprintf(`{lane=%q}`, s.lane)
+			}
+			fmt.Fprintf(w, "buzzsaw_queue_%s%s %g\n", f.name, lbl, f.val(s.snap))
+		}
+	}
+}
+
 // WritePrometheus writes the snapshot in the Prometheus text format. lane, when
 // set, becomes a label so several queues can share one endpoint.
 func (s Snapshot) WritePrometheus(w io.Writer, lane string) {
-	lbl := ""
-	if lane != "" {
-		lbl = fmt.Sprintf(`{lane=%q}`, lane)
+	writeFamilies(w, []labelled{{lane: lane, snap: s}})
+}
+
+// WritePrometheus writes every lane's snapshot in the Prometheus text format,
+// each metric family documented once and one sample per lane, in lane order
+// (a lexicographic sort would put lane-10 before lane-2).
+func (p *Partitioned) WritePrometheus(w io.Writer) {
+	snaps := make([]labelled, len(p.lanes))
+	for i, l := range p.lanes {
+		snaps[i] = labelled{lane: l.Name, snap: p.queues[i].Snapshot()}
 	}
-	metric := func(name, kind, help string, v float64) {
-		fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\nbuzzsaw_queue_%s%s %g\n", name, help, name, kind, name, lbl, v)
-	}
-	st := s.Stats
-	metric("builds_total", "counter", "Temporary commits created (one CI build each).", float64(st.BatchesBuilt))
-	metric("landed_total", "counter", "PRs merged.", float64(st.Landed))
-	metric("ejected_total", "counter", "PRs removed from the queue.", float64(st.Ejected))
-	metric("bisects_total", "counter", "Red multi-member batches split.", float64(st.Bisects))
-	metric("red_batches_total", "counter", "Builds that finished red.", float64(st.RedBatches))
-	metric("green_batches_total", "counter", "Builds that finished green and landed.", float64(st.GreenBatches))
-	metric("invalidations_total", "counter", "Batches discarded because inputs changed.", float64(st.Invalidations))
-	metric("base_moved_total", "counter", "Times the base moved under a batch.", float64(st.BaseMovedCount))
-	metric("orphans_removed_total", "counter", "Temporary branches from an earlier run deleted at start.", float64(st.OrphansRemoved))
-	metric("in_flight", "gauge", "Batches building now.", float64(s.InFlight))
-	metric("queued", "gauge", "Admitted PRs not held.", float64(s.Queued))
-	metric("held", "gauge", "Admitted PRs on hold.", float64(s.Held))
-	metric("batch_target", "gauge", "Batch size the queue builds now.", float64(s.BatchTarget))
-	metric("oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", s.OldestWait.Seconds())
+	writeFamilies(w, snaps)
 }

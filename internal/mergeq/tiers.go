@@ -10,14 +10,13 @@ import (
 // come from docs/sizing-model.md. Status says how far each tier is verified;
 // nothing here claims a tier works in production.
 type Tier struct {
-	Name         string
-	Lanes        int // independent queues; 1 is a single lane
-	BatchSize    int
-	Depth        int
-	AvgPerHour   float64 // offered load, whole system
-	PeakPerHour  float64
-	Status       string
-	LivePossible bool // false when the preset needs lanes or an integration lane, which are not wired into the CLI
+	Name        string
+	Lanes       int // independent queues; 1 is a single lane
+	BatchSize   int
+	Depth       int
+	AvgPerHour  float64 // offered load, whole system
+	PeakPerHour float64
+	Status      string
 }
 
 // Tier names.
@@ -30,14 +29,13 @@ const (
 
 var tiers = map[string]Tier{
 	Tier250k: {Name: Tier250k, Lanes: 1, BatchSize: 6, Depth: 5, AvgPerHour: 28.5, PeakPerHour: 86,
-		LivePossible: true,
-		Status:       "one lane; simulated at the 86/hr peak with 1% post-CI failures (80/hr, p90 wait 73 min); run in shadow on real repos"},
-	Tier1M: {Name: Tier1M, Lanes: 1, BatchSize: 8, Depth: 11, AvgPerHour: 114, PeakPerHour: 342, LivePossible: true,
+		Status: "one lane; simulated at the 86/hr peak with 1% post-CI failures (80/hr, p90 wait 73 min); run in shadow on real repos"},
+	Tier1M: {Name: Tier1M, Lanes: 1, BatchSize: 8, Depth: 11, AvgPerHour: 114, PeakPerHour: 342,
 		Status: "one lane; simulated only. Holds 342/hr only at about 0% post-CI failures; about 213/hr at 0.2% and 118 to 124/hr at 0.5%. Never run live"},
 	Tier1MLanes: {Name: Tier1MLanes, Lanes: 4, BatchSize: 6, Depth: 5, AvgPerHour: 114, PeakPerHour: 342,
-		Status: "4 lanes of the 250k preset; simulated only: keeps up at 342/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%; lane routing and the integration lane are not built"},
+		Status: "4 lanes of the 250k preset routed by PR number onto lane branches; simulated only: keeps up at 342/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Lanes land on their own branches; the integration lane that merges them into the trunk is not built"},
 	Tier5M: {Name: Tier5M, Lanes: 20, BatchSize: 6, Depth: 5, AvgPerHour: 571, PeakPerHour: 1712,
-		Status: "20 lanes of the 250k preset; simulated only: keeps up at 1,712/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%; the integration lane that merges lane branches is not built"},
+		Status: "20 lanes of the 250k preset routed by PR number onto lane branches; simulated only: keeps up at 1,712/hr with 1% post-CI failures (p90 wait about 2 h), falls behind at 3%. Lanes land on their own branches; the integration lane that merges them into the trunk is not built"},
 }
 
 // TierByName returns a preset.
