@@ -176,8 +176,8 @@ func ParseCodeowners(text string) []CodeownersRule {
 // ByCodeowners routes by CODEOWNERS ownership: a file's owners are those on
 // the last matching pattern, and a negation clears them. lane maps an owner to
 // a lane name; owners it maps to "" are ignored. A PR whose files all resolve
-// to one lane routes there; a PR with several lanes, only unmapped owners, or
-// no file list routes to mixed.
+// to one lane routes there. A PR with several lanes, any file without a
+// mapped owner, or no file list routes to mixed.
 func ByCodeowners(rules []CodeownersRule, lane func(owner string) string, mixed string) Router {
 	return func(p forge.PR) string {
 		if len(p.Files) == 0 {
@@ -185,10 +185,15 @@ func ByCodeowners(rules []CodeownersRule, lane func(owner string) string, mixed 
 		}
 		lanes := map[string]bool{}
 		for _, f := range p.Files {
+			mapped := false
 			for _, o := range ownersOf(rules, f) {
 				if l := lane(o); l != "" {
+					mapped = true
 					lanes[l] = true
 				}
+			}
+			if !mapped {
+				return mixed
 			}
 		}
 		return onlyLane(lanes, mixed)

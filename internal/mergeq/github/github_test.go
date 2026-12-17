@@ -197,28 +197,47 @@ func TestQueueThroughGitHubAdapter(t *testing.T) {
 	}
 }
 
-// TestFetchFilesListsChangedPaths proves the file list the routing needs.
-func TestFetchFilesListsChangedPaths(t *testing.T) {
-	now := time.Unix(0, 0)
-	host := fake.New("main", func() time.Time { return now }, 12*time.Minute)
-	srv := httptest.NewServer(mock(host))
-	defer srv.Close()
+func TestListQueuedFetchFiles(t *testing.T) {
+	host := fake.New("main", func() time.Time { return time.Unix(0, 0) }, 12*time.Minute)
 	host.AddPR(7, "main", map[string]string{"docs/a.md": "1", "internal/b.go": "2"}, 0)
+	host.AddPR(8, "main", map[string]string{"go.mod": "3"}, 0)
 	host.Enqueue(7)
-	ctx := context.Background()
-	for _, fetch := range []bool{true, false} {
-		g := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", Token: "t", FetchFiles: fetch})
-		got, err := g.ListQueued(ctx, "main")
-		if err != nil || len(got) != 1 {
-			t.Fatalf("fetch=%v: ListQueued = %v, %v", fetch, got, err)
-		}
-		want := []string(nil)
-		if fetch {
-			want = []string{"docs/a.md", "internal/b.go"}
-		}
-		if !reflect.DeepEqual(got[0].Files, want) {
-			t.Fatalf("fetch=%v: Files = %v, want %v", fetch, got[0].Files, want)
-		}
+	host.Enqueue(8)
+
+	for _, tc := range []struct {
+		name      string
+		fetch     bool
+		failFiles bool
+		want      map[int][]string
+	}{
+		{"disabled", false, false, map[int][]string{7: nil, 8: nil}},
+		{"success", true, false, map[int][]string{7: {"docs/a.md", "internal/b.go"}, 8: {"go.mod"}}},
+		{"one files request fails", true, true, map[int][]string{7: nil, 8: {"go.mod"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := mock(host)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.failFiles && r.URL.Path == repoPath+"/pulls/7/files" {
+					http.Error(w, "files unavailable", http.StatusBadGateway)
+					return
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			g := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", FetchFiles: tc.fetch})
+			prs, err := g.ListQueued(context.Background(), "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[int][]string, len(prs))
+			for _, pr := range prs {
+				got[pr.Number] = pr.Files
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ListQueued file lists = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

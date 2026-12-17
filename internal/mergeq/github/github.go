@@ -69,7 +69,8 @@ type Config struct {
 	// FetchFiles fills PR.Files with the paths each admitted PR changes
 	// (GET /pulls/{n}/files), which path and CODEOWNERS routing need. It costs
 	// one request per listed PR per tick, so it stays off unless routing by
-	// files is used.
+	// files is used. If a lookup fails, Files stays nil and the PR routes
+	// to mixed.
 	FetchFiles bool
 	// DryRun refuses every non-GET request, so the adapter can watch a live
 	// repository without any chance of writing to it.
@@ -323,10 +324,12 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 			if queued && !failed {
 				if g.c.FetchFiles {
 					files, err := g.prFiles(ctx, p.Number)
-					if err != nil {
-						return nil, err
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, ctxErr
 					}
-					pr.Files = files
+					if err == nil {
+						pr.Files = files
+					}
 				}
 				out = append(out, pr)
 			}

@@ -71,6 +71,8 @@ func TestByCodeowners(t *testing.T) {
 *.md            @org/docs
 /internal/      @org/core @org/docs
 !/internal/secure/
+/cmd/           @org/unmapped
+/docs/shared/   @org/docs @org/unmapped
 `)
 	lane := func(owner string) string {
 		switch owner {
@@ -93,6 +95,10 @@ func TestByCodeowners(t *testing.T) {
 		{"last rule owns the file", []string{"internal/x.md"}, mixed}, // /internal/ is after *.md
 		{"negation clears owners", []string{"internal/secure/x.go"}, mixed},
 		{"unmapped owner", []string{"cmd/main.go"}, mixed},
+		{"owned and unowned files", []string{"docs/a.md", "go.mod"}, mixed},
+		{"owned and unmapped files", []string{"docs/a.md", "cmd/main.go"}, mixed},
+		{"owned and negated files", []string{"docs/a.md", "internal/secure/x.go"}, mixed},
+		{"one mapped owner is enough", []string{"docs/shared/a.md"}, "docs"},
 		{"no file list", nil, mixed},
 	}
 	for _, c := range cases {
