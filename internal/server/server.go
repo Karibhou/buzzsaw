@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
@@ -24,6 +26,11 @@ const (
 	writeTimeout   = 10 * time.Minute
 	requestTimeout = 9 * time.Minute
 )
+
+// repoRe is the GitHub OWNER/REPO shape. The value is spliced into API paths
+// ("repos/"+repo+"/..."), so anything else would let a caller walk to other
+// endpoints with the server's token.
+var repoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
 
 // Backend is what the handlers call. Tests substitute a fake.
 type Backend struct {
@@ -167,6 +174,9 @@ func sourceFrom(q url.Values) (app.Source, error) {
 	s := app.Source{Repo: q.Get("repo"), Since: q.Get("since"), Until: q.Get("until"), Branch: q.Get("branch")}
 	if s.Repo == "" {
 		return s, fmt.Errorf("repo is required")
+	}
+	if !repoRe.MatchString(s.Repo) || strings.Contains(s.Repo, "..") {
+		return s, fmt.Errorf("repo must be OWNER/REPO")
 	}
 	var err error
 	s.MaxPages, err = intParam(q, "max_pages")

@@ -57,6 +57,9 @@ func TestEndpoints(t *testing.T) {
 			}
 		}},
 		{"measure needs repo", "/v1/measure", 400, nil},
+		{"measure rejects path walk", "/v1/measure?repo=a/b/../../../user", 400, nil},
+		{"measure rejects query smuggle", "/v1/measure?repo=a/b%3Fx%3D1", 400, nil},
+		{"measure rejects extra segment", "/v1/measure?repo=a/b/c", 400, nil},
 		{"measure bad max_pages", "/v1/measure?repo=a/b&max_pages=x", 400, nil},
 		{"diagnose ok", "/v1/diagnose?repo=acme/widgets", 200, func(t *testing.T, b []byte) {
 			var d diagnose.Diagnosis
