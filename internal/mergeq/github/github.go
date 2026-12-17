@@ -45,8 +45,11 @@ const secondaryLimitWait = time.Minute
 
 // Config selects the repository and the labels that carry policy.
 type Config struct {
-	BaseURL        string // https://ghe.example.com/api/v3 for GHE
-	Token          string
+	BaseURL string // https://ghe.example.com/api/v3 for GHE
+	Token   string
+	// TokenSource, when set, supplies the token per request (GitHub App
+	// installation tokens that refresh); it replaces Token.
+	TokenSource    func(context.Context) (string, error)
 	Repo           string // owner/name
 	QueueLabel     string
 	FailedLabel    string
@@ -131,8 +134,16 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 		return 0, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	if g.c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.c.Token)
+	tok := g.c.Token
+	if g.c.TokenSource != nil {
+		t, err := g.c.TokenSource(ctx)
+		if err != nil {
+			return 0, err
+		}
+		tok = t
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

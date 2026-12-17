@@ -200,6 +200,10 @@ buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -bas
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 
+### Unattended auth (GitHub App)
+
+`queue run -app-id ID -app-key-file KEY.pem` (env `BUZZSAW_APP_ID`, `BUZZSAW_APP_KEY_FILE`, optional `BUZZSAW_APP_INSTALLATION_ID`) mints installation tokens scoped to `-repo` with only contents, pull_requests and issues write and checks, statuses read. Tokens are renewed 10 minutes before they expire, so the queue uses the App's own rate-limit budget and not a human's. Without an App, a dedicated bot token in `GITHUB_TOKEN` works; it needs repo write.
+
 ## Non-goals and risks
 
 * Not a CI engine or a git host. Policy (who may be admitted, reviews, DCO) stays with the

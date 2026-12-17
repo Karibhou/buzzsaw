@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/ghapp"
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -64,7 +65,8 @@ type queueFlags struct {
 	exclude                                                                                string
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
 	allowForks, adaptive, parallel                                                         bool
-	tier, metricsAddr                                                                      string
+	tier, metricsAddr, appKeyFile                                                          string
+	appID, appInstall                                                                      int64
 	batch, depth, minBatch                                                                 int
 	poll, maxWait, duration                                                                time.Duration
 }
@@ -93,6 +95,9 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
 	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics on this address (for example :9102)")
+	fs.Int64Var(&q.appID, "app-id", envInt64(appIDEnv), "GitHub: App id; with -app-key-file the queue mints and refreshes installation tokens scoped to -repo (env "+appIDEnv+")")
+	fs.Int64Var(&q.appInstall, "app-installation-id", envInt64(appInstallEnv), "GitHub: installation id (default: discovered from -repo)")
+	fs.StringVar(&q.appKeyFile, "app-key-file", os.Getenv(appKeyEnv), "GitHub: App private key PEM file (env "+appKeyEnv+")")
 	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
 	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
 	fs.DurationVar(&q.poll, "poll", defaultPoll, "reconcile interval")
@@ -108,6 +113,41 @@ func split(s string) []string {
 		}
 	}
 	return out
+}
+
+const (
+	appIDEnv      = "BUZZSAW_APP_ID"
+	appInstallEnv = "BUZZSAW_APP_INSTALLATION_ID"
+	appKeyEnv     = "BUZZSAW_APP_KEY_FILE"
+)
+
+func envInt64(name string) int64 {
+	n, _ := strconv.ParseInt(os.Getenv(name), 10, 64)
+	return n
+}
+
+// queueAppPermissions is the least privilege the queue needs on the repository.
+var queueAppPermissions = map[string]string{"contents": "write", "pull_requests": "write", "issues": "write",
+	"checks": "read", "statuses": "read", "metadata": "read"}
+
+// tokenSource returns a refreshing App token source, or nil when no App is configured.
+func (q *queueFlags) tokenSource() (func(context.Context) (string, error), error) {
+	if q.appID == 0 {
+		return nil, nil
+	}
+	if q.forgeName != "" && q.forgeName != forges.GitHub {
+		return nil, fmt.Errorf("-app-id is GitHub only")
+	}
+	key, err := os.ReadFile(q.appKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("-app-key-file: %w", err)
+	}
+	src, err := ghapp.New(ghapp.Config{AppID: q.appID, InstallationID: q.appInstall, Repo: q.repo,
+		Permissions: queueAppPermissions, BaseURL: forges.ResolveURL(q.apiURL), Key: key})
+	if err != nil {
+		return nil, err
+	}
+	return src.Token, nil
 }
 
 func (q *queueFlags) options(dry bool) forges.Options {
@@ -182,7 +222,15 @@ func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
 		Token: tok, Workflow: q.triggerWorkflow, APIURL: q.apiURL})
 }
 
-func (q *queueFlags) adapter(dry bool) (forge.Forge, error) { return forges.Open(q.options(dry)) }
+func (q *queueFlags) adapter(dry bool) (forge.Forge, error) {
+	o := q.options(dry)
+	ts, err := q.tokenSource()
+	if err != nil {
+		return nil, err
+	}
+	o.TokenSource = ts
+	return forges.Open(o)
+}
 
 // githubAdapter is for shadow mode, which reads GitHub-specific PR history.
 func (q *queueFlags) githubAdapter() (*github.Forge, error) {
