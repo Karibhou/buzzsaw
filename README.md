@@ -29,6 +29,8 @@ bin/buzzsaw loop     --repo OWNER/REPO --profile hive     # unstick and queue fe
 
 `loop` closes the circuit between unstick and the merge queue: ready or fixed PRs go to queue admit, queue ejections come back for classification, a comment or label, and guarded re-admission (max re-admits, cool-down, parking, kill switch). Dry run by default; `GET /v1/loop` serves the panel. See `docs/loop.md`.
 
+`serve` also measures runner queue wait and detects a runner capacity shortfall. It is a dry run unless you pass `--capacity-file-issues` (or set `BUZZSAW_CAPACITY_FILE_ISSUES`), which opens one issue in `hivecommons/hive` (override with `--capacity-issue-repo`). See `docs/capacity-detection.md`.
+
 Every command takes `--json` for machine output. `serve` exposes the same JSON over HTTP (see `docs/openapi.json`, `docs/recommendation-schema.json`, `docs/using-buzzsaw-with-hive.md`). `GET /v1/panel` is served from a background-refreshed cache (`BUZZSAW_PANEL_REFRESH`, default 10m; first request returns `state: warming`). Other knobs: `BUZZSAW_JOB_BUDGET` (default 300 job fetches per refresh) and `BUZZSAW_RATE_FLOOR` (default 100).
 
 ## Forges
