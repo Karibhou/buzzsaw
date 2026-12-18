@@ -350,23 +350,37 @@ func TestCreateThatNeverAnswersIsNotMergedAsPullRequestZero(t *testing.T) {
 	tip, _ := e.fj.BaseTip(context.Background(), "main")
 	scratch := "buzzsaw/scratch/" + prs[0].HeadSHA[:12] + "-merge"
 	e.m.dropCreates = 1
-	_, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/drop", tip, prs)
-	if err == nil || restclient.Status(err) != 0 {
-		t.Fatalf("a transport error on create must surface as itself, got %v", err)
-	}
-	if e.m.merges != 0 {
-		t.Fatalf("merge was attempted %d times on a pull request whose number is unknown (404 GetPullRequestByIndex in #90)", e.m.merges)
-	}
-	if _, ok := e.f.RefSHA(scratch); !ok {
-		t.Fatal("the scratch branch was deleted under the pull request the lost create left open: the host would close it")
-	}
-	// The next tick finds the pull request the lost create left open and merges it.
 	sha, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/drop", tip, prs)
 	if err != nil || !e.f.Contains(sha, prs[0].HeadSHA) {
-		t.Fatalf("retry after a lost create: %v", err)
+		t.Fatalf("a lost create must be retried in place, not fail the batch: %v", err)
+	}
+	if e.m.merges != 1 {
+		t.Fatalf("merge calls = %d, want 1: only the reused pull request, never one with an unknown number (404 GetPullRequestByIndex in #90)", e.m.merges)
 	}
 	if st := e.fj.RetryStats(); st.Reused != 1 || st.NotFoundRetries != 0 {
 		t.Fatalf("stats = %+v", st)
+	}
+	if _, ok := e.f.RefSHA(scratch); ok {
+		t.Fatal("the scratch branch should be cleaned up after the merge")
+	}
+}
+
+func TestMemberCreateTimeoutIsRetriedInPlace(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	h.AddQueuedPR(2, map[string]string{"b": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	e.m.dropCreates = 1
+	sha, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/inplace", tip, prs)
+	if err != nil {
+		t.Fatalf("one lost create must not fail the batch: %v", err)
+	}
+	for _, p := range prs {
+		if !e.f.Contains(sha, p.HeadSHA) {
+			t.Fatalf("member %d missing from the temp ref", p.Number)
+		}
 	}
 }
 

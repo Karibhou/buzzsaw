@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -42,10 +43,12 @@ const (
 	scratchLookupPages = 3
 	lookupRetries      = 6
 	maxBackoffShift    = 3
-	maxLogBody         = 120
-	scratchPrefix      = "buzzsaw/scratch/"
-	failedColor        = "#e11d21"
-	shaDisplayLen      = 12
+	// in-place retries of one batch member after a transport error or 5xx
+	transientRetries = 2
+	maxLogBody       = 120
+	scratchPrefix    = "buzzsaw/scratch/"
+	failedColor      = "#e11d21"
+	shaDisplayLen    = 12
 )
 
 // Config selects the repository. BaseURL is the API root, for example
@@ -290,11 +293,20 @@ func (f *Forge) findScratchPR(ctx context.Context, base, head, sha string) (int,
 		if attempt >= lookupRetries {
 			return 0, fmt.Errorf("no open pull request from %s into %s", head, base)
 		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		if err := f.backoff(ctx, attempt); err != nil {
+			return 0, err
 		}
+	}
+}
+
+// backoff waits RetryPause doubled per attempt up to maxBackoffShift times,
+// returning early with the context error when ctx is cancelled.
+func (f *Forge) backoff(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		return nil
 	}
 }
 
@@ -359,12 +371,38 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 	}
 }
 
+// isTransient reports a 5xx answer or a network error such as a client timeout.
+func isTransient(st int, err error) bool {
+	var ne net.Error
+	return st >= http.StatusInternalServerError || errors.As(err, &ne)
+}
+
+// mergeMember merges one batch member into the temp ref. A transport error or
+// a 5xx answer (an overloaded host) is retried here, after a pause, instead of
+// failing the whole batch: failing deletes the temp ref and throws away the
+// members already merged into it, and the next tick rebuilds all of them, which
+// adds load to the host that was already struggling. Retrying is safe because
+// the scratch branch is kept and a pull request a lost create left open is
+// reused through the 409 path.
+func (f *Forge) mergeMember(ctx context.Context, name string, m forge.PR) (int, error) {
+	for attempt := 0; ; attempt++ {
+		st, err := f.mergeScratch(ctx, name, m.HeadSHA, "merge", fmt.Sprintf("Merge #%d into queue batch", m.Number))
+		if err == nil || attempt >= transientRetries || !isTransient(st, err) {
+			return st, err
+		}
+		f.logf("forgejo: merging #%d into %s failed (%v), retrying in place", m.Number, name, err)
+		if err := f.backoff(ctx, attempt); err != nil {
+			return 0, err
+		}
+	}
+}
+
 func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members []forge.PR) (string, error) {
 	if err := f.createBranch(ctx, name, parent); err != nil {
 		return "", err
 	}
 	for _, m := range members {
-		st, err := f.mergeScratch(ctx, name, m.HeadSHA, "merge", fmt.Sprintf("Merge #%d into queue batch", m.Number))
+		st, err := f.mergeMember(ctx, name, m)
 		switch {
 		case st == http.StatusMethodNotAllowed || st == http.StatusConflict:
 			_ = f.DeleteRef(ctx, name)
