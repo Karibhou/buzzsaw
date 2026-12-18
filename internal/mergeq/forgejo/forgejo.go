@@ -342,11 +342,13 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 			keepScratch = false // merged: the branch is only clutter now
 			return st, nil
 		}
-		if st == http.StatusMethodNotAllowed {
-			keepScratch = false // unmergeable: closing the pull request is the cleanup
+		if st == http.StatusMethodNotAllowed && attempt >= mergeRetries {
+			keepScratch = false // still unmergeable after the host's check: closing the pull request is the cleanup
 			return st, err
 		}
-		if st != http.StatusNotFound || attempt >= mergeRetries {
+		// 405 is also what the host answers while it is still computing
+		// mergeability for a just-created pull request.
+		if (st != http.StatusNotFound && st != http.StatusMethodNotAllowed) || attempt >= mergeRetries {
 			return st, err // keep the branch: the pull request stays open for the next attempt
 		}
 		select {

@@ -47,6 +47,9 @@ type mock struct {
 	lagMerges int
 	// lagForever makes every merge answer 404.
 	lagForever bool
+	// checkingMerges makes the next merge calls answer 405, as a host does
+	// while it is still computing whether a just-created pull request merges.
+	checkingMerges int
 	// unnumbered makes the next creations succeed but answer 201 with a null
 	// body, as the host does when it cannot serialise the new pull request.
 	unnumbered int
@@ -165,6 +168,11 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if m.lagMerges > 0 {
 			m.lagMerges--
 			out(404, map[string]string{"message": "pull request does not exist"})
+			return
+		}
+		if m.checkingMerges > 0 {
+			m.checkingMerges--
+			out(405, map[string]string{"message": "Please try again later"})
 			return
 		}
 		n, _ := strconv.Atoi(merge.FindStringSubmatch(p)[1])
@@ -297,6 +305,21 @@ func TestMergeRetriesWhileThePullRequestIsNotYetVisible(t *testing.T) {
 	}
 	if st := e.fj.RetryStats(); st.NotFoundRetries != 3 || st.NotFoundExhausted != 0 {
 		t.Fatalf("stats = %+v, want 3 retries and none exhausted", st)
+	}
+}
+
+func TestMergeRetriesWhileTheHostIsStillCheckingMergeability(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	e.m.checkingMerges = 2
+	if _, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/check", tip, prs); err != nil {
+		t.Fatalf("405 while the host checks mergeability must be retried, not reported as a conflict: %v", err)
+	}
+	if e.m.merges != 3 {
+		t.Fatalf("merge calls = %d, want 3", e.m.merges)
 	}
 }
 
