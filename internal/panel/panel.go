@@ -19,6 +19,9 @@ const (
 	SchemaVersion = "1"
 	// MinAttributionCoverage is the coverage below which the panel warns.
 	MinAttributionCoverage = 0.9
+	// MaxEstimatedRunShare is the share of runs timed at run level above which
+	// the panel warns that its minute figures understate matrix workflows.
+	MaxEstimatedRunShare = 0.05
 	// Pace line for the default 250k merges per year profile (3x peak factor).
 	PaceAvgPerHr  = 28.5
 	PacePeakPerHr = 86.0
@@ -90,6 +93,14 @@ type Panel struct {
 	AttributionCoverage *float64 `json:"attribution_coverage,omitempty"`
 	// AttributionWarning is set when coverage is below MinAttributionCoverage.
 	AttributionWarning string `json:"attribution_warning,omitempty"`
+	// MinutesEstimatedRuns is the runs whose minutes are an estimate (run wall time, one
+	// job per run) because the per refresh job fetch budget ran out; a sharded workflow
+	// is counted once, not once per shard, so these runs understate runner minutes.
+	MinutesEstimatedRuns *int `json:"minutes_estimated_runs,omitempty"`
+	// MinutesEstimatedShare is minutes_estimated_runs over the runs in the window.
+	MinutesEstimatedShare *float64 `json:"minutes_estimated_share,omitempty"`
+	// MinutesBasisWarning is set when the estimated share exceeds MaxEstimatedRunShare.
+	MinutesBasisWarning string `json:"minutes_basis_warning,omitempty"`
 	// Scoreboard is the impact view against the pace; set when merged PR times are known.
 	Scoreboard *Scoreboard `json:"scoreboard,omitempty"`
 	// Review is the reviewer capacity view; set when a review source is configured.
@@ -150,6 +161,21 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 		})
 	}
 	return p
+}
+
+// WithMinutesBasis records how many of the window's runs were timed by estimate
+// rather than measured per job, and warns when the estimate is a large share so
+// the minutes figures are not read as measured runner minutes.
+func (p *Panel) WithMinutesBasis(estimated, runs int) {
+	if runs <= 0 {
+		return
+	}
+	share := stats.Round(float64(estimated)/float64(runs), coverageDecimals)
+	p.MinutesEstimatedRuns = &estimated
+	p.MinutesEstimatedShare = &share
+	if share > MaxEstimatedRunShare {
+		p.MinutesBasisWarning = fmt.Sprintf("estimate: %d of %d runs were timed as one job (run wall time) because the job fetch budget ran out; minutes per merged PR understate sharded workflows", estimated, runs)
+	}
 }
 
 // WithCoverage records how many merged PRs the API saw in the window and flags

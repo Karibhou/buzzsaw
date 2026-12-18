@@ -122,6 +122,12 @@ type PendingSource interface {
 	PendingRuns(ctx context.Context, budget int) ([]Run, PendingInfo, error)
 }
 
+// TimingEstimator is an optional Adapter capability: how many runs in the last
+// ListRuns were timed by run-level estimate instead of per job.
+type TimingEstimator interface {
+	EstimatedRuns() int
+}
+
 // MergeCounter is an optional Adapter capability: the number of PRs merged in
 // the query window, regardless of whether any run was attributed to them.
 type MergeCounter interface {

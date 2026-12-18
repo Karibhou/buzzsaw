@@ -54,6 +54,24 @@ func TestBuildEmptyWindowIsSafe(t *testing.T) {
 	}
 }
 
+func TestWithMinutesBasisWarnsWhenEstimated(t *testing.T) {
+	p := Panel{}
+	p.WithMinutesBasis(600, 1000)
+	if p.MinutesBasisWarning == "" || *p.MinutesEstimatedShare != 0.6 || *p.MinutesEstimatedRuns != 600 {
+		t.Fatalf("want warning, got %+v", p)
+	}
+	q := Panel{}
+	q.WithMinutesBasis(10, 1000)
+	if q.MinutesBasisWarning != "" || q.MinutesEstimatedShare == nil {
+		t.Fatalf("unexpected warning: %+v", q)
+	}
+	r := Panel{}
+	r.WithMinutesBasis(0, 0)
+	if r.MinutesEstimatedShare != nil {
+		t.Fatal("no runs must leave the basis unset")
+	}
+}
+
 func TestWithCoverageWarnsBelowThreshold(t *testing.T) {
 	p := Panel{MergedPRs: 7}
 	p.WithCoverage(46)

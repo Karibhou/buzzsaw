@@ -47,6 +47,9 @@ type Adapter struct {
 	Estimated atomic.Int64
 }
 
+// EstimatedRuns implements ci.TimingEstimator.
+func (a *Adapter) EstimatedRuns() int { return int(a.Estimated.Load()) }
+
 // New binds an adapter to repo ("owner/name"). A nil cache disables caching.
 func New(repo string, api API, cache Cache) *Adapter {
 	if cache == nil {

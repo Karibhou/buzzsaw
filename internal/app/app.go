@@ -221,6 +221,9 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		}
 	}
 	pn := panel.Build(rep, d, links)
+	if te, ok := ad.(ci.TimingEstimator); ok {
+		pn.WithMinutesBasis(te.EstimatedRuns(), len(runs))
+	}
 	var mergedList []ci.MergedPR
 	if ml, ok := ad.(ci.MergeLister); ok {
 		// Best effort: a failure leaves coverage and the scoreboard unreported.
