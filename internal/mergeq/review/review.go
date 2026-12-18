@@ -63,8 +63,21 @@ type Capacity struct {
 	// MinHeadroomPct is the floor under which the pool stops dispatching.
 	MinHeadroomPct float64
 	Throttled      bool
-	FreeSlots      int // reviews that can start now; Unknown when not reported
+	// FreeSlots is the number of reviews that can start now; Unknown when not
+	// reported. It is a hint, not a reservation.
+	FreeSlots      int
+	ThrottleReason string // provider-headroom, provider-budget, or empty
+	InFlight       int    // PR heads with a review dispatched and not settled
+	// Source is SourceHive when hive published the state and SourceDerived when
+	// it was computed from provider headroom (older hives).
+	Source string
 }
+
+// Capacity sources.
+const (
+	SourceHive    = "hive"
+	SourceDerived = "derived"
+)
 
 // Report is one read of the gate.
 type Report struct {

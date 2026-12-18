@@ -47,11 +47,32 @@ ejection, a restack or a rebuild. A verdict recorded for an older head never cou
 reviewer `Capacity` and one `Entry` per PR head (state, waiting since, CI green, restack).
 `HiveGate` implements it with read-only GET requests to the hive dashboard:
 
-- `GET /api/review/queue` for `reviewed`, `pending_since`, `ci_state`, `superseded`, `head_sha`.
-- `GET /api/providers/headroom` for per provider `pct_remaining`.
+- `GET /api/review/queue` for per head `required_reviews_satisfied`, `restack_bound`,
+  `pending_since`, `ci_state`, `head_sha`, plus a top level `capacity` object.
+- `GET /api/review/capacity` returns the same `capacity` object standalone
+  (`HiveGate.Capacity`).
 
-Hive publishes no throttle field, so `HiveGate` derives it: throttled when the lowest
-available provider headroom is under `--review-min-headroom` (default 10, hive's floor).
+Both need only the dashboard auth (session, or the dashboard token as a bearer); no write
+role. `capacity` carries `headroom_pct` (null when there is no reading, mapped to
+unknown), `headroom_floor_pct`, `throttled`, `throttle_reason`, `free_reviewer_slots`,
+`total_reviewer_slots`, `in_flight_reviews`, `perspectives_per_head` and, when the
+autoscaler is on, `reviewer_autoscale`. Mapping:
+
+- `required_reviews_satisfied` gives ready; `restack_bound` gives `Restack`, so the head
+  is left out of `ReviewNext` while slots are free.
+- `throttled` gives throttled for heads with nothing dispatched; otherwise pending.
+- `free_reviewer_slots` sets `Capacity.FreeSlots` and so the size of `ReviewNext`. It is a
+  hint, not a reservation (it counts in flight heads against hive's per cycle cap). Zero
+  free slots means `ReviewNext` is empty. A throttled pool is reported by `throttled`,
+  not inferred from zero slots.
+- `HiveGate` does not call `/api/providers/headroom` when `capacity` is present.
+
+Older hives: feature detection is the absence of `capacity` in the queue response (and a
+404 from `/api/review/capacity`). The gate then falls back to the old derivation: `reviewed`
+and `superseded` per head, and `GET /api/providers/headroom` (needs a write role), with
+throttled meaning the lowest available provider headroom is under `--review-min-headroom`
+(default 10, hive's floor). `Capacity.Source` is `hive` or `derived`. A 401 or 403 is
+returned as `*StatusError` and, like any read error, fails open in the queue.
 `fake.go` provides an in-memory `Fake` for tests.
 
 ## Enabling

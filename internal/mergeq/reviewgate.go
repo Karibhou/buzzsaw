@@ -68,5 +68,8 @@ func (q *Queue) gateReviews(ctx context.Context, byNum map[int]forge.PR, now tim
 	if slots < 0 {
 		slots = q.cfg.BatchSize
 	}
-	q.rv.next = review.Prioritize(cands, slots)
+	q.rv.next = nil
+	if slots != 0 {
+		q.rv.next = review.Prioritize(cands, slots)
+	}
 }
