@@ -1,12 +1,31 @@
 # Reference architecture: 250k, 1M and 5M merges per year
 
-Every number is labelled:
+This document gives one reference design per tier, the evidence behind it, and what was not run. Open source parts only: Buzzsaw, GitHub Actions runners (Actions Runner Controller) or Tekton, and Forgejo on PostgreSQL as the load-tested forge.
 
-- **real**: measured against real CI runners (Forgejo Actions host-mode runners on LKE). The job is a clone plus a fixed sleep, so scheduling and status reporting are real and the build work is not.
-- **emulated**: measured with the real `buzzsaw queue run` binary and a real Forgejo, but the CI result is a status posted by `tools/queueload` after a fixed wall time (12 minutes unless noted).
-- **estimate**: derived from `docs/sizing-model.md` or from measured latencies, not run.
+## Legend
 
-Nothing here was run on GitHub Actions or Tekton. The adapters and triggers are tested against mocks (`docs/ci-triggers.md`); only Forgejo was loaded.
+Every number and every design claim carries one of these labels.
+
+| Label | Meaning |
+|---|---|
+| **measured, real** | Run with real CI runners (Forgejo Actions host-mode runners on LKE). The job is a clone plus a fixed sleep, so runner scheduling and status reporting are real and the build work is not. One run. |
+| **measured, emulated** | Run with the real `buzzsaw queue run` binary against a real Forgejo, with CI results posted by `tools/queueload` after a fixed wall time (12 minutes unless noted). |
+| **estimate** | Derived from `docs/sizing-model.md` or scaled from measured latencies. Not run. |
+| **not run** | A design the evidence points to but nobody has exercised. |
+
+Nothing here was run on GitHub Actions or Tekton. Their adapters and triggers are tested against mocks only (`docs/ci-triggers.md`). **The 5M tier is not proven**: the single-forge ceiling was measured, the sharded-forge design that follows from it was not run.
+
+## Summary
+
+Targets are merges per hour. Every run below was offered the **peak** rate (3x the average); no run offered the average rate, which is an easier load. "Best measured" is the best tier-shaped run, landed per hour during load (mean over seeds, or the single seed for real).
+
+| Tier | Target avg / peak per hour | Best measured landed per hour | Label | Gap to peak target | Status |
+|---|---|---|---|---|---|
+| 250k | 28.5 / 86 | 71 during load (2 lanes, 67 to 77); 84 after warm-up (79 to 91) | measured, emulated | 15 below (17 percent) during load | **below target**; 89 to 91 percent of good PRs landed 16 min after load stopped; drain not proven |
+| 1M | 114 / 342 | 228 during load (8 lanes, 215 to 244); 262 after warm-up (245 to 284) | measured, emulated | 114 below (33 percent) during load | **below target**; 97 to 99 percent of good PRs landed within 40 min after load; not sustained at 342 |
+| 5M | 571 / 1,712 | 401 during load (one real seed, 120 s build); best emulated seed 291 | measured, real (one run); measured, emulated | 1,311 below (77 percent) | **below target; not proven**. One forge is the ceiling; the sharded design was not run |
+
+Per-lane capacity: with B6 D5 and a 12 minute build a lane can land at most 6 x 5 / 12 min = 150 per hour on clean traffic (estimate, from `docs/results.md`). Measured with 3 percent bad PRs and isolation, a lane landed about 35 per hour at 250k (2 lanes), 28 at 1M (8 lanes, both measured, emulated) and 20 at 5M (20 lanes, 401 per hour, measured, real; 12 emulated). At 5M the forge, not the lane, limited it.
 
 ## Load shapes
 
@@ -16,71 +35,321 @@ Nothing here was run on GitHub Actions or Tekton. The adapters and triggers are 
 | 1M | 1,000,000 | 114 | 342 |
 | 5M | 5,000,000 | 571 | 1,712 |
 
-## Common components
+## Common design
 
-1. Forge (GitHub, or Forgejo/Gitea as the testbed) holding PRs, labels, commit statuses.
-2. `buzzsaw queue run`, one process per repository and base branch. It is stateless between ticks; lane routing is by PR number, so it can be restarted at any time.
-3. CI that starts on push to `buzzsaw/queue/**` and reports a status on the temp commit (`docs/ci-triggers.md`): GitHub Actions (`noop` or `github-actions` trigger), Tekton Pipelines as Code (`noop`) or a Tekton EventListener (`tekton` trigger), Forgejo Actions.
-4. Runner pool: Actions Runner Controller on Kubernetes for GitHub Actions, Tekton TaskRuns on the same cluster, or `forgejo-runner` for the testbed.
-5. Required check: one aggregate job named with `-required-checks`.
-6. Failure handling flags for every tier: `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5`.
+1. Forge (GitHub, or Forgejo/Gitea): PRs, labels, commit statuses. Contributors and Hive open PRs and add the `queue` label.
+2. `buzzsaw queue run`, one process per repository and base branch. Lanes (`-lanes N`) run inside that process and PRs are routed to a lane by PR number. State lives in the forge (labels, temp branches), so the process is stateless between ticks and can be restarted at any time.
+3. For each batch the queue builds a temp branch `buzzsaw/queue/**`, CI starts on the push (or on a trigger, see `docs/ci-triggers.md`), and CI writes a commit status on the temp commit.
+4. When the required check (`-required-checks`) is green the queue fast-forwards the base. A red batch is bisected off the critical path with `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` while the rest of the pool keeps landing.
+5. Batch shape is B6 D5 at every tier. A simulated sweep found no shape that beat it (`docs/results.md`).
 
-## Tier 250k (86 per hour peak)
+## Component table
 
-| Item | Design |
-|---|---|
-| Queue | 1 lane per base branch, B6 D5 (`250k` preset), or 2 lanes for headroom |
-| Forge and DB | One forge instance. Testbed Forgejo needed no tuning at this rate. |
-| Runners | estimate: 138 concurrent runners (sizing model), about 69 nodes at 2 runners per node |
-| Failure handling | isolation on; a bad PR is bisected off the critical path and its head SHA is not retried |
-| Cost | estimate: runner-hours = 138 runners x 24 h x 365 for the owned pool at 100 percent; actual use follows load |
+Replicas, ports and storage are the reference design (estimate) unless a label says otherwise.
 
-## Tier 1M (342 per hour peak)
+| Component | Owner | Ports | Storage | Replicas |
+|---|---|---|---|---|
+| Ingress controller (ingress-nginx or equivalent) | platform team | 443 in, TLS terminated | none | 2 |
+| Forge (Forgejo) | platform team | 3000 behind ingress; 22 for git over SSH only if clients need it | PVC for repositories | 1 per shard (not HA; see failure domains) |
+| PostgreSQL 16 | platform team | 5432, cluster internal | PVC, WAL archive, backups; replica at 1M and 5M | 1 primary per forge, 1 replica at 1M and 5M |
+| `buzzsaw queue run` | CI team | optional `/metrics` on `-metrics-addr` (for example :9102), outbound only otherwise | none (stateless) | 1 per repository and base branch, restart on failure |
+| Runner controller (ARC, Tekton controller, or `forgejo-runner`) | CI team | outbound only | none | 1 to 2 |
+| Runner pods | CI team | outbound only | ephemeral work dir; cache volume or object store | per tier below |
+| Secret store (Kubernetes Secrets with KMS or an external vault) | platform team | cluster internal | encrypted at rest | n/a |
 
-| Item | Design |
-|---|---|
-| Queue | 8 lanes, B6 D5, isolation on. 4 lanes did not drain 342 per hour (see evidence). |
-| Forge and DB | One Forgejo with PostgreSQL 16 (12 CPU forge, 8 CPU DB, fsync off in the testbed only) absorbed 342 per hour without errors. |
-| Runners | estimate: 422 concurrent runners, about 211 nodes (sizing model) |
-| Failure handling | isolation on; more lanes shrink the blast radius of a red batch |
-| Cost | estimate: about 3x the 250k pool |
+## Tier 250k: 28.5 avg, 86 peak merges per hour
 
-## Tier 5M (1,712 per hour peak)
+| Item | Design | Label |
+|---|---|---|
+| Target merges per hour | 28.5 average, 86 peak | target |
+| Merges per hour per lane | at most 150 clean (estimate); about 35 measured with 3 percent bad | estimate; measured, emulated |
+| Measured at peak | 71 per hour during load with 2 lanes (below target) | measured, emulated |
+| Queue | 1 to 2 lanes, B6 D5 (`250k` preset) | 2 lanes: measured, emulated |
+| Forge and DB | One Forgejo and one PostgreSQL. Tested sizes were 12 CPU forge and 8 CPU database; at this rate a quarter of that should suffice | tested size: measured, emulated; smaller size: estimate |
+| Runners | 138 concurrent runners on about 69 nodes (2 runners per node) | estimate |
+| Failure handling | Isolation on; a bad PR is bisected off the critical path and its head SHA is not retried | measured, emulated |
+| Cost basis | owned pool of 138 runners x 8,760 hours; real use follows load | estimate |
 
-| Item | Design |
-|---|---|
-| Queue | 20 lanes, B6 D5, isolation on, and the forge sharded so that no single forge instance sees more than about 1,000 merges per hour |
-| Forge and DB | A single Forgejo on PostgreSQL (12 CPU) did not keep up (see evidence). Shard by repository or by base branch across several forge instances, or use a forge built for this rate (GitHub). |
-| Runners | estimate: 1,588 concurrent runners, about 795 nodes (sizing model) |
-| Failure handling | isolation on; scratch PR creates are retried and a timed-out member is retried in place (PR 113) |
-| Cost | estimate: about 12x the 250k pool |
+```mermaid
+flowchart LR
+  C["Contributors and Hive: 28.5 avg, 86 peak merges per hour target"] -->|"open PR, add queue label"| F["Forge: PRs, labels, statuses"]
+  F -->|"list queued PRs"| Q["buzzsaw queue, 1 to 2 lanes: measured 71 per hour at peak"]
+  Q -->|"build batch"| T["Temp branch buzzsaw/queue/**"]
+  T -->|"push or trigger"| CI["CI trigger"]
+  CI --> R["Runner pods"]
+  R -->|"commit status on temp SHA"| F
+  F -->|"required check green"| Q
+  Q -->|"fast-forward"| M["Base branch"]
+  Q -.->|"red batch"| B["Isolation builds on base tip"]
+  B -.->|"bad PR ejected, rest rejoin pool"| Q
+```
+
+```mermaid
+flowchart TB
+  U["Users and Hive"] -->|"443 TLS"| I["Ingress"]
+  subgraph NSF["namespace forge"]
+    I --> F["Forgejo :3000"]
+    F -->|"5432"| D["PostgreSQL"]
+  end
+  subgraph NSQ["namespace buzzsaw"]
+    Q["buzzsaw queue"]
+  end
+  subgraph NSR["namespace runners"]
+    R["Runner pods"]
+  end
+  Q -->|"HTTPS forge API, token"| I
+  R -->|"HTTPS clone and status"| I
+  R -->|"443 egress"| X["Registries and package mirrors"]
+```
+
+```mermaid
+flowchart LR
+  F["Forgejo"] --> V1[("PVC: repositories")]
+  F --> D["PostgreSQL"]
+  D --> V2[("PVC: data")]
+  D --> W[("WAL archive and nightly backup in object storage")]
+  V1 --> S[("Volume snapshots")]
+  R["Runner pods"] --> K[("Cache volume or object store, ephemeral work dir")]
+  Q["buzzsaw queue"] --- N["No local state"]
+```
+
+```mermaid
+flowchart TB
+  subgraph POOLC["Node pool: control, 2 nodes"]
+    F["Forgejo 4 CPU, 8 GiB"]
+    D["PostgreSQL 2 CPU, 4 GiB"]
+    Q["buzzsaw queue, 0.5 CPU"]
+  end
+  subgraph POOLR["Node pool: runners, about 69 nodes, autoscaled"]
+    R["138 runner pods, 2 per node"]
+  end
+```
+
+The compute sizes for forge, database and queue in the last diagram are estimates; the runner pool follows the sizing model (estimate).
+
+## Tier 1M: 114 avg, 342 peak merges per hour
+
+| Item | Design | Label |
+|---|---|---|
+| Target merges per hour | 114 average, 342 peak | target |
+| Merges per hour per lane | at most 150 clean (estimate); about 28 measured with 3 percent bad | estimate; measured, emulated |
+| Measured at peak | 228 per hour during load with 8 lanes (below target) | measured, emulated |
+| Queue | 8 lanes, B6 D5, isolation on. 4 lanes did not drain 342 per hour | 8 lanes: measured, emulated |
+| Forge and DB | One Forgejo (12 CPU) and PostgreSQL 16 (8 CPU limit) absorbed 342 per hour with 0 API errors; add a streaming replica and WAL archive for recovery | sizes: measured, emulated; replica: estimate |
+| Runners | 422 concurrent runners on about 211 nodes | estimate |
+| Failure handling | Isolation on; more lanes shrink the blast radius of a red batch | measured, emulated |
+| Cost basis | about 3x the 250k pool | estimate |
+
+```mermaid
+flowchart LR
+  C["Contributors and Hive: 114 avg, 342 peak merges per hour target"] -->|"PR and queue label"| F["Forge"]
+  F --> Q["buzzsaw queue, 8 lanes in one process: measured 228 per hour at peak"]
+  Q -->|"lane N batch"| T["Temp branches buzzsaw/queue/** per lane"]
+  T -->|"push or trigger"| CI["CI trigger"]
+  CI --> R["Runner pods, up to 8 lanes x 5 builds in flight"]
+  R -->|"commit status"| F
+  F -->|"required check"| Q
+  Q -->|"fast-forward lane branch"| L["Lane branches main-lane-N"]
+  L -.->|"integration lane, not verified"| M["Base branch"]
+  Q -.->|"red batch"| B["Isolation builds"]
+  B -.-> Q
+```
+
+The integration lane that merges lane branches into the trunk was exercised but not verified (stuck-PR drain, higher invalidations; `docs/results.md`). The 8 lane result lands on lane branches.
+
+```mermaid
+flowchart TB
+  U["Users and Hive"] -->|"443 TLS"| I["Ingress"]
+  subgraph NSF["namespace forge"]
+    I --> F["Forgejo :3000"]
+    F -->|"5432"| D["PostgreSQL primary"]
+    D -->|"streaming replication"| D2["PostgreSQL replica"]
+  end
+  subgraph NSQ["namespace buzzsaw"]
+    Q["buzzsaw queue"]
+  end
+  subgraph NSR["namespace runners"]
+    A["Runner controller"] --> R["Runner pods"]
+  end
+  Q -->|"HTTPS forge API"| I
+  R -->|"HTTPS clone and status"| I
+  A -->|"HTTPS"| I
+  R -->|"443 egress"| X["Registries and package mirrors"]
+```
+
+```mermaid
+flowchart LR
+  F["Forgejo"] --> V1[("PVC: repositories, snapshots")]
+  F --> D["PostgreSQL primary"]
+  D --> V2[("PVC: data")]
+  D --> D2["Replica"]
+  D --> W[("WAL archive and backups in object storage")]
+  R["Runner pods"] --> K[("Shared cache in object storage, ephemeral work dir")]
+  Q["buzzsaw queue"] --- N["No local state"]
+```
+
+```mermaid
+flowchart TB
+  subgraph POOLC["Node pool: control, 3 nodes"]
+    F["Forgejo 12 CPU, 8 GiB"]
+    D["PostgreSQL 8 CPU, 6 GiB, plus replica"]
+    Q["buzzsaw queue, 1 CPU"]
+  end
+  subgraph POOLR["Node pool: runners, about 211 nodes, autoscaled"]
+    R["422 runner pods, 2 per node"]
+  end
+```
+
+The forge and database sizes in the last diagram are the tested limits (measured, emulated); the replica, queue request and runner pool are estimates.
+
+## Tier 5M: 571 avg, 1,712 peak merges per hour (not proven)
+
+| Item | Design | Label |
+|---|---|---|
+| Target merges per hour | 571 average, 1,712 peak | target |
+| Merges per hour per lane | at most 150 clean (estimate); 20 measured on one forge (real), 12 (emulated) | estimate; measured |
+| Measured at peak | 401 per hour during load, one forge, 20 lanes (below target) | measured, real |
+| Queue | 20 lanes in total, split across 3 forge shards (about 7 lanes each), B6 D5, isolation on | not run |
+| Forge and DB | **Sharded forge, not run.** A single Forgejo on PostgreSQL (12 CPU) did not keep up: it landed 230 to 400 per hour against 1,712 offered. Shard by repository, or by base branch with one repository per shard, so no instance sees more than about 600 merges per hour at peak | single forge ceiling: measured, emulated and measured, real; shards: not run |
+| Runners | 1,588 concurrent runners on about 795 nodes, spread over runner pools per shard | estimate |
+| Failure handling | Isolation on; scratch PR creates are retried and a timed-out member is retried in place | measured, emulated |
+| Cost basis | about 12x the 250k pool | estimate |
+
+```mermaid
+flowchart LR
+  C["Contributors and Hive: 571 avg, 1,712 peak merges per hour target"] --> G["Router: repository or base branch to shard, not run"]
+  G --> F1["Forge shard 1"]
+  G --> F2["Forge shard 2"]
+  G --> F3["Forge shard 3"]
+  F1 --> Q1["buzzsaw queue 1, 7 lanes"]
+  F2 --> Q2["buzzsaw queue 2, 7 lanes"]
+  F3 --> Q3["buzzsaw queue 3, 6 lanes"]
+  Q1 --> R1["Runner pool 1"]
+  Q2 --> R2["Runner pool 2"]
+  Q3 --> R3["Runner pool 3"]
+  R1 -->|"statuses"| F1
+  R2 -->|"statuses"| F2
+  R3 -->|"statuses"| F3
+```
+
+Each shard follows the single forge flow of the 1M diagram, including isolation builds for red batches. Target per shard is about 570 per hour at peak (estimate). One forge measured 401 per hour at peak (real), so even a shard at this target is above the measured single-forge rate and the shard count is a lower bound, not a result.
+
+```mermaid
+flowchart TB
+  U["Users and Hive"] -->|"443 TLS"| I["Ingress, host routing per shard"]
+  subgraph S1["shard 1: forge, database, queue, runners"]
+    I --> F1["Forgejo :3000"]
+    F1 -->|"5432"| D1["PostgreSQL primary and replica"]
+    Q1["buzzsaw queue"] -->|"forge API"| F1
+    R1["Runner pods"] -->|"clone and status"| F1
+  end
+  subgraph S2["shard 2, same layout"]
+    I --> F2["Forgejo"]
+  end
+  subgraph S3["shard 3, same layout"]
+    I --> F3["Forgejo"]
+  end
+  R1 -->|"443 egress"| X["Registries and package mirrors"]
+```
+
+Shards share nothing but ingress and the egress path. A repository belongs to exactly one shard, so there are no cross-shard merges.
+
+```mermaid
+flowchart LR
+  F["Forgejo shard"] --> V1[("PVC: repositories, snapshots")]
+  F --> D["PostgreSQL primary"]
+  D --> V2[("PVC: data")]
+  D --> D2["Replica"]
+  D --> W[("WAL archive and backups per shard")]
+  R["Runner pods"] --> K[("Per-shard cache in object storage")]
+  Q["buzzsaw queue per shard"] --- N["No local state"]
+```
+
+```mermaid
+flowchart TB
+  subgraph POOLC["Node pool: forge shards, 3 x (12 to 16 CPU forge, 8 CPU database)"]
+    F["3 Forgejo, 3 PostgreSQL with replicas"]
+    Q["3 buzzsaw queue pods"]
+  end
+  subgraph POOLR["Node pools: runners, about 795 nodes, autoscaled, one pool per shard"]
+    R["1,588 runner pods, 2 per node"]
+  end
+```
+
+Shard count, forge sizes and the 600 per hour target are estimates derived from the measured single-forge ceiling. The OKE cluster in the field is capped near 47 nodes by an instance-creation limit (`docs/results.md`), so a 795 node pool is also a quota problem, not only a sizing one.
+
+## Failure domains and scaling path
+
+```mermaid
+flowchart TB
+  subgraph FD1["Failure domain: forge shard"]
+    F["Forgejo pod"] --> V[("PVC repositories")]
+    F --> D["PostgreSQL"]
+  end
+  subgraph FD2["Failure domain: queue"]
+    Q["buzzsaw queue pod, stateless"]
+  end
+  subgraph FD3["Failure domain: runner pool"]
+    R["Runner pods, ephemeral"]
+  end
+  Q -->|"retry next tick"| F
+  R -->|"lost job means build stays pending"| F
+```
+
+| Failure | Effect | Handling | Label |
+|---|---|---|---|
+| Queue pod dies | none lasting; the next tick rebuilds from forge state | restart policy | design; stateless claim is by construction, not load-tested |
+| Forge request times out under load | create or merge call fails | retried on the next tick; a lost scratch PR create is reused through 409; a batch member is retried in place after a timeout or 5xx | measured, emulated |
+| Forge pod replaced | **observed in the testbed: with no volume the repositories were lost and the PostgreSQL rows pointed at nothing** (86 per hour runs, HTTP 500 and "no such file or directory" on every tick) | the reference requires a repositories PVC, volume snapshots and a database backup with WAL archive. Restore both together | the loss was measured; the mitigation is not run |
+| Runner lost | the build never reports | rerun by `buzzsaw loop` or a runner restart; a pending commit simply keeps the batch waiting | not run |
+| Bad PR in a batch | red batch | isolation builds on the base tip, the PR is ejected, its head SHA is not retried | measured, emulated |
+
+Scaling path: add lanes first (4 lanes did not drain 342 per hour, 8 lanes nearly did), then add runners, then split the forge. Beyond about 1,000 merges per hour one forge host is the limit in every run.
+
+## Security
+
+```mermaid
+flowchart LR
+  A["GitHub App private key in secret store"] -->|"app-id and app-key-file"| Q["buzzsaw queue"]
+  Q -->|"short-lived installation token scoped to one repo"| F["Forge API"]
+  R["Runner pods"] -->|"job token only"| F
+  P["Fork PRs"] -.->|"excluded by default"| Q
+```
+
+- Tokens: on GitHub, mint installation tokens from a GitHub App with `-app-id` and `-app-key-file` (the queue refreshes them, scoped to the repository). On Forgejo, Gitea and GitLab use a token from an environment variable (`FORGEJO_TOKEN` and similar), stored in a Kubernetes Secret and never in flags or logs.
+- Least privilege: the queue token needs branch, pull request and issue write on one repository. Runners should only hold the per-job token.
+- Fork PRs: the GitHub adapter excludes PRs whose head repository is not the base repository unless `AllowForks` is set; the Forgejo adapter ignores a scratch branch from a fork. Fork code must not run on the queue runners.
+- TLS terminates at the ingress; the forge to database path stays inside the cluster namespace.
+- Testbed shortcuts that must not be copied: database `fsync=off`, no volumes, a single admin user with an all-scope token.
 
 ## Evidence
 
-All runs: 3% bad PRs, 20 lanes unless noted, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5`, Postgres Forgejo unless noted. Bad PRs landed is 0 in every run, checked against files on the landing branches.
+All runs: 3% bad PRs, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5`, Postgres Forgejo unless noted. Bad PRs landed is 0 in every run, checked against files on the landing branches. Every run was offered the peak rate. "Landed/hr during load" is the whole load window including the first 12 minutes in which nothing can land; "sustained" is the harness steady figure after a 20 percent warm-up, and it only counts as sustained if the backlog drained (none of these runs fully drained). Values are per seed, in seed order, from the result JSON.
 
-| Tier | Run | Kind | Result | Source |
-|---|---|---|---|---|
-| 250k | 1 lane, 86/hr, SQLite Forgejo, 215 min | emulated | 72.6 landed/hr during load at 3% bad (66 to 77), not drained | `docs/results.md` |
-| 250k | 2 lanes, 86/hr, Postgres, 120 min, 3 seeds | emulated | landed 160, 159, 137 of 180, 179, 150 good PRs (89 to 91 percent) 16 minutes into the drain; the forge pod was then replaced by the cluster (no volume, repositories lost), so the drain is not proven; 0 bad landed | `test/load/results/r86-pg-l2-s*.json` |
-| 1M | 4 lanes, 342/hr, SQLite, 90 min | emulated | 159, 219, 183 landed/hr during load (mean 187), not drained | `docs/results.md` |
-| 1M | 8 lanes, 342/hr, Postgres, 90 min load, 40 min drain, 3 seeds | emulated | landed 526, 516, 504 of 536, 538, 510 good; 10, 22, 6 unlanded at the end; 215, 227, 244 per hour during load (245 to 285 steady); 0 API errors; 0 bad landed | `test/load/results/r342-pg-l8-s*.json` |
-| 5M | 1,712/hr, 25 min, main after PR 109, 3 seeds | emulated | landed 345, 443, 473; 255, 242, 227 per hour during load; 0 bad landed | `test/load/results/r1712-pg-s*.json` |
-| 5M | same, PR 113 (retry in place) | emulated | landed 480, 430, 593; 291, 225, 224 per hour; within seed noise | `test/load/results/r1712-pg-retry-s*.json` |
-| 5M | PR create timeouts, main | emulated | driver creates 25, 26, 34 timed out; queue scratch PR create timeouts 268, 17, 218 log lines | same |
-| 5M | 1,712/hr offered (1,816 achieved), 30 min load, 20 min drain, Forgejo Actions runners (4 pods, capacity 30 each), 120 s build, seed 70 | real | 908 PRs offered, 317 landed, 556 good PRs unlanded at the end, 401 landed per hour during load, 0 bad landed, 12 scratch PR create timeouts, 4 driver create timeouts, POST /pulls p90 17 s | `test/load/results/real1712-forgejo-actions-s70.json` |
+| Tier | Target peak/hr | Run | Offered/hr | Landed/hr during load | Landed/hr sustained | Verdict | Label | Notes and source |
+|---|---|---|---|---|---|---|---|---|
+| 250k | 86 | 1 lane, SQLite, 215 min | 83 to 95 | 72.6 (66 to 77) | not drained | below target | measured, emulated | 54 good PRs unlanded at the end; `docs/results.md` |
+| 250k | 86 | 2 lanes, 120 min | 91, 92, 77 | 77, 70, 67 | 91, 81, 79 (not drained) | below target | measured, emulated | landed 160, 159, 137 of 180, 179, 150 good (89 to 91 percent) 16 min into the drain, then the cluster replaced the forge pod (no volume, repositories lost); `r86-pg-l2-s*.json` |
+| 1M | 342 | 4 lanes, SQLite, 90 min | 342 | 159, 219, 183 | 185, 259, 216 (not drained) | below target | measured, emulated | `docs/results.md` |
+| 1M | 342 | 8 lanes, 90 min load, 40 min drain | 369, 366, 350 | 215, 226, 244 | 244, 258, 284 (not drained) | below target | measured, emulated | landed 526, 516, 504 of 536, 538, 510 good, 10, 22, 6 unlanded, 0 API errors; `r342-pg-l8-s*.json` |
+| 5M | 1,712 | 20 lanes, 25 min, main after PR 109 | 1,850, 1,747, 1,749 | 254, 241, 227 | 318, 302, 283 (not drained) | below target | measured, emulated | landed 345, 443, 473; driver create timeouts 25, 26, 34; queue scratch PR create timeouts 268, 17, 218 log lines; `r1712-pg-s*.json` |
+| 5M | 1,712 | same with PR 113 (retry in place) | 1,850, 1,747, 1,749 | 291, 224, 223 | 363, 281, 279 (not drained) | below target | measured, emulated | landed 480, 430, 593, inside seed noise; `r1712-pg-retry-s*.json` |
+| 5M | 1,712 | 20 lanes, 30 min load, 20 min drain, Forgejo Actions runners (4 pods, capacity 30), 120 s build, 1 seed | 1,816 | 401 | 348 (not drained) | below target | measured, real | 908 PRs offered, 317 landed, 556 good unlanded, 12 scratch PR create timeouts, 4 driver create timeouts, POST /pulls p90 17 s; `real1712-forgejo-actions-s70.json` |
+| 5M | 1,712 | sharded forge, 3 shards | n/a | n/a | n/a | not proven | not run | design only |
 
 ## Bottlenecks found
 
-- 5M: PR creation on one forge repository. POST /pulls p90 was 12 to 36 seconds in the emulated runs and 17 seconds in the real run; landing stayed at 230 to 400 per hour against 1,712 offered, with 404s fixed and 0 bad merges. Real runners (4 pods, 120 concurrent jobs) did not change the ceiling: the forge host is the limit, not queue logic or CI. PR 113 (retry a member in place) lifted total landed by 19 percent over 3 seeds but not the per-hour rate, which is inside seed noise. The 5M design therefore rests on sharding the forge, which was not run.
-- 1M: lane count. 4 lanes did not drain 342 per hour; 8 lanes landed 97 to 99 percent of good PRs within 40 minutes of the end of 90 minutes of load, with no API errors. Not fully drained, and emulated.
-- 250k: failure handling, fixed by isolation (27 to 39 landed per hour before, 61 to 73 after on one lane); 2 lanes landed 89 to 91 percent within 16 minutes of the end of load.
-- Real-CI note: with a short build the batches stay small (average 2.2 against 3.3 to 4 at 12 minutes), so builds per merge rose to 1.1.
+- 5M: PR creation on one forge repository. POST /pulls p90 was 12 to 36 seconds in the emulated runs and 17 seconds in the real run; landing stayed at 230 to 400 per hour against 1,712 offered, with the 404s fixed and 0 bad merges. Real runners (120 concurrent jobs) did not change the ceiling: the forge host is the limit, not queue logic or CI. PR 113 lifted total landed by 19 percent over 3 seeds but not the per-hour rate, which is inside seed noise.
+- 1M: lane count. 4 lanes did not drain 342 per hour; 8 lanes landed 97 to 99 percent of good PRs within 40 minutes of the end of load, with no API errors. Not fully drained, and emulated.
+- 250k: failure handling, fixed by isolation (27 to 39 landed per hour before, 61 to 73 after on one lane).
+- With a short real build the batches stay small (average 2.2 against 3.3 to 4 at 12 minutes), so builds per merge rose to 1.1.
 
 ## Not proven
 
 - Any run on GitHub Actions or Tekton.
-- Any real 12 minute build; the real run uses a 2 minute job (clone plus sleep) and one seed.
-- Sharded forge at 1,712 per hour.
-- Runner counts and cost are estimates from the sizing model.
+- Any real 12 minute build; the real run used a 2 minute job (clone plus sleep) and one seed.
+- The sharded forge at 1,712 per hour, so the 5M tier.
+- The integration lane at any tier.
+- Runner counts, node counts, forge sizes below the tested ones, and cost are estimates.
+- Recovery from a lost forge (snapshots, backups, replica failover).
 - Issues 70 and 14 stay open: they need real builds at 1,712 per hour.
