@@ -17,11 +17,13 @@ package forgejo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -30,13 +32,20 @@ import (
 )
 
 const (
-	pageSize      = 50
-	maxPages      = 100
-	mergeRetries  = 10
-	retryPause    = 500 * time.Millisecond
-	scratchPrefix = "buzzsaw/scratch/"
-	failedColor   = "#e11d21"
-	shaDisplayLen = 12
+	pageSize     = 50
+	maxPages     = 100
+	mergeRetries = 10
+	retryPause   = 500 * time.Millisecond
+	// scratch pull request lookup: pages of the open list searched, retries
+	// (each waiting retryPause doubled up to maxBackoffShift times) and the
+	// response body kept in a log line.
+	scratchLookupPages = 3
+	lookupRetries      = 6
+	maxBackoffShift    = 3
+	maxLogBody         = 120
+	scratchPrefix      = "buzzsaw/scratch/"
+	failedColor        = "#e11d21"
+	shaDisplayLen      = 12
 )
 
 // Config selects the repository. BaseURL is the API root, for example
@@ -51,12 +60,29 @@ type Config struct {
 	HTTP    *http.Client
 	// RetryPause overrides the wait between mergeability retries (tests).
 	RetryPause time.Duration
+	// Log, when set, receives one line per retried or recovered response.
+	Log func(format string, args ...any)
 }
 
 // Forge is the Forgejo/Gitea adapter.
 type Forge struct {
-	c   Config
-	api restclient.Client
+	c     Config
+	api   restclient.Client
+	stats counters
+}
+
+type counters struct{ retries, exhausted, unnumbered, reused atomic.Int64 }
+
+// RetryStats implements forge.RetryReporter.
+func (f *Forge) RetryStats() forge.RetryStats {
+	return forge.RetryStats{NotFoundRetries: f.stats.retries.Load(), NotFoundExhausted: f.stats.exhausted.Load(),
+		Unnumbered: f.stats.unnumbered.Load(), Reused: f.stats.reused.Load()}
+}
+
+func (f *Forge) logf(format string, args ...any) {
+	if f.c.Log != nil {
+		f.c.Log(format, args...)
+	}
 }
 
 // New fills defaults.
@@ -116,7 +142,11 @@ type pullJSON struct {
 	Title  string `json:"title"`
 	Draft  bool   `json:"draft"`
 	Head   struct {
-		SHA string `json:"sha"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -172,30 +202,152 @@ func (f *Forge) createBranch(ctx context.Context, name, from string) error {
 	return err
 }
 
+// openScratchPR opens the scratch pull request and returns its number, or 0
+// when there is nothing to merge because the commit is already in target.
+//
+// Any create error, including a client timeout (status 0), is returned as is:
+// an earlier version treated status 0 as success, so a timed-out create under
+// load was merged as pull request number 0 and the host answered 404
+// GetPullRequestByIndex whatever the retry (#90). A 2xx body without a number
+// (the API serialises a failed lookup as null) is recovered by looking the
+// pull request up by its head and base. A 409 means the same pull request is
+// already open (an earlier attempt that timed out client side), and is merged
+// rather than mistaken for "already contained". When the pull request that
+// answered 409 is not open any more, only the host's compare can tell a
+// merged one (nothing left to merge) from a closed one (the member has not
+// landed), so the failed lookup alone never counts as "already contained".
+func (f *Forge) openScratchPR(ctx context.Context, target, scratch, sha, title string) (int, error) {
+	var raw json.RawMessage
+	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": scratchTitle + title}, &raw)
+	switch restclient.Status(err) {
+	case 0:
+		if err != nil {
+			return 0, err
+		}
+		var pr struct {
+			Number int `json:"number"`
+		}
+		_ = json.Unmarshal(raw, &pr)
+		if pr.Number >= 1 {
+			return pr.Number, nil
+		}
+		f.stats.unnumbered.Add(1)
+		f.logf("forgejo: create scratch pull request %s -> %s answered without a number (body %q), looking it up", scratch, target, string(raw[:min(len(raw), maxLogBody)]))
+		n, err := f.findScratchPR(ctx, target, scratch, sha)
+		if err != nil {
+			return 0, fmt.Errorf("scratch pull request %s -> %s created without a number: %w", scratch, target, err)
+		}
+		return n, nil
+	case http.StatusConflict:
+		n, lerr := f.findScratchPR(ctx, target, scratch, sha)
+		if lerr == nil {
+			f.stats.reused.Add(1)
+			f.logf("forgejo: scratch pull request %s -> %s already open as #%d, merging it", scratch, target, n)
+			return n, nil
+		}
+		// Merged or closed, or the lookup failed: ask the host whether the
+		// commit landed instead of guessing "already contained".
+		contained, cerr := f.merged(ctx, target, sha)
+		switch {
+		case cerr != nil:
+			return 0, fmt.Errorf("scratch pull request %s -> %s answered 409 and is not open (lookup: %v); whether %s is in %s is unknown: %w", scratch, target, lerr, shortSHA(sha), target, cerr)
+		case !contained:
+			return 0, fmt.Errorf("scratch pull request %s -> %s answered 409 but is not open (lookup: %v) and %s is not contained in %s", scratch, target, lerr, shortSHA(sha), target)
+		}
+		f.logf("forgejo: scratch pull request %s -> %s answered 409 and %s is already in %s: nothing to merge", scratch, target, shortSHA(sha), target)
+		return 0, nil // merged already: nothing to merge
+	case http.StatusUnprocessableEntity:
+		return 0, nil // nothing to merge: already contained
+	}
+	return 0, err
+}
+
+// findScratchPR returns the open pull request from head into base, waiting a
+// bounded time for a just-created one to show up in the list. The head must
+// point at sha in this repository: a fork can carry a branch with the scratch
+// name, and a pull request opened from it must not be merged as ours.
+func (f *Forge) findScratchPR(ctx context.Context, base, head, sha string) (int, error) {
+	for attempt := 0; ; attempt++ {
+		for page := 1; page <= scratchLookupPages; page++ {
+			var prs []pullJSON
+			q := url.Values{"state": {"open"}, "sort": {"recentupdate"}, "limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
+			if _, err := f.do(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+				return 0, err
+			}
+			for _, p := range prs {
+				if p.Head.Ref != head || p.Base.Ref != base || p.Head.SHA != sha {
+					continue
+				}
+				if p.Head.Repo != nil && p.Head.Repo.FullName != f.c.Repo {
+					continue // a fork's branch with the scratch name
+				}
+				return p.Number, nil
+			}
+			if len(prs) < pageSize {
+				break
+			}
+		}
+		if attempt >= lookupRetries {
+			return 0, fmt.Errorf("no open pull request from %s into %s", head, base)
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		}
+	}
+}
+
+// shortSHA shortens a commit id for logs, branch names and errors.
+func shortSHA(sha string) string { return sha[:min(len(sha), shaDisplayLen)] }
+
 // mergeScratch lands commit sha into target through a scratch branch and PR.
 // It returns the host status of the merge call: 0 on success.
+//
+// The scratch branch is deleted only when no open pull request can be left
+// behind on it: the host closes a pull request whose head branch is gone, and
+// an error must not close the pull request a lost create left open: the next
+// attempt reuses it through the 409 path of openScratchPR.
 func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title string) (int, error) {
-	scratch := scratchPrefix + sha[:min(len(sha), shaDisplayLen)] + "-" + style
+	scratch := scratchPrefix + shortSHA(sha) + "-" + style
 	if err := f.createBranch(ctx, scratch, sha); err != nil && restclient.Status(err) != http.StatusConflict {
 		return 0, err
 	}
-	defer func() { _ = f.DeleteRef(ctx, scratch) }()
-	var pr struct {
-		Number int `json:"number"`
+	keepScratch := true
+	defer func() {
+		if !keepScratch {
+			_ = f.DeleteRef(ctx, scratch)
+		}
+	}()
+	number, err := f.openScratchPR(ctx, target, scratch, sha, title)
+	if err != nil {
+		return 0, err // keep the branch: the create may have opened a pull request after all
 	}
-	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": scratchTitle + title}, &pr)
-	switch restclient.Status(err) {
-	case 0:
-	case http.StatusUnprocessableEntity, http.StatusConflict:
-		return http.StatusNoContent, nil // nothing to merge: already contained
-	default:
-		return 0, err
+	if number == 0 {
+		keepScratch = false // no pull request exists: already contained
+		return http.StatusNoContent, nil
 	}
 	for attempt := 0; ; attempt++ {
-		_, err = f.do(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", pr.Number), map[string]any{"Do": style, "MergeTitleField": title}, nil)
+		_, err = f.do(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]any{"Do": style, "MergeTitleField": title}, nil)
 		st := restclient.Status(err)
-		if err == nil || (st != http.StatusMethodNotAllowed && st != http.StatusNotFound) || attempt >= mergeRetries {
+		if st == http.StatusNotFound {
+			if attempt >= mergeRetries {
+				f.stats.exhausted.Add(1)
+				f.logf("forgejo: merge of scratch pull request #%d (%s -> %s) still 404 after %d retries: %v", number, scratch, target, attempt, err)
+			} else {
+				f.stats.retries.Add(1)
+			}
+		}
+		if err == nil {
+			keepScratch = false // merged: the branch is only clutter now
+			return st, nil
+		}
+		if st == http.StatusMethodNotAllowed {
+			keepScratch = false // unmergeable: closing the pull request is the cleanup
 			return st, err
+		}
+		if st != http.StatusNotFound || attempt >= mergeRetries {
+			return st, err // keep the branch: the pull request stays open for the next attempt
 		}
 		select {
 		case <-ctx.Done():

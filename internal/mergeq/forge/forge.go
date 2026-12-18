@@ -105,6 +105,20 @@ type RefLister interface {
 	ListRefs(ctx context.Context, prefix string) ([]string, error)
 }
 
+// RetryStats are cumulative counts of host responses an adapter retried.
+type RetryStats struct {
+	NotFoundRetries   int64 // retries after a 404 on a scratch pull request
+	NotFoundExhausted int64 // 404s still returned after the last retry
+	Unnumbered        int64 // pull request creations answered 2xx without a pull request number
+	Reused            int64 // scratch pull requests found already open and merged instead of recreated
+}
+
+// RetryReporter is optional: an adapter that retries host responses reports
+// how often, shared by every lane that uses it.
+type RetryReporter interface {
+	RetryStats() RetryStats
+}
+
 // FileLister is optional: a forge that can list the files a PR changes lets
 // path and CODEOWNERS routers place PRs in lanes.
 type FileLister interface {

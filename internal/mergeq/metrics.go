@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
 
 // Snapshot is a consistent read of the queue for metrics. Wait is the age of
@@ -29,6 +31,11 @@ type Snapshot struct {
 	ReviewHeadroomPct float64
 	ReviewOrder       []int
 	ReviewNext        []int
+
+	// Adapter retries, shared by all lanes that use the adapter (zero for a
+	// forge that reports none).
+	ForgeRetries forge.RetryStats
+	HasRetries   bool
 }
 
 // Snapshot returns the current metrics.
@@ -52,6 +59,9 @@ func (q *Queue) Snapshot() Snapshot {
 	}
 	s.ReviewOrder = append([]int(nil), q.rv.order...)
 	s.ReviewNext = append([]int(nil), q.rv.next...)
+	if r, ok := q.f.(forge.RetryReporter); ok {
+		s.ForgeRetries, s.HasRetries = r.RetryStats(), true
+	}
 	return s
 }
 
@@ -94,9 +104,26 @@ type labelled struct {
 	snap Snapshot
 }
 
+// forgeFamilies are adapter-wide, so they are written once without a lane label.
+var forgeFamilies = []family{
+	{"forge_not_found_retries_total", "counter", "Retries after a 404 on a scratch pull request.", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundRetries) }},
+	{"forge_not_found_exhausted_total", "counter", "404s still returned after the last retry (a tick error).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundExhausted) }},
+	{"forge_unnumbered_pulls_total", "counter", "Pull request creations answered without a number and recovered by lookup.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Unnumbered) }},
+	{"forge_reused_pulls_total", "counter", "Scratch pull requests found already open and merged instead of recreated.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Reused) }},
+}
+
 // writeFamilies states each metric family once and writes one sample per
 // snapshot, so several queues can share one endpoint.
 func writeFamilies(w io.Writer, snaps []labelled) {
+	for _, s := range snaps {
+		if !s.snap.HasRetries {
+			continue
+		}
+		for _, f := range forgeFamilies {
+			fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\nbuzzsaw_queue_%s %g\n", f.name, f.help, f.name, f.kind, f.name, f.val(s.snap))
+		}
+		break
+	}
 	for _, f := range families {
 		fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\n", f.name, f.help, f.name, f.kind)
 		for _, s := range snaps {

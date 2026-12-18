@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -170,7 +171,7 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
-		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks}
+		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: log.Printf}
 }
 
 // queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
