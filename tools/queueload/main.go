@@ -56,7 +56,38 @@ type cfg struct {
 	tier, extra                       string
 	seed                              int64
 	integrate                         bool
+	realCI                            bool
+	statusCtx                         string
 }
+
+// realWorkflow is committed to main with -real-ci: Forgejo Actions builds every
+// temporary queue branch on a runner. The job clones the branch, fails when the
+// root holds a bad/ directory and otherwise waits the configured seconds, so the
+// orchestration (runner scheduling, status reporting) is real and the build
+// work is a fixed sleep. Superseded pushes to one branch are cancelled.
+const realWorkflow = `name: ci
+on:
+  push:
+    branches: ['buzzsaw/**']
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ci:
+    runs-on: RUNS_ON
+    steps:
+      - run: |
+          u="${{ github.server_url }}"
+          git clone --quiet --depth 1 --branch "${{ github.ref_name }}" "${u%%://*}://ci:${{ github.token }}@${u#*://}/${{ github.repository }}.git" w
+          if [ -d w/bad ]; then echo bad change; exit 1; fi
+          sleep SLEEP_SECONDS
+`
+
+const (
+	realStatusContext = "ci / ci (push)"
+	workflowPath      = ".forgejo/workflows/ci.yml"
+	realRunsOn        = "host"
+)
 
 type client struct {
 	api, token string
@@ -157,6 +188,8 @@ func main() {
 	flag.Int64Var(&f.seed, "seed", 70, "random seed for arrivals and failures")
 	flag.StringVar(&f.extra, "queue-args", "", "extra flags passed to buzzsaw queue run, space separated (for example \"-isolate-failures -bisect-fanout 3\")")
 	flag.BoolVar(&f.integrate, "integrate", false, "run the integration lane with lanes")
+	flag.BoolVar(&f.realCI, "real-ci", false, "build with Forgejo Actions runners instead of the status emulator; -ci-wall becomes the job's sleep")
+	flag.StringVar(&f.statusCtx, "status-context", "", "required status context (default ci, or \"ci / ci (push)\" with -real-ci)")
 	flag.Parse()
 	tok := os.Getenv(f.tokenEnv)
 	if f.api == "" || tok == "" {
@@ -170,6 +203,12 @@ func main() {
 			os.Exit(2)
 		}
 		f.lanes, f.batch, f.depth = t.Lanes, t.BatchSize, t.Depth
+	}
+	if f.statusCtx == "" {
+		f.statusCtx = statusContext
+		if f.realCI {
+			f.statusCtx = realStatusContext
+		}
 	}
 	if f.repo == "" {
 		f.repo = fmt.Sprintf("load-%d", time.Now().Unix())
@@ -198,6 +237,13 @@ func (r *run) setup() ([]string, error) {
 	}
 	for _, s := range steps {
 		if _, err := r.c.do(s.method, s.path, s.in, nil); err != nil {
+			return nil, err
+		}
+	}
+	if r.cfg.realCI {
+		wf := strings.NewReplacer("RUNS_ON", realRunsOn, "SLEEP_SECONDS", fmt.Sprint(int(r.cfg.ciWall.Seconds()))).Replace(realWorkflow)
+		in := map[string]string{"branch": "main", "content": base64.StdEncoding.EncodeToString([]byte(wf)), "message": "ci workflow"}
+		if _, err := r.c.do("POST", r.p("/contents/"+workflowPath), in, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -363,7 +409,7 @@ func (r *run) finish(sha string) {
 
 func (r *run) queueArgs(lanes int) []string {
 	args := []string{"queue", "run", "-forge", "forgejo", "-repo", r.repo, "-base", "main", "-api-url", r.cfg.api,
-		"-token-env", r.cfg.tokenEnv, "-label", queueLabel, "-required-checks", statusContext, "-hold-labels", "hold",
+		"-token-env", r.cfg.tokenEnv, "-label", queueLabel, "-required-checks", r.cfg.statusCtx, "-hold-labels", "hold",
 		"-poll", r.cfg.poll.String(), "-max-wait", r.cfg.maxWait.String(), "-events", r.cfg.events}
 	if r.cfg.tier != "" {
 		args = append(args, "-tier", r.cfg.tier)
@@ -431,7 +477,12 @@ func (r *run) main() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var ciWG sync.WaitGroup
 	ciWG.Add(1)
-	go func() { defer ciWG.Done(); r.emulateCI(ctx) }()
+	go func() {
+		defer ciWG.Done()
+		if !r.cfg.realCI {
+			r.emulateCI(ctx)
+		}
+	}()
 	start := time.Now()
 	fmt.Fprintf(os.Stderr, "repo %s: rate %.0f/hr bad %.3f lanes %d B %d D %d ci-wall %s\n",
 		r.repo, r.cfg.rate, r.cfg.bad, len(bases), r.cfg.batch, r.cfg.depth, r.cfg.ciWall)
@@ -553,7 +604,7 @@ func (r *run) summarize(bases []string, start, genEnd time.Time, backlog int) Re
 	r.mu.Lock()
 	res.GoodNotLanded = len(r.good) - res.Landed
 	for _, e := range evs {
-		if e.Ev == obs.EvBuild && r.built[e.SHA] {
+		if e.Ev == obs.EvBuild && (r.cfg.realCI || r.built[e.SHA]) {
 			res.EmulatorBuilds++
 		}
 	}
