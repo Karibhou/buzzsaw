@@ -59,6 +59,14 @@ Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assum
 
 Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0 and v0.4.0 (notes in `docs/release-notes-v0.3.md` and `docs/release-notes-v0.4.md`). The Tekton adapter is still planned. See `docs/`.
 
+## More documentation
+
+- [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.
+- [`docs/ci-triggers.md`](docs/ci-triggers.md): how CI starts on queue temp branches. Read this first: it is a prerequisite for `queue run`.
+- [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md): the forge adapter boundary.
+- [`docs/results.md`](docs/results.md): measured results.
+- [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
+
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
