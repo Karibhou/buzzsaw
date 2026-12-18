@@ -135,7 +135,26 @@ Reading:
 - Ejected is lower than bad drawn because bad PRs still queued or in isolation when the run ended are not counted. The harness's good-PR-unlanded counts include PRs queued behind them.
 - Builds per merge here counts all queue builds, including isolation builds and cancelled builds, over landed PRs, so it falls when more PRs land. It is not a cost-per-ejection figure.
 - Simulated (deterministic fake forge, 12 minute build, 3 hours at 86 per hour, `TestIsolateFailuresSimulation`): old 50.3 per hour at 3% and 20.8 per hour at 5% with a 68 PR backlog, new 72.6 and 64.8 with no backlog. The testbed at 5% (61.0) is in the same range; the testbed old-behaviour numbers are lower than the simulated ones.
-- The fix for the Forgejo 404 retry (#90) is in this change and unit tested against a lagging mock. It did not fix the real forge: on PostgreSQL Forgejo with 20 lanes (testbed, 1,816 per hour, 30 minutes of load) the old binary logged 329 and the retry binary 321 `GetPullRequestByIndex` 404 tick errors, so #90 stays with its owner. SQLite runs logged none.
+- The Forgejo 404 retry (#98) did not fix the real forge: on PostgreSQL Forgejo with 20 lanes (testbed, 1,816 per hour, 30 minutes of load) the old binary logged 329 and the retry binary 321 `GetPullRequestByIndex` 404 tick errors. The cause and fix are in the next section (#90, #104).
+
+### Forgejo scratch pull request 404 (#90), root cause and re-measurement (testbed: Forgejo on PostgreSQL, 20 lanes, emulated 12 minute CI)
+
+Root cause: a `POST /pulls` that timed out client side under load returned status 0, which the adapter read as success, so it merged pull request number 0 and the host answered `404 GetPullRequestByIndex` however often it retried. It was not an eventual consistency window, a merged or closed race, or an index or pagination bug. Since #104 a failed create is returned as an error and retried on the next tick, a 2xx without a number is looked up by head and base, and a 409 reuses the open scratch pull request.
+
+Three seeds (70, 71, 72), one Forgejo and PostgreSQL pair per seed, `-lanes 20 -batch 6 -depth 5`, 3% bad (1% in the stress rows).
+
+| Shape | Binary | PRs offered (per seed) | 404 tick errors per seed | Bad PRs landed |
+|---|---|---|---|---|
+| 1,712 per hour, 25 minutes of load | before (#98 retry) | 771, 728, 729 | 124, 141, 119 | 0 |
+| 1,712 per hour, 25 minutes of load | fix commit | 771, 728, 729 | 0, 0, 0 | 0 |
+| 1,712 per hour, 25 minutes of load | merged main (#104) | 771, 728, 729 | 0, 0, 0 | 0 |
+| 342 per hour, 65 minutes of load | before and fix | 397, 399, 369 | 0 and 0 in every seed | 0 |
+| 86 per hour, 220 minutes of load | before and fix | 346, 335, 305 | 0 and 0 in every seed | 0 |
+
+- Reading: the 404s only appear when the forge is overloaded enough for PR creates to time out (60 s driver timeout), so 342 and 86 per hour with 20 lanes did not reproduce them even before the fix; the 1,712 per hour rows are the discriminating test. 404 ticks went from 119 to 141 per seed to 0.
+- Bounded remainder: the fix binary still logged 43 to 127 tick errors per run of the form `Post .../pulls: context deadline exceeded`. These are the same overload timeouts, now reported honestly and retried instead of turning into a 404. They are forge capacity (about 1,200 merges per hour per Forgejo), not queue logic.
+- Landed counts at the 1,712 per hour shape are overload dependent and noisy (130 to 172 per run across binaries and seeds), so they are not a throughput comparison.
+- Testbed caveat: the three forges ran four concurrent repositories each for the 342 and 86 per hour rows, which caused some 401 and 500 answers from PostgreSQL connection exhaustion (`cannot assign requested address`) in both binaries; none of them were 404.
 
 ### 342 per hour, 4 lanes, longer runs and the integration lane (testbed: Forgejo 11, SQLite, emulated 12 minute CI)
 
