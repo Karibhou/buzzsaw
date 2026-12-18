@@ -49,6 +49,8 @@ type Options struct {
 	Log func(format string, args ...any)
 	// ListCacheTTL (Forgejo and Gitea only) is how long one open pull request list is shared between callers.
 	ListCacheTTL time.Duration
+	// GitMerge (Forgejo and Gitea only) builds batches with git instead of scratch pull requests.
+	GitMerge bool
 }
 
 // DefaultTokenEnv is the token variable consulted when none is named.
@@ -89,7 +91,7 @@ func Open(o Options) (forge.Forge, error) {
 			return nil, fmt.Errorf("%s needs an API base URL (-api-url or %s), for example https://host/api/v1", o.Forge, URLEnv)
 		}
 		return forgejo.New(forgejo.Config{Kind: strings.ToLower(o.Forge), BaseURL: url, Token: o.Token, Repo: o.Repo,
-			Labels: o.Labels, DryRun: o.DryRun, Log: o.Log, ListCacheTTL: o.ListCacheTTL}), nil
+			Labels: o.Labels, DryRun: o.DryRun, Log: o.Log, ListCacheTTL: o.ListCacheTTL, GitMerge: o.GitMerge}), nil
 	case GitLab:
 		return gitlab.New(gitlab.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, Labels: o.Labels, DryRun: o.DryRun}), nil
 	}

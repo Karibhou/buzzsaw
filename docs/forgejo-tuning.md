@@ -38,9 +38,18 @@ What this shows:
 
 Not tested (no data, so no claim): indexer/webhook/notification toggles, Postgres memory tuning, queue worker counts, tmpfs vs PVC, CPU limits, multi-repo layout. The PVC runs match the earlier no-volume results, so volume choice did not show up as a regression.
 
-## Buzzsaw-side alternative: one scratch PR per batch (estimate, not run)
+## Buzzsaw-side alternative: one scratch PR per batch (`-git-merge`, measured, emulated)
 
-Forgejo REST has no endpoint to merge two commits or move a ref, so a REST-only queue cannot avoid scratch PRs; avoiding them needs git-protocol push access (merge locally, push the branch, set a commit status). Since scratch PRs are about 69% of creations (measured, finding 3) and each costs an `issue_index` lock, a git push per batch would cut PR creations by roughly half or more (estimate) and remove the index-lock queue seen above. It is not small or safe (new credential and push path), so it was not implemented.
+Forgejo REST has no endpoint to merge two commits or move a ref, so a REST-only queue cannot avoid scratch PRs. `-git-merge` (Forgejo and Gitea, off by default) builds the batch tip with the `git` binary (fetch by sha, `merge-tree --write-tree`, `commit-tree`, push the temp branch), so members cost no scratch branch or PR; only the final fast-forward still uses one scratch PR per batch. It needs `git` on the host running Buzzsaw and push access for the token. A conflict is reported as before; any other git error falls back to the pull request path.
+
+Paired run against `-list-cache 2s` (stock Forgejo 11.0.16, same shape, 3 seeds, 25 min load + 25 min drain, emulated CI):
+
+| Variant | Landed s70/71/72 | Landed/hr during load | POST /pulls p90 (s) | PRs in DB (scratch) |
+|---|---|---|---|---|
+| `-list-cache 2s` | 521 / 636 / 567 | 248 / 365 / 311 | 26.4 / 14.9 / 20.4 | 2365 (1625) / 2226 (1499) / 2341 (1623) |
+| `-list-cache 2s -git-merge` | 636 / 626 / 651 | 393 / 287 / 378 | 2.4 / 4.2 / 4.0 | 983 (212) / 938 (210) / 943 (214) |
+
+Mean landed 575 to 638 (+11%), landed/hr during load 308 to 353 (+15%), PR creations down about 60% and scratch PRs down about 87%, API errors 0 (vs 32/1/11). Gains in landed are modest and not uniform (seed 71 is flat to slightly lower: 636 vs 626), because merging and CI wall time still limit landing; the clear win is creation latency and forge load. The earlier `-list-cache` baseline of 532/601/568 is consistent with this control. Bad PRs landed: 0 in every run.
 
 ## Upstream issue draft (not posted)
 

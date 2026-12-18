@@ -69,6 +69,14 @@ type Config struct {
 	// ListCacheTTL is how long one list of open pull requests is shared by
 	// ListQueued callers (the lanes of a partitioned queue). Zero lists on every call.
 	ListCacheTTL time.Duration
+	// GitMerge builds each batch locally with git and pushes it, instead of
+	// opening one scratch branch and pull request per member. It needs the git
+	// binary and push access; any git failure other than a conflict falls
+	// back to the pull request path.
+	GitMerge bool
+	// GitDir is the bare repository used as scratch space (default: a new
+	// temporary directory). GitRemote overrides the clone URL derived from BaseURL.
+	GitDir, GitRemote string
 }
 
 // Forge is the Forgejo/Gitea adapter.
@@ -80,6 +88,9 @@ type Forge struct {
 	snapMu sync.Mutex
 	snap   []pullJSON
 	snapAt time.Time
+
+	gitMu  sync.Mutex
+	gitDir string
 }
 
 type counters struct{ retries, exhausted, unnumbered, reused atomic.Int64 }
@@ -430,6 +441,14 @@ func (f *Forge) mergeMember(ctx context.Context, name string, m forge.PR) (int, 
 }
 
 func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members []forge.PR) (string, error) {
+	if f.c.GitMerge && !f.c.DryRun {
+		sha, err := f.gitTempRef(ctx, name, parent, members)
+		var ce *forge.ConflictError
+		if err == nil || errors.As(err, &ce) || ctx.Err() != nil {
+			return sha, err
+		}
+		f.logf("forgejo: git merge of %s failed (%v), using pull requests", name, err)
+	}
 	if err := f.createBranch(ctx, name, parent); err != nil {
 		return "", err
 	}

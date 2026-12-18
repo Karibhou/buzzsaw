@@ -67,7 +67,7 @@ type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
 	exclude                                                                                string
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
-	allowForks, adaptive, parallel, integrate, isolate                                     bool
+	allowForks, adaptive, parallel, integrate, isolate, gitMerge                           bool
 	tier, metricsAddr, appKeyFile                                                          string
 	hiveURL, hiveTokenEnv                                                                  string
 	minHeadroom                                                                            float64
@@ -83,6 +83,7 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.tokenEnv, "token-env", "", "environment variable holding the API token (default per forge: GITHUB_TOKEN, FORGEJO_TOKEN, GITEA_TOKEN)")
 	fs.StringVar(&q.apiURL, "api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo/Gitea: https://host/api/v1; env "+forges.URLEnv+")")
 	fs.DurationVar(&q.listCache, "list-cache", 0, "Forgejo/Gitea only: share one open pull request list between lanes for this long (0 lists once per lane tick)")
+	fs.BoolVar(&q.gitMerge, "git-merge", false, "Forgejo/Gitea only: build each batch with the git binary and push it (needs push access) instead of one scratch pull request per member; falls back to pull requests on git errors")
 	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
 	fs.StringVar(&q.label, "label", "queue", "admission label")
 	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label)")
@@ -172,7 +173,7 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
-		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: log.Printf, ListCacheTTL: q.listCache}
+		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: log.Printf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
 }
 
 // queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
