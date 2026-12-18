@@ -167,7 +167,8 @@ PRs must target the lane branch they route to. Lane runs share one event log (th
 `queue report` summarises each lane) and one metrics endpoint (every sample carries a `lane` label).
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
-`-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-metrics-addr` (Prometheus text at `/metrics`).
+`-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-isolate-failures` (a red batch's members leave the pool and are bisected by isolation builds on the base tip while the pool keeps landing; `-bisect-fanout` default 2, `-max-bisect-builds` caps isolation builds per red batch, `-isolation-slots` caps concurrent isolation builds; a PR that is red alone is ejected and its head SHA remembered so it is not re-batched), `-metrics-addr` (Prometheus text at `/metrics`).
+Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
 (fake and GitHub) has leftovers from a crashed run deleted. Forgejo, Gitea and GitLab do not list refs yet, so an
 operator must delete orphans there. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
@@ -206,7 +207,7 @@ Parallel bisect and adaptive batch did not help at 342/hr. Stacked speculation m
 ## Running it
 
 ```
-buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-lanes N [-integrate]] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
+buzzsaw queue run    -repo OWNER/REPO -base BRANCH [-label queue] [-tier 250k | -batch 6 -depth 5] [-lanes N [-integrate]] [-adaptive-batch -min-batch 2] [-parallel-bisect] [-isolate-failures [-bisect-fanout 3 -max-bisect-builds 5]] [-metrics-addr :9090] [-trigger KIND] -events queue.jsonl
 buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -admit-labels lgtm,approved -variants 6:5:0,1:4:0,6:5:0.02 -ci-wall 12m -events shadow.jsonl
 buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
 ```

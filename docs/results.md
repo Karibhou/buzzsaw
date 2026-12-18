@@ -102,14 +102,49 @@ Testbed, measured, SQLite Forgejo, one lane, `250k` preset (B6 D5), two runs sid
 
 Reading: the queue did not keep up with 86 per hour at either rate, and the gap is a failure-rate effect. With 2 bad PRs in 131 the lane landed 99 of 129 good PRs; with 7 bad it landed 14. In both runs each ejection cost about 4 red builds (red builds per ejected: 4), and with a 12 minute build each red build blocks the lane behind it, so bad-PR isolation, not build capacity, set the rate. Builds per merge went up to 3.7 because almost all builds were wasted on batches holding a bad PR. The simulation's "80 merges per hour at 1% bad, 0.24 builds per merge" for this shape was not reproduced at 3% or 5%. Two bad PRs and seven bad PRs are small samples from one seed, so the size of the gap between the two runs is not a stable estimate; the direction (steep loss as failures rise) matches the 342 per hour runs above. One lane was used; 4 lanes at 342 per hour (3% and 6% rows above) show the same pattern.
 
+### After: failure isolation off the critical path (`-isolate-failures`), before and after
+
+Cause of the collapse above: a red batch discarded every stacked batch behind it, and sequential halving repeated that discard at each level (about 4 red builds per ejected PR). Change: with `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5`, the members of a red batch leave the pool and are bisected by isolation builds on the base tip, in parallel with the pool that keeps batching and landing. Isolation builds never land; only stacked pool batches fast-forward the base, so a landing is still a commit CI tested. A PR that is red alone is ejected and its head SHA is remembered, so the same head is not batched again; a new head gets a fresh chance. The flags are opt-in; tier presets are unchanged. Review gate behaviour is unchanged (suspects released from isolation rejoin the pool and still pass the review check).
+
+All rows below are **testbed**: real `buzzsaw queue run`, Forgejo 11 on SQLite in the `hive-ci` cluster, emulated 12 minute CI, 3 seeds (70, 71, 72). Each seed ran a baseline (the old behaviour, same binary) and an isolate run on the same arrival and bad-PR sequence on its own repository, so the pairs are comparable. Sums over the 3 seeds; "landed per hour" is during load, mean with min to max over seeds. Bad PRs landed: 0 in all 36 runs (`bad_files_on_landing_branches`), and 0 queue tick errors with 404 in the 86 per hour runs.
+
+86 per hour, one lane, `250k` preset (B6 D5), 215 minutes of load, 40 minutes of drain, 298 to 340 PRs per seed:
+
+| Bad | Mode | Landed (3 seeds) | Landed per hour | Builds per merge (mean) | Bad drawn / ejected | Good PRs unlanded at end |
+|---|---|---|---|---|---|---|
+| 3% | before | 502 of 967 | 38.9 (33 to 46) | 0.68 | 27 / 12 | 438 |
+| 3% | after | 886 of 967 | 72.6 (66 to 77) | 0.47 | 27 / 23 | 54 |
+| 5% | before | 361 of 967 | 27.1 (19 to 36) | 0.94 | 51 / 14 | 555 |
+| 5% | after | 823 of 967 | 61.0 (53 to 69) | 0.65 | 51 / 40 | 93 |
+
+342 per hour, `1m-lanes` (4 lanes, B6 D5), 60 minutes of load, 35 minutes of drain, 340 to 376 PRs per seed:
+
+| Bad | Mode | Landed (3 seeds) | Landed per hour | Builds per merge (mean) | Bad drawn / ejected | Good PRs unlanded at end |
+|---|---|---|---|---|---|---|
+| 1% | before | 814 of 1082 | 191 (144 to 240) | 0.75 | 13 / 7 | 255 |
+| 1% | after | 1001 of 1082 | 205 (200 to 209) | 0.55 | 13 / 7 | 68 |
+| 3% | before | 581 of 1082 | 113 (67 to 173) | 1.01 | 27 / 11 | 474 |
+| 3% | after | 980 of 1082 | 194 (172 to 210) | 0.57 | 27 / 19 | 75 |
+| 6% | before | 445 of 1082 | 74 (67 to 82) | 1.44 | 63 / 19 | 574 |
+| 6% | after | 714 of 1082 | 141 (131 to 160) | 1.11 | 63 / 29 | 305 |
+
+Reading:
+
+- The change roughly doubles landing at 3% to 6% bad and removes most of the seed spread at 1% and 3%. At 86 per hour it lands 61 to 73 per hour against 27 to 39, still below the 86 offered; the aggregate backlog at the end of a 215 minute run is 54 (3%) and 93 (5%) good PRs, against 438 and 555 before. Per seed, 3% landed everything in 2 of 3 seeds (seeds 71 and 72) and left 54 in seed 70; 5% left 0, 10 and 83.
+- At 342 per hour with 4 lanes it lands 194 to 205 per hour at 1% and 3%, but not the 342 offered, and it does not keep up at 6% (141 per hour, 305 good PRs unlanded). A 342 per hour offered stream was not drained in any run, before or after.
+- Ejected is lower than bad drawn because bad PRs still queued or in isolation when the run ended are not counted. The harness's good-PR-unlanded counts include PRs queued behind them.
+- Builds per merge here counts all queue builds, including isolation builds and cancelled builds, over landed PRs, so it falls when more PRs land. It is not a cost-per-ejection figure.
+- Simulated (deterministic fake forge, 12 minute build, 3 hours at 86 per hour, `TestIsolateFailuresSimulation`): old 50.3 per hour at 3% and 20.8 per hour at 5% with a 68 PR backlog, new 72.6 and 64.8 with no backlog. The testbed at 5% (61.0) is in the same range; the testbed old-behaviour numbers are lower than the simulated ones.
+- The fix for the Forgejo 404 retry (#90) is in this change and unit tested against a lagging mock. It is not confirmed on the real forge: the 404s were seen only on the PostgreSQL 20 lane run, and these runs used SQLite and logged none.
+
 ### What 342 and 1,712 per hour need (from these runs)
 
-- Offered load of 342 and 1,712 per hour was generated for real. A drained 342 per hour was not demonstrated with a 12 minute build in any tested shape, and 1,712 per hour was not landed at the offered rate in any run. These tiers are not verified.
+- Offered load of 342 and 1,712 per hour was generated for real. A drained 342 per hour was not demonstrated with a 12 minute build in any tested shape (best: 205 per hour landed at 1% with isolation), and 1,712 per hour was not landed at the offered rate in any run. These tiers are not verified.
 - Forge: one Forgejo at 12 CPU topped out near 1,200 to 1,400 landed per hour with a 1 minute build. 1,712 needs a bigger or sharded forge host, or the work spread over several forge instances; this is derived from throttling and latency, not from a run on larger hardware.
 - CI capacity (derived, estimate): at the measured 0.54 to 0.69 builds per merge, 342 per hour is about 188 builds per hour, about 37 concurrent 12 minute builds, and 1,712 per hour is about 1,180 builds per hour, about 235 concurrent builds. That is on top of the PR-level CI.
-- Queue shape: B and D need to be raised or the failure rate lowered until measured landing reaches the offered rate; the runs above show the present presets losing 45% of throughput to discarded builds and bisect rounds. Not tried: parallel bisect, adaptive batch, the integration lane, more depth, and holding a failing PR out of speculation.
-- Failure rate: near 1% post-CI failures is the most any tested shape tolerates; at 3% and above the queue falls well behind, including the 250k shape at 86 per hour.
-- Not measured here: real CI (builds were emulated), a GitHub backend, the integration lane, runs longer than about 65 minutes, more than one seed, and API calls per merge.
+- Queue shape: failure isolation (above) recovered much of the loss at 3% to 6% bad, but 342 per hour still needs more: at 4 lanes of B6 D5 with a 12 minute build the measured ceiling is about 205 per hour, so it needs more lanes or depth and CI capacity, tested the same way. Not tried: parallel bisect and adaptive batch on the testbed, the integration lane, more depth.
+- Failure rate: with isolation, 1% to 3% post-CI failures landed about 57% to 60% of 342 per hour (4 lanes) and 84% of 86 per hour at 3% (one lane); 5% landed 71% of 86 per hour and 6% landed 41% of 342 per hour. Without it, 3% and above collapse.
+- Not measured here: real CI (builds were emulated), a GitHub backend, the integration lane, runs longer than about 4.3 hours, API calls per merge.
 
 Reproduce: `kubectl apply -f test/load/queueload.yaml`, create a user and token in the Forgejo pod, copy `buzzsaw` and `queueload` (linux amd64, `go build ./cmd/buzzsaw ./tools/queueload`) to the runner pod, then for example `FORGEJO_TOKEN=... queueload -api http://forgejo:3000/api/v1 -buzzsaw ./buzzsaw -rate 342 -gen 40m -drain 25m -ci-wall 12m -bad 0.01 -tier 1m-lanes`. Per-run JSON is in `test/load/results/`. Delete with `kubectl delete namespace buzzsaw-load70`.
 

@@ -194,7 +194,7 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 	for attempt := 0; ; attempt++ {
 		_, err = f.do(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", pr.Number), map[string]any{"Do": style, "MergeTitleField": title}, nil)
 		st := restclient.Status(err)
-		if err == nil || st != http.StatusMethodNotAllowed || attempt >= mergeRetries {
+		if err == nil || (st != http.StatusMethodNotAllowed && st != http.StatusNotFound) || attempt >= mergeRetries {
 			return st, err
 		}
 		select {

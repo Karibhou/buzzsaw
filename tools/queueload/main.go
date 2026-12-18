@@ -53,7 +53,7 @@ type cfg struct {
 	gen, drain, ciWall, poll, maxWait time.Duration
 	lanes, batch, depth               int
 	binary, events, out, queueLog     string
-	tier                              string
+	tier, extra                       string
 	seed                              int64
 	integrate                         bool
 }
@@ -155,6 +155,7 @@ func main() {
 	flag.StringVar(&f.queueLog, "queue-log", "queueload-queue.log", "queue stderr log")
 	flag.StringVar(&f.out, "out", "-", "result JSON file, - for stdout")
 	flag.Int64Var(&f.seed, "seed", 70, "random seed for arrivals and failures")
+	flag.StringVar(&f.extra, "queue-args", "", "extra flags passed to buzzsaw queue run, space separated (for example \"-isolate-failures -bisect-fanout 3\")")
 	flag.BoolVar(&f.integrate, "integrate", false, "run the integration lane with lanes")
 	flag.Parse()
 	tok := os.Getenv(f.tokenEnv)
@@ -365,16 +366,17 @@ func (r *run) queueArgs(lanes int) []string {
 		"-token-env", r.cfg.tokenEnv, "-label", queueLabel, "-required-checks", statusContext, "-hold-labels", "hold",
 		"-poll", r.cfg.poll.String(), "-max-wait", r.cfg.maxWait.String(), "-events", r.cfg.events}
 	if r.cfg.tier != "" {
-		return append(args, "-tier", r.cfg.tier)
+		args = append(args, "-tier", r.cfg.tier)
+	} else {
+		args = append(args, "-batch", fmt.Sprint(r.cfg.batch), "-depth", fmt.Sprint(r.cfg.depth))
+		if lanes > 1 {
+			args = append(args, "-lanes", fmt.Sprint(lanes))
+		}
+		if r.cfg.integrate {
+			args = append(args, "-integrate")
+		}
 	}
-	args = append(args, "-batch", fmt.Sprint(r.cfg.batch), "-depth", fmt.Sprint(r.cfg.depth))
-	if lanes > 1 {
-		args = append(args, "-lanes", fmt.Sprint(lanes))
-	}
-	if r.cfg.integrate {
-		args = append(args, "-integrate")
-	}
-	return args
+	return append(args, strings.Fields(r.cfg.extra)...)
 }
 
 // Result is what one run reports. Every field is measured on the testbed.
@@ -569,7 +571,7 @@ func (r *run) summarize(bases []string, start, genEnd time.Time, backlog int) Re
 	res.Config = map[string]any{"rate_per_hr": r.cfg.rate, "bad_fraction": r.cfg.bad, "lanes": len(bases),
 		"batch": r.cfg.batch, "depth": r.cfg.depth, "tier": r.cfg.tier, "ci_wall_s": r.cfg.ciWall.Seconds(),
 		"poll_s": r.cfg.poll.Seconds(), "max_wait_s": r.cfg.maxWait.Seconds(), "load_s": r.cfg.gen.Seconds(),
-		"seed": r.cfg.seed, "integrate": r.cfg.integrate}
+		"seed": r.cfg.seed, "integrate": r.cfg.integrate, "queue_args": r.cfg.extra}
 	return res
 }
 

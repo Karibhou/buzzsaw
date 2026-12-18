@@ -52,6 +52,22 @@ type Config struct {
 	// so a green half can land while the red half is still being isolated. A
 	// green half that is not first costs one rebuild once the other lands.
 	ParallelBisect bool
+	// IsolateFailures takes the members of a red batch out of the pool and finds
+	// the culprit with isolation builds on the base tip, off the critical path:
+	// the PRs behind them keep batching and landing meanwhile. A group that
+	// builds green returns its members to the pool; a group that builds red is
+	// split again; a single PR that is red alone is ejected, and its head is
+	// remembered so the same head is never batched again. Isolation builds never
+	// land, so every landing is still a fast-forward of a commit CI tested.
+	IsolateFailures bool
+	// BisectFanout is how many groups a red batch splits into under
+	// IsolateFailures (default 2). More groups finish in fewer rounds.
+	BisectFanout int
+	// MaxBisectBuilds caps the isolation builds spent on one red batch; past
+	// the cap the remaining members are built one per group. 0 means no cap.
+	MaxBisectBuilds int
+	// IsolationSlots caps concurrent isolation builds (default Depth).
+	IsolationSlots int
 	// RunID makes temporary branch names unique per process so a restart never
 	// collides with branches left by a crashed run. Defaults to the start time.
 	RunID string
@@ -74,6 +90,9 @@ type Stats struct {
 	RedBatches     int // builds that finished red
 	GreenBatches   int // builds that finished green and landed
 	OrphansRemoved int // temporary branches from an earlier run deleted at start
+
+	IsolationBuilds int // builds that only classify suspects and never land
+	KnownBadEjected int // PRs ejected without a build: same head already failed alone
 
 	ReviewWaits      int           // PRs whose review wait ended (head became review ready)
 	ReviewWaitTotal  time.Duration // sum of those waits
@@ -105,7 +124,21 @@ type batch struct {
 	fixed   bool // membership frozen by a bisect
 	// isolated batches are built on the base tip, not on the batch before them.
 	isolated bool
+	// tree counts the builds spent isolating one red batch (IsolateFailures).
+	tree *bisectTree
 }
+
+// bisectTree is the build budget of one red batch's isolation.
+type bisectTree struct{ builds int }
+
+// suspectGroup is a set of PRs from a red batch still to be classified.
+type suspectGroup struct {
+	members []forge.PR
+	tree    *bisectTree
+}
+
+// maxBadMemory bounds the remembered failing heads; the map resets past it.
+const maxBadMemory = 10000
 
 // Queue is not safe for concurrent Tick calls.
 type Queue struct {
@@ -119,6 +152,10 @@ type Queue struct {
 	f        forge.Forge
 	pipeline []*batch
 	fixed    [][]forge.PR
+	diag     []*batch // isolation builds in flight (IsolateFailures)
+	diagQ    []suspectGroup
+	suspect  map[int]bool
+	badHead  map[int]string // PR number -> head that failed CI alone
 	seen     map[int]time.Time
 	seq      int
 	stats    Stats
@@ -140,6 +177,12 @@ func New(f forge.Forge, cfg Config) *Queue {
 	if cfg.Trigger == nil {
 		cfg.Trigger = citrigger.Noop{}
 	}
+	if cfg.BisectFanout < bisectFanout {
+		cfg.BisectFanout = bisectFanout
+	}
+	if cfg.IsolationSlots <= 0 {
+		cfg.IsolationSlots = cfg.Depth
+	}
 	if cfg.MinBatch <= 0 {
 		cfg.MinBatch = 1
 	}
@@ -152,7 +195,8 @@ func New(f forge.Forge, cfg Config) *Queue {
 	if cfg.RunID == "" {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
-	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize}
+	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize,
+		suspect: map[int]bool{}, badHead: map[int]string{}}
 }
 
 // Stats returns the counters.
@@ -192,6 +236,15 @@ func (q *Queue) Tick(ctx context.Context) error {
 		}
 	}
 
+	if err := q.ejectKnownBad(ctx, byNum); err != nil {
+		return err
+	}
+	for n := range q.suspect {
+		if _, ok := byNum[n]; !ok {
+			delete(q.suspect, n)
+		}
+	}
+
 	q.observe(byNum, now)
 	q.gateReviews(ctx, byNum, now)
 	if err := q.validate(ctx, byNum); err != nil {
@@ -200,7 +253,27 @@ func (q *Queue) Tick(ctx context.Context) error {
 	if err := q.advance(ctx, byNum); err != nil {
 		return err
 	}
+	if err := q.advanceDiag(ctx, byNum); err != nil {
+		return err
+	}
+	if err := q.fillDiag(ctx, byNum); err != nil {
+		return err
+	}
 	return q.fill(ctx, byNum)
+}
+
+// ejectKnownBad removes queued PRs whose current head already failed CI alone.
+func (q *Queue) ejectKnownBad(ctx context.Context, byNum map[int]forge.PR) error {
+	for n, p := range byNum {
+		if h, ok := q.badHead[n]; ok && h == p.HeadSHA && !p.Hold {
+			delete(byNum, n)
+			q.stats.KnownBadEjected++
+			if err := q.eject(ctx, n, "this head already failed CI alone; push a new commit and re-queue"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // validate drops every batch from the first one whose inputs changed. An
@@ -371,12 +444,144 @@ func (q *Queue) bisect(ctx context.Context, b *batch, detail string, byNum map[i
 	}
 	if len(b.members) == 1 {
 		delete(byNum, b.members[0].Number)
-		return q.eject(ctx, b.members[0].Number, "CI failed on this PR alone: "+detail)
+		return q.ejectBad(ctx, b.members[0], "CI failed on this PR alone: "+detail)
 	}
 	q.stats.Bisects++
+	if q.cfg.IsolateFailures {
+		tree := b.tree
+		if tree == nil {
+			tree = &bisectTree{builds: 1}
+		}
+		q.splitSuspects(b.members, tree)
+		return nil
+	}
 	half := (len(b.members) + bisectFanout - 1) / bisectFanout
 	groups := [][]forge.PR{b.members[:half], b.members[half:]}
 	q.fixed = append(groups, q.fixed...)
+	return nil
+}
+
+// ejectBad ejects a PR that failed CI alone and remembers its head.
+func (q *Queue) ejectBad(ctx context.Context, p forge.PR, reason string) error {
+	if q.cfg.IsolateFailures {
+		if len(q.badHead) >= maxBadMemory {
+			q.badHead = map[int]string{}
+		}
+		q.badHead[p.Number] = p.HeadSHA
+		delete(q.suspect, p.Number)
+	}
+	return q.eject(ctx, p.Number, reason)
+}
+
+// splitSuspects marks members suspect and queues them for isolation builds in
+// BisectFanout groups, or one per group once the tree's build cap is spent.
+func (q *Queue) splitSuspects(members []forge.PR, tree *bisectTree) {
+	k := min(q.cfg.BisectFanout, len(members))
+	if q.cfg.MaxBisectBuilds > 0 && tree.builds >= q.cfg.MaxBisectBuilds {
+		k = len(members)
+	}
+	var groups []suspectGroup
+	for i := 0; i < k; i++ {
+		lo, hi := i*len(members)/k, (i+1)*len(members)/k
+		groups = append(groups, suspectGroup{members: members[lo:hi], tree: tree})
+	}
+	for _, m := range members {
+		q.suspect[m.Number] = true
+	}
+	q.diagQ = append(groups, q.diagQ...)
+}
+
+// advanceDiag settles finished isolation builds.
+func (q *Queue) advanceDiag(ctx context.Context, byNum map[int]forge.PR) error {
+	for i := 0; i < len(q.diag); {
+		b := q.diag[i]
+		stale := false
+		for _, m := range b.members {
+			if cur, ok := byNum[m.Number]; !ok || cur.Hold || cur.HeadSHA != m.HeadSHA {
+				stale = true
+			}
+		}
+		st := forge.Status{State: forge.Pending}
+		if !stale {
+			var err error
+			if st, err = q.f.RefStatus(ctx, b.name, b.sha); err != nil {
+				return err
+			}
+		}
+		if st.State == forge.Pending && !stale {
+			i++
+			continue
+		}
+		if err := q.f.DeleteRef(ctx, b.name); err != nil {
+			return err
+		}
+		q.diag = append(q.diag[:i], q.diag[i+1:]...)
+		switch {
+		case stale || st.State == forge.Success:
+			for _, m := range b.members {
+				delete(q.suspect, m.Number)
+			}
+		default:
+			q.stats.RedBatches++
+			if len(b.members) == 1 {
+				delete(byNum, b.members[0].Number)
+				if err := q.ejectBad(ctx, b.members[0], "CI failed on this PR alone: "+st.Detail); err != nil {
+					return err
+				}
+				continue
+			}
+			q.splitSuspects(b.members, b.tree)
+		}
+	}
+	return nil
+}
+
+// fillDiag starts isolation builds on the base tip while slots are free.
+func (q *Queue) fillDiag(ctx context.Context, byNum map[int]forge.PR) error {
+	for len(q.diag) < q.cfg.IsolationSlots && len(q.diagQ) > 0 {
+		g := q.diagQ[0]
+		q.diagQ = q.diagQ[1:]
+		var live []forge.PR
+		for _, m := range g.members {
+			if cur, ok := byNum[m.Number]; ok && !cur.Hold {
+				live = append(live, cur)
+			} else {
+				delete(q.suspect, m.Number)
+			}
+		}
+		if len(live) == 0 {
+			continue
+		}
+		parent, err := q.f.BaseTip(ctx, q.cfg.Base)
+		if err != nil {
+			return err
+		}
+		q.seq++
+		name := fmt.Sprintf("%s/%s-%d", q.cfg.RefPrefix, q.cfg.RunID, q.seq)
+		sha, err := q.f.CreateTempRef(ctx, name, parent, live)
+		var ce *forge.ConflictError
+		if errors.As(err, &ce) {
+			delete(byNum, ce.PR)
+			delete(q.suspect, ce.PR)
+			q.diagQ = append([]suspectGroup{{members: without(live, ce.PR), tree: g.tree}}, q.diagQ...)
+			if e := q.eject(ctx, ce.PR, "merge conflict with the queue ahead of it; rebase and re-queue"); e != nil {
+				return e
+			}
+			continue
+		}
+		if err != nil {
+			q.diagQ = append([]suspectGroup{g}, q.diagQ...)
+			return err
+		}
+		q.stats.BatchesBuilt++
+		q.stats.IsolationBuilds++
+		g.tree.builds++
+		if err := q.trigger(ctx, name, sha, live); err != nil {
+			q.diagQ = append([]suspectGroup{g}, q.diagQ...)
+			return err
+		}
+		q.diag = append(q.diag, &batch{name: name, sha: sha, parent: parent, members: live, isolated: true, tree: g.tree})
+	}
 	return nil
 }
 
@@ -422,15 +627,23 @@ func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 			return err
 		}
 		q.stats.BatchesBuilt++
-		nums := make([]int, len(members.list))
-		for i, m := range members.list {
-			nums[i] = m.Number
-		}
-		if err := q.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: q.cfg.Base, PRs: nums}); err != nil {
-			_ = q.f.DeleteRef(ctx, name)
+		if err := q.trigger(ctx, name, sha, members.list); err != nil {
 			return err
 		}
 		q.pipeline = append(q.pipeline, &batch{name: name, sha: sha, parent: parent, members: members.list, fixed: members.fixed, isolated: isolate})
+	}
+	return nil
+}
+
+// trigger tells CI to build a temporary commit and deletes its ref on failure.
+func (q *Queue) trigger(ctx context.Context, name, sha string, members []forge.PR) error {
+	nums := make([]int, len(members))
+	for i, m := range members {
+		nums[i] = m.Number
+	}
+	if err := q.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: q.cfg.Base, PRs: nums}); err != nil {
+		_ = q.f.DeleteRef(ctx, name)
+		return err
 	}
 	return nil
 }
@@ -477,7 +690,7 @@ func (q *Queue) nextMembers(byNum map[int]forge.PR) picked {
 	}
 	var pool []forge.PR
 	for _, p := range byNum {
-		if !p.Hold && !inFlight[p.Number] && !q.rv.notReady[p.Number] {
+		if !p.Hold && !inFlight[p.Number] && !q.rv.notReady[p.Number] && !q.suspect[p.Number] {
 			pool = append(pool, p)
 		}
 	}

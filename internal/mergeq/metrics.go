@@ -35,7 +35,7 @@ type Snapshot struct {
 func (q *Queue) Snapshot() Snapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	s := Snapshot{Stats: q.stats, InFlight: len(q.pipeline), Queued: q.queued, Held: q.held, BatchTarget: q.batchTarget()}
+	s := Snapshot{Stats: q.stats, InFlight: len(q.pipeline) + len(q.diag), Queued: q.queued, Held: q.held, BatchTarget: q.batchTarget()}
 	if !q.oldest.IsZero() {
 		s.OldestWait = q.cfg.Now().Sub(q.oldest)
 	}

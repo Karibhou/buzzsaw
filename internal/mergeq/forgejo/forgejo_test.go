@@ -37,6 +37,9 @@ type mock struct {
 	labels  map[string]int
 	nextLbl int
 	tokens  []string
+	// lagMerges makes the next merge calls answer 404, as a host does while a
+	// just-created pull request is not yet visible to the merge endpoint.
+	lagMerges int
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -101,6 +104,11 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.pulls[m.nextPR] = scratchPR{s("head"), s("base")}
 		out(201, map[string]int{"number": m.nextPR})
 	case r.Method == "POST" && merge.MatchString(p):
+		if m.lagMerges > 0 {
+			m.lagMerges--
+			out(404, map[string]string{"message": "pull request does not exist"})
+			return
+		}
 		n, _ := strconv.Atoi(merge.FindStringSubmatch(p)[1])
 		pr := m.pulls[n]
 		head, _ := m.f.RefSHA(pr.head)
@@ -197,6 +205,18 @@ func TestGiteaConformsAndSendsToken(t *testing.T) {
 	}
 	if len(e.m.tokens) == 0 || e.m.tokens[0] != "token tok" {
 		t.Fatalf("token header = %v", e.m.tokens)
+	}
+}
+
+func TestMergeRetriesWhileThePullRequestIsNotYetVisible(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	e.m.lagMerges = 3
+	if _, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/lag", tip, prs); err != nil {
+		t.Fatalf("404 from a lagging merge endpoint must be retried: %v", err)
 	}
 }
 
