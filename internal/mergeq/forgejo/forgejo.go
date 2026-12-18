@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +66,9 @@ type Config struct {
 	RetryPause time.Duration
 	// Log, when set, receives one line per retried or recovered response.
 	Log func(format string, args ...any)
+	// ListCacheTTL is how long one list of open pull requests is shared by
+	// ListQueued callers (the lanes of a partitioned queue). Zero lists on every call.
+	ListCacheTTL time.Duration
 }
 
 // Forge is the Forgejo/Gitea adapter.
@@ -72,6 +76,10 @@ type Forge struct {
 	c     Config
 	api   restclient.Client
 	stats counters
+
+	snapMu sync.Mutex
+	snap   []pullJSON
+	snapAt time.Time
 }
 
 type counters struct{ retries, exhausted, unnumbered, reused atomic.Int64 }
@@ -164,36 +172,60 @@ func isWIP(title string) bool {
 	return strings.HasPrefix(t, "wip:") || strings.HasPrefix(t, "draft:") || strings.HasPrefix(t, "[wip]")
 }
 
-func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
-	var out []forge.PR
+// openPulls returns every open pull request. Each page costs the host a full
+// conversion of 50 pull requests, and a partitioned queue asks once per lane,
+// so with ListCacheTTL set one list is shared by all lanes within the TTL.
+// Callers must not modify the result.
+func (f *Forge) openPulls(ctx context.Context) ([]pullJSON, error) {
+	f.snapMu.Lock()
+	defer f.snapMu.Unlock()
+	if ttl := f.c.ListCacheTTL; ttl > 0 && f.snap != nil && time.Since(f.snapAt) < ttl {
+		return f.snap, nil
+	}
+	var all []pullJSON
 	for page := 1; page <= maxPages; page++ {
 		var prs []pullJSON
 		q := url.Values{"state": {"open"}, "limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
 		if _, err := f.do(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+			f.snap = nil
 			return nil, err
 		}
-		for _, p := range prs {
-			if p.Base.Ref != base || strings.HasPrefix(p.Title, scratchTitle) {
-				continue
-			}
-			names := make([]string, len(p.Labels))
-			for i, l := range p.Labels {
-				names[i] = l.Name
-			}
-			v := f.c.Labels.Evaluate(names, p.Draft || isWIP(p.Title))
-			if !v.Admitted {
-				continue
-			}
-			if landed, err := f.merged(ctx, base, p.Head.SHA); err != nil {
-				return nil, err
-			} else if landed {
-				continue
-			}
-			out = append(out, v.PR(p.Number, p.Head.SHA))
-		}
+		all = append(all, prs...)
 		if len(prs) < pageSize {
 			break
 		}
+	}
+	if all == nil {
+		all = []pullJSON{}
+	}
+	f.snap, f.snapAt = all, time.Now()
+	return all, nil
+}
+
+func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
+	prs, err := f.openPulls(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []forge.PR
+	for _, p := range prs {
+		if p.Base.Ref != base || strings.HasPrefix(p.Title, scratchTitle) {
+			continue
+		}
+		names := make([]string, len(p.Labels))
+		for i, l := range p.Labels {
+			names[i] = l.Name
+		}
+		v := f.c.Labels.Evaluate(names, p.Draft || isWIP(p.Title))
+		if !v.Admitted {
+			continue
+		}
+		if landed, err := f.merged(ctx, base, p.Head.SHA); err != nil {
+			return nil, err
+		} else if landed {
+			continue
+		}
+		out = append(out, v.PR(p.Number, p.Head.SHA))
 	}
 	return out, nil
 }

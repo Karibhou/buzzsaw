@@ -65,6 +65,7 @@ type mock struct {
 	// unmerged.
 	conflictClosed bool
 	merges         int // merge calls received
+	lists          int // open pull request list calls received
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -200,6 +201,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pr.done = true
 		m.pulls[n] = pr
 	case r.Method == "GET" && pulls.MatchString(p):
+		m.lists++
 		var list []map[string]any
 		for _, st := range m.f.PRStates("main") {
 			var ls []map[string]string
@@ -264,6 +266,7 @@ type env struct {
 	m   *mock
 	fj  *forgejo.Forge
 	now *time.Time
+	srv *httptest.Server
 }
 
 func newEnv(t *testing.T, kind string) env {
@@ -273,7 +276,7 @@ func newEnv(t *testing.T, kind string) env {
 	srv := httptest.NewServer(m)
 	t.Cleanup(srv.Close)
 	return env{f, m, forgejo.New(forgejo.Config{Kind: kind, BaseURL: srv.URL + "/api/v1", Repo: "o/r", Token: "tok",
-		RetryPause: time.Millisecond}), &now}
+		RetryPause: time.Millisecond}), &now, srv}
 }
 
 func harness(e env) forgetest.Harness { return forgetest.FakeHarness(e.f, e.fj, e.now) }
@@ -400,6 +403,30 @@ func TestCreateAnsweredWithoutANumberIsRecoveredByLookup(t *testing.T) {
 	}
 	if st := e.fj.RetryStats(); st.Unnumbered != 1 || st.NotFoundRetries != 0 {
 		t.Fatalf("stats = %+v", st)
+	}
+}
+
+func TestListCacheSharesOneOpenListBetweenCallers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ttl   time.Duration
+		lists int
+	}{{"off lists every call", 0, 3}, {"on lists once", time.Hour, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "forgejo")
+			e.fj = forgejo.New(forgejo.Config{BaseURL: e.srv.URL + "/api/v1", Repo: "o/r", Token: "tok", ListCacheTTL: tc.ttl})
+			h := harness(e)
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			for range 3 {
+				prs, err := e.fj.ListQueued(context.Background(), "main")
+				if err != nil || len(prs) != 1 {
+					t.Fatalf("ListQueued = %v, %v", prs, err)
+				}
+			}
+			if e.m.lists != tc.lists {
+				t.Fatalf("list calls = %d, want %d", e.m.lists, tc.lists)
+			}
+		})
 	}
 }
 

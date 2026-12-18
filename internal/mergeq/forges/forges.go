@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
@@ -46,6 +47,8 @@ type Options struct {
 	TokenSource func(context.Context) (string, error)
 	// Log (Forgejo and Gitea only) receives one line per retried response.
 	Log func(format string, args ...any)
+	// ListCacheTTL (Forgejo and Gitea only) is how long one open pull request list is shared between callers.
+	ListCacheTTL time.Duration
 }
 
 // DefaultTokenEnv is the token variable consulted when none is named.
@@ -86,7 +89,7 @@ func Open(o Options) (forge.Forge, error) {
 			return nil, fmt.Errorf("%s needs an API base URL (-api-url or %s), for example https://host/api/v1", o.Forge, URLEnv)
 		}
 		return forgejo.New(forgejo.Config{Kind: strings.ToLower(o.Forge), BaseURL: url, Token: o.Token, Repo: o.Repo,
-			Labels: o.Labels, DryRun: o.DryRun, Log: o.Log}), nil
+			Labels: o.Labels, DryRun: o.DryRun, Log: o.Log, ListCacheTTL: o.ListCacheTTL}), nil
 	case GitLab:
 		return gitlab.New(gitlab.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, Labels: o.Labels, DryRun: o.DryRun}), nil
 	}
