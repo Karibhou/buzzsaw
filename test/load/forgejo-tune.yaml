@@ -1,0 +1,135 @@
+# Forgejo tuning testbed: one PostgreSQL, one Forgejo and one runner pod per
+# seed, with a PVC for the Forgejo data directory and for PostgreSQL. Render it
+# by replacing the placeholders below with sed.
+#   __NS__      namespace
+#   __SEED__    seed suffix, for example s70
+#   __FJIMAGE__ Forgejo image
+#   __PGARGS__  extra postgres argument, for example "-c", "shared_buffers=2GB"
+#   __FJENV__   extra Forgejo environment, a YAML flow mapping
+#   __PGVOL__   volume source for PostgreSQL data (PVC or emptyDir)
+#   __DATAVOL__ volume source for the Forgejo data directory
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pg-__SEED__
+  namespace: __NS__
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: linode-block-storage
+  resources:
+    requests: {storage: 20Gi}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fj-__SEED__
+  namespace: __NS__
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: linode-block-storage
+  resources:
+    requests: {storage: 20Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-__SEED__
+  namespace: __NS__
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: postgres-__SEED__}
+  template:
+    metadata:
+      labels: {app: postgres-__SEED__}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          env:
+            - {name: POSTGRES_PASSWORD, value: loadtest}
+            - {name: POSTGRES_USER, value: forgejo}
+            - {name: POSTGRES_DB, value: forgejo}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          args: ["-c", "fsync=off", "-c", "max_connections=200", "-c", "shared_preload_libraries=pg_stat_statements", __PGARGS__]
+          volumeMounts:
+            - {name: pgdata, mountPath: /var/lib/postgresql/data}
+          resources:
+            requests: {cpu: "4", memory: 2Gi}
+            limits: {cpu: "8", memory: 6Gi}
+      volumes:
+        - name: pgdata
+          __PGVOL__
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-__SEED__
+  namespace: __NS__
+spec:
+  selector: {app: postgres-__SEED__}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejo-__SEED__
+  namespace: __NS__
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: forgejo-__SEED__}
+  template:
+    metadata:
+      labels: {app: forgejo-__SEED__}
+    spec:
+      containers:
+        - name: forgejo
+          image: __FJIMAGE__
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__database__DB_TYPE, value: postgres}
+            - {name: FORGEJO__database__HOST, value: "postgres-__SEED__:5432"}
+            - {name: FORGEJO__database__NAME, value: forgejo}
+            - {name: FORGEJO__database__USER, value: forgejo}
+            - {name: FORGEJO__database__PASSWD, value: loadtest}
+            - {name: FORGEJO__server__ROOT_URL, value: "http://forgejo-__SEED__:3000/"}
+            - {name: FORGEJO__server__ENABLE_PPROF, value: "true"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__log__LEVEL, value: warn}
+            - __FJENV__
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          resources:
+            requests: {cpu: "8", memory: 4Gi}
+            limits: {cpu: "12", memory: 8Gi}
+      volumes:
+        - name: data
+          __DATAVOL__
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgejo-__SEED__
+  namespace: __NS__
+spec:
+  selector: {app: forgejo-__SEED__}
+  ports: [{port: 3000, targetPort: 3000}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: runner-__SEED__
+  namespace: __NS__
+spec:
+  restartPolicy: Never
+  containers:
+    - name: runner
+      image: alpine:3.20
+      command: ["sleep", "86400"]
+      resources:
+        requests: {cpu: "1", memory: 512Mi}
+        limits: {cpu: "8", memory: 4Gi}

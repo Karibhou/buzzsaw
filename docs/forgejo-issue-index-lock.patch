@@ -1,0 +1,86 @@
+diff --git a/models/issues/pull.go b/models/issues/pull.go
+index c469614..74655c0 100644
+--- a/models/issues/pull.go
++++ b/models/issues/pull.go
+@@ -560,9 +560,12 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *Iss
+ 	}
+ 	defer committer.Close()
+ 
+-	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
+-	if err != nil {
+-		return fmt.Errorf("generate pull request index failed: %w", err)
++	idx := issue.Index
++	if idx == 0 {
++		idx, err = db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
++		if err != nil {
++			return fmt.Errorf("generate pull request index failed: %w", err)
++		}
+ 	}
+ 
+ 	issue.Index = idx
+diff --git a/services/pull/pull.go b/services/pull/pull.go
+index ee9c690..36c4a4d 100644
+--- a/services/pull/pull.go
++++ b/services/pull/pull.go
+@@ -76,6 +76,37 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+ 	defer baseGitRepo.Close()
+ 
+ 	var reviewNotifers []*issue_service.ReviewRequestNotifier
++
++	// Allocate the index and push the PR ref before the transaction. The index row
++	// stays locked until commit, so a push and compare inside it serialise every
++	// pull request creation in the repository.
++	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
++	if err != nil {
++		return fmt.Errorf("generate pull request index failed: %w", err)
++	}
++	issue.Index = idx
++	pr.Index = idx
++	pr.Issue = issue
++	issue.PullRequest = pr
++
++	if pr.Flow == issues_model.PullRequestFlowGithub {
++		err = PushToBaseRepo(ctx, pr)
++	} else {
++		err = UpdateRef(ctx, pr)
++	}
++	if err != nil {
++		return err
++	}
++
++	compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
++		git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
++	if err != nil {
++		if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
++			log.Error("RemoveReference: %v", err1)
++		}
++		return err
++	}
++
+ 	if err := db.WithTx(ctx, func(ctx context.Context) error {
+ 		if err := issues_model.NewPullRequest(ctx, repo, issue, labelIDs, uuids, pr); err != nil {
+ 			return err
+@@ -89,23 +120,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+ 			assigneeCommentMap[assigneeID] = comment
+ 		}
+ 
+-		pr.Issue = issue
+-		issue.PullRequest = pr
+-
+-		if pr.Flow == issues_model.PullRequestFlowGithub {
+-			err = PushToBaseRepo(ctx, pr)
+-		} else {
+-			err = UpdateRef(ctx, pr)
+-		}
+-		if err != nil {
+-			return err
+-		}
+-
+-		compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
+-			git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
+-		if err != nil {
+-			return err
+-		}
+ 		if len(compareInfo.Commits) == 0 {
+ 			return nil
+ 		}
