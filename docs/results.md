@@ -135,7 +135,23 @@ Reading:
 - Ejected is lower than bad drawn because bad PRs still queued or in isolation when the run ended are not counted. The harness's good-PR-unlanded counts include PRs queued behind them.
 - Builds per merge here counts all queue builds, including isolation builds and cancelled builds, over landed PRs, so it falls when more PRs land. It is not a cost-per-ejection figure.
 - Simulated (deterministic fake forge, 12 minute build, 3 hours at 86 per hour, `TestIsolateFailuresSimulation`): old 50.3 per hour at 3% and 20.8 per hour at 5% with a 68 PR backlog, new 72.6 and 64.8 with no backlog. The testbed at 5% (61.0) is in the same range; the testbed old-behaviour numbers are lower than the simulated ones.
-- The fix for the Forgejo 404 retry (#90) is in this change and unit tested against a lagging mock. It is not confirmed on the real forge: the 404s were seen only on the PostgreSQL 20 lane run, and these runs used SQLite and logged none.
+- The fix for the Forgejo 404 retry (#90) is in this change and unit tested against a lagging mock. It did not fix the real forge: on PostgreSQL Forgejo with 20 lanes (testbed, 1,816 per hour, 30 minutes of load) the old binary logged 329 and the retry binary 321 `GetPullRequestByIndex` 404 tick errors, so #90 stays with its owner. SQLite runs logged none.
+
+### 342 per hour, 4 lanes, longer runs and the integration lane (testbed: Forgejo 11, SQLite, emulated 12 minute CI)
+
+Three seeds at 3% bad, 90 minutes of load, 30 minutes of drain, `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` (`test/load/results/m-long3pct-s74..76.json`):
+
+| Seed | Offered / bad | Landed on lanes | During load, per hour | Steady, per hour | Builds per merge | Ejected | Bad merged | Good PRs unlanded |
+|---|---|---|---|---|---|---|---|---|
+| 74 | 493 / 20 | 369 | 158.6 | 185.0 | 0.91 | 11 | 0 | 104 |
+| 75 | 532 / 11 | 458 | 219.4 | 259.3 | 0.59 | 10 | 0 | 63 |
+| 76 | 477 / 14 | 411 | 183.4 | 216.0 | 0.77 | 9 | 0 | 52 |
+
+Mean 187 per hour during load (range 159 to 219). The seed spread is wide and follows how many bad PRs were drawn (11 to 20). Zero bad merges, zero API errors. The longer run did not change the conclusion: 342 per hour at 3% bad is not sustained.
+
+Diagnosis from a 1% run with the event log (testbed, 30 minutes of load): per-lane capacity B6 x D5 / 12 minutes is 150 per hour, 600 for 4 lanes, above the 342 offered, so the clean-traffic ceiling is not the limit. Landing is lumpy, in 12 minute waves, and nothing lands in the first 12 minutes, which depresses 30 to 60 minute figures (199 during load against 249 steady at 1%). Short batches flushed after the 5 second max wait fill the first depth slots with 1 PR builds (28 of 66 builds). At 3% to 6% the loss is failure handling per lane (each lane sees about 85 per hour, the same shape as the single lane series). A simulated B/D sweep (3 hours at 86 per hour, 5% bad, isolation) found no B/D shape or adaptive batch that beats B6 D5 (63.8 to 66.8 per hour against 64.8), so tier presets are unchanged.
+
+Integration lane (testbed, `-integrate`, 25 minutes of load, 1% bad, 4 lanes): after two harness fixes in this change (the harness passed `-integrate` only without `-tier`, and the CI emulator ignored `buzzsaw/integrate/*` branches) the integration lane worked end to end: it built lane tips, built combined trunk candidates, and fast-forwarded trunk, about 12 minutes per cycle, with 3 early `integrate tick: HTTP 404` errors. Trunk reached 150 commits against lane branches at 69 to 81 each. Two problems remain unresolved: lane invalidations rose with integration on (2 to 8 per lane against 0 to 4 without), and that run ended with 1 good PR still unlanded after an hour of draining, so no result file was written. The integration lane is therefore not verified at 342 per hour. The harness counts landings on lane branches, not trunk.
 
 ### What 342 and 1,712 per hour need (from these runs)
 

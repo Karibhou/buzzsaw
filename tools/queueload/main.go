@@ -34,7 +34,7 @@ import (
 const (
 	statusContext  = "ci"
 	queueLabel     = "queue"
-	tempRefPrefix  = "buzzsaw/queue"
+	tempRefPrefix  = "buzzsaw" // queue/ and integrate/ temporary branches
 	workers        = 24
 	emulatorPoll   = time.Second
 	httpTimeout    = 60 * time.Second
@@ -372,9 +372,9 @@ func (r *run) queueArgs(lanes int) []string {
 		if lanes > 1 {
 			args = append(args, "-lanes", fmt.Sprint(lanes))
 		}
-		if r.cfg.integrate {
-			args = append(args, "-integrate")
-		}
+	}
+	if r.cfg.integrate && lanes > 1 {
+		args = append(args, "-integrate")
 	}
 	return append(args, strings.Fields(r.cfg.extra)...)
 }
