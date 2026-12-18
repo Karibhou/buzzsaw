@@ -65,6 +65,7 @@ Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `s
 - [`docs/ci-triggers.md`](docs/ci-triggers.md): how CI starts on queue temp branches. Read this first: it is a prerequisite for `queue run`.
 - [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md): the forge adapter boundary.
 - [`docs/results.md`](docs/results.md): measured results.
+- [`docs/reference-architecture.md`](docs/reference-architecture.md): reference architecture for 250k, 1M and 5M merges per year.
 - [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
 
 ## License
