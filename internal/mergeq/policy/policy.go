@@ -2,7 +2,12 @@
 // Every adapter shares it so label semantics are identical on every forge.
 package policy
 
-import "github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+)
 
 const (
 	DefaultQueueLabel  = "queue"
@@ -10,13 +15,48 @@ const (
 	DefaultHoldLabel   = "hold"
 )
 
+// Label profiles map another governor's labels onto queue admission so a
+// repository need not adopt buzzsaw's own labels before the queue (or its
+// shadow) says anything about it.
+const (
+	// ProfileHive reads Hive's stage labels: a PR is admitted once Hive marks
+	// it actionable or claimed, and held while a person or a decision owns it.
+	ProfileHive = "hive"
+)
+
+// Hive stage labels the hive profile maps.
+const (
+	HiveActionableLabel    = "stage/010-actionable"
+	HiveClaimedLabel       = "stage/020-claimed"
+	HiveNeedsDecisionLabel = "stage/045-needs-decision"
+	HiveNeedsHumanLabel    = "needs-human"
+	HiveHoldLabel          = "do-not-merge/hold"
+)
+
+// Profile returns the label mapping for a known governor, or an error naming
+// the known ones.
+func Profile(name string) (Labels, error) {
+	switch name {
+	case ProfileHive:
+		return Labels{
+			AdmitAny: []string{HiveActionableLabel, HiveClaimedLabel},
+			Hold:     []string{DefaultHoldLabel, HiveHoldLabel, HiveNeedsHumanLabel, HiveNeedsDecisionLabel},
+		}, nil
+	}
+	return Labels{}, fmt.Errorf("unknown label profile %q (want one of %s)", name, strings.Join(ProfileNames(), ", "))
+}
+
+// ProfileNames lists the label profiles Profile knows.
+func ProfileNames() []string { return []string{ProfileHive} }
+
 // Labels configures which labels carry queue policy.
 type Labels struct {
 	Queue          string
 	Failed         string
 	Hold           []string
 	Priority       map[string]int
-	AdmitAll       []string // when set, replaces Queue: all of these must be present
+	AdmitAny       []string // when set, replaces Queue: any one of these admits
+	AdmitAll       []string // when set, replaces Queue and AdmitAny: all of these must be present
 	RequiredChecks []string
 }
 
@@ -56,6 +96,12 @@ func (l Labels) Evaluate(names []string, draft bool) Verdict {
 		}
 	}
 	queued := have[l.Queue]
+	if len(l.AdmitAny) > 0 {
+		queued = false
+		for _, a := range l.AdmitAny {
+			queued = queued || have[a]
+		}
+	}
 	if len(l.AdmitAll) > 0 {
 		queued = true
 		for _, a := range l.AdmitAll {

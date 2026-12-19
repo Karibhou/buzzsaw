@@ -27,6 +27,21 @@ type ApplyResult struct {
 // ErrKilled means the kill switch is engaged.
 var ErrKilled = errors.New("unstick: kill switch engaged, no action taken")
 
+// ErrOwnership means the profile names an external governor that was not
+// acknowledged, so the run stays report-only.
+var ErrOwnership = errors.New("unstick: ownership not acknowledged, no action taken")
+
+// ownershipErr explains an ownership refusal, or returns nil when buzzsaw may
+// apply actions under cfg.
+func ownershipErr(cfg Config) error {
+	o := cfg.Rules.Ownership
+	if o.Acknowledged(cfg.OwnerAck) {
+		return nil
+	}
+	return fmt.Errorf("%w: profile %s says %q owns red and merge management; pass --ack-owner %s (or set %s) to apply anyway",
+		ErrOwnership, cfg.Rules.Name, o.Governor, o.Governor, OwnerAckEnv)
+}
+
 // Killed reports whether the kill switch is on: BUZZSAW_UNSTICK_DISABLE set to
 // anything but 0 or false, or the file named by BUZZSAW_UNSTICK_KILL_FILE exists.
 func Killed() bool {
@@ -51,7 +66,11 @@ func Apply(ctx context.Context, f Forge, cfg Config, rep *Report) error {
 	if Killed() {
 		return ErrKilled
 	}
+	if err := ownershipErr(cfg); err != nil {
+		return err
+	}
 	rep.Mode = ModeApply
+	rep.Ownership = cfg.ownership()
 	if len(rep.Plan.Steps) == 0 {
 		return nil
 	}
@@ -73,6 +92,10 @@ func applyOne(ctx context.Context, f Forge, cfg Config, base BaseRef, rec Recomm
 	res := ApplyResult{PR: a.PR, Action: a.Action}
 	if !cfg.Rules.Allowed(a.Action) {
 		res.Status, res.Detail = StatusSkipped, "action is not in apply.allowed_actions"
+		return res
+	}
+	if err := ownershipErr(cfg); err != nil {
+		res.Status, res.Detail = StatusSkipped, err.Error()
 		return res
 	}
 	head := rec.Evidence.HeadSHA

@@ -22,7 +22,8 @@ const (
 	BudgetEnv   = "BUZZSAW_UNSTICK_BUDGET"   // max API calls per run
 	TTLEnv      = "BUZZSAW_UNSTICK_TTL"      // serve result cache lifetime
 	KillFileEnv = "BUZZSAW_UNSTICK_KILL_FILE"
-	DisableEnv  = "BUZZSAW_UNSTICK_DISABLE" // any non-empty value other than 0 or false
+	DisableEnv  = "BUZZSAW_UNSTICK_DISABLE"   // any non-empty value other than 0 or false
+	OwnerAckEnv = "BUZZSAW_UNSTICK_ACK_OWNER" // governor name --apply acknowledges (default for --ack-owner)
 )
 
 const (
@@ -72,11 +73,18 @@ type Config struct {
 	RateFloor int
 	Cache     Cache
 	Now       func() time.Time
+	// OwnerAck names the governor the operator acknowledges owns red and
+	// merge management; --apply refuses while a profile's ownership.governor
+	// is set and not acknowledged. Empty takes BUZZSAW_UNSTICK_ACK_OWNER.
+	OwnerAck string
 }
 
 func (c *Config) fill() {
 	if c.Base == "" {
 		c.Base = "main"
+	}
+	if c.OwnerAck == "" {
+		c.OwnerAck = os.Getenv(OwnerAckEnv)
 	}
 	if c.MaxPerInterval <= 0 {
 		c.MaxPerInterval = envInt(BatchEnv, defaultBatch)
@@ -154,10 +162,25 @@ type Summary struct {
 	// MergeReady PRs merge now. Unlockable PRs need one cheap action first.
 	MergeReady int `json:"merge_ready"`
 	Unlockable int `json:"unlockable"`
+	// GovernorOwned counts actionable recommendations an external governor
+	// owns; buzzsaw reports them and does not apply them unacknowledged.
+	GovernorOwned int `json:"governor_owned"`
 	// EstimatedMergesUnlocked is merge-ready plus the confidence-weighted
 	// unlockable count. It is an estimate, not a measurement.
 	EstimatedMergesUnlocked float64 `json:"estimated_merges_unlocked"`
 	EstimateLabel           string  `json:"estimate_label"`
+}
+
+// Ownership says who owns the actions in the report.
+type Ownership struct {
+	// Governor is the external owner of red and merge management, empty
+	// when buzzsaw owns them.
+	Governor string `json:"governor,omitempty"`
+	// ReportOnly is true when a governor is set and not acknowledged: the
+	// report is the product and nothing is applied.
+	ReportOnly bool `json:"report_only"`
+	// Acknowledged is true when the run named the governor (--ack-owner).
+	Acknowledged bool `json:"acknowledged,omitempty"`
 }
 
 // PlanAction is one paced action.
@@ -190,6 +213,7 @@ type Report struct {
 	Forge           string           `json:"forge"`
 	Mode            string           `json:"mode"`
 	GeneratedAt     time.Time        `json:"generated_at"`
+	Ownership       Ownership        `json:"ownership"`
 	Recommendations []Recommendation `json:"recommendations"`
 	Plan            Plan             `json:"plan"`
 	Summary         Summary          `json:"summary"`
@@ -269,7 +293,7 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 		return Report{}, errors.New("unstick: no rules")
 	}
 	rep := Report{SchemaVersion: SchemaVersion, Repo: cfg.Repo, Profile: cfg.Rules.Name, Forge: f.Kind(),
-		Mode: ModeDryRun, GeneratedAt: cfg.Now(), Budget: Budget{Max: cfg.Budget}}
+		Mode: ModeDryRun, GeneratedAt: cfg.Now(), Budget: Budget{Max: cfg.Budget}, Ownership: cfg.ownership()}
 	m := &metered{Forge: f, cfg: &cfg, bud: &rep.Budget, cache: cfg.Cache}
 	sha, err := spend(m, func(f Forge) (string, error) { return f.BaseTip(ctx, cfg.Base) })
 	if err != nil {
@@ -319,6 +343,7 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 		}
 		rep.Recommendations = append(rep.Recommendations, finish(*it.rec))
 	}
+	cfg.Rules.Ownership.mark(rep.Recommendations)
 	rep.Plan = BuildPlan(rep.Recommendations, cfg.MaxPerInterval, cfg.Interval)
 	rep.Summary = Summarize(rep.Recommendations)
 	return rep, nil
@@ -402,6 +427,29 @@ func worse(a, b string) string {
 // re-run, then update branches, so a merge never makes a just-updated branch stale.
 var actionOrder = []string{ActMerge, ActRerunFailed, ActUpdateBranch}
 
+// executable reports whether action is one the executor can run.
+func executable(action string) bool { return contains(actionOrder, action) }
+
+// mark stamps the governor on every executable recommendation so the report
+// distinguishes what buzzsaw may apply from what the governor owns.
+func (o OwnershipRules) mark(recs []Recommendation) {
+	if !o.External() {
+		return
+	}
+	for i := range recs {
+		if executable(recs[i].RecommendedAction) {
+			recs[i].Owner = o.Governor
+		}
+	}
+}
+
+// ownership is the report's view of cfg.Rules.Ownership and cfg.OwnerAck.
+func (c Config) ownership() Ownership {
+	o := c.Rules.Ownership
+	ack := o.External() && o.Acknowledged(c.OwnerAck)
+	return Ownership{Governor: o.Governor, ReportOnly: o.External() && !ack, Acknowledged: ack}
+}
+
 // BuildPlan chunks the executable actions into steps of at most max, one step
 // per interval.
 func BuildPlan(recs []Recommendation, max int, interval time.Duration) Plan {
@@ -432,6 +480,9 @@ func Summarize(recs []Recommendation) Summary {
 	for _, r := range recs {
 		s.Classes[r.Class]++
 		s.Actions[r.RecommendedAction]++
+		if r.Owner != "" {
+			s.GovernorOwned++
+		}
 		switch r.Class {
 		case ClassMergeReady:
 			s.MergeReady++

@@ -1457,6 +1457,10 @@
             "description": "checks (name, conclusion, base_conclusion, failing_on_prs, rule), base {branch, sha}, head_sha, mergeable_state, rule, proposal, notes",
             "type": "object"
           },
+          "owner": {
+            "description": "governor that owns this action when the profile names one; buzzsaw reports it and does not execute it without --ack-owner",
+            "type": "string"
+          },
           "pr": {
             "type": "integer"
           },
@@ -1519,6 +1523,10 @@
             ],
             "type": "string"
           },
+          "ownership": {
+            "description": "governor, report_only, acknowledged",
+            "type": "object"
+          },
           "plan": {
             "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]",
             "type": "object"
@@ -1539,7 +1547,7 @@
             "type": "string"
           },
           "summary": {
-            "description": "total, classes, actions, merge_ready, unlockable, estimated_merges_unlocked (an estimate)",
+            "description": "total, classes, actions, merge_ready, governor_owned, unlockable, estimated_merges_unlocked (an estimate)",
             "type": "object"
           }
         },

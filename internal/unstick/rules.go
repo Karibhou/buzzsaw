@@ -71,6 +71,10 @@ type Rules struct {
 	IgnoreChecks []string   `yaml:"ignore_checks"`
 	Merge        MergeRules `yaml:"merge"`
 	Apply        ApplyRules `yaml:"apply"`
+	// Ownership names the governor that owns red and merge management when
+	// it is not buzzsaw. With a governor set, the report is the product and
+	// --apply refuses until the operator acknowledges that governor by name.
+	Ownership OwnershipRules `yaml:"ownership"`
 	// PRRules run first, in order; the first match wins.
 	PRRules []PRRule `yaml:"pr_rules"`
 	// CheckRules run per failing check, in order; the first match wins.
@@ -94,6 +98,20 @@ type MergeRules struct {
 type ApplyRules struct {
 	AllowedActions []string `yaml:"allowed_actions"`
 }
+
+// OwnershipRules say who owns the actions the report recommends.
+type OwnershipRules struct {
+	// Governor is the external system (for example hive) that owns red and
+	// merge management for repositories using this profile. Empty means
+	// buzzsaw owns them and --apply needs no acknowledgement.
+	Governor string `yaml:"governor"`
+}
+
+// External reports whether an external governor owns the recommended actions.
+func (o OwnershipRules) External() bool { return o.Governor != "" }
+
+// Acknowledged reports whether ack names the governor, so --apply may run.
+func (o OwnershipRules) Acknowledged(ack string) bool { return !o.External() || ack == o.Governor }
 
 // Outcome is a class, an action and a reason template.
 type Outcome struct {

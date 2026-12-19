@@ -94,7 +94,7 @@ func testCfg(t *testing.T, now *time.Time) Config {
 		t.Fatal(err)
 	}
 	return Config{Repo: "o/r", Base: "main", Rules: rules, MaxReadmits: 2, Cooldown: 30 * time.Minute,
-		Unstick: unstick.Config{MaxPerInterval: 6, Interval: time.Minute, Cache: unstick.NopCache{}},
+		Unstick: unstick.Config{MaxPerInterval: 6, Interval: time.Minute, Cache: unstick.NopCache{}, OwnerAck: rules.Ownership.Governor},
 		Now:     func() time.Time { return *now }}
 }
 

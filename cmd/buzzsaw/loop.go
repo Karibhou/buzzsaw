@@ -39,6 +39,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
 	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages")
+	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -69,7 +70,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		dir = app.DefaultCacheDir()
 	}
 	ucfg := unstick.Config{MaxPerInterval: *batch, Interval: *interval, Budget: *budget,
-		RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}}
+		RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}, OwnerAck: *ackOwner}
 	if !*noCache {
 		ucfg.Cache = ghactions.DirCache{Dir: dir}
 	}

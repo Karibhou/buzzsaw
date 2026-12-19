@@ -13,6 +13,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 )
 
 // The forge token must never default into a Tekton trigger: Tekton sends it
@@ -117,6 +118,38 @@ func TestQueueConfigLanes(t *testing.T) {
 			}
 			if (tier != nil) != tc.wantTier {
 				t.Errorf("tier resolved = %v, want a tier: %v", tier, tc.wantTier)
+			}
+		})
+	}
+}
+
+func TestResolveLabels(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		want    policy.Labels
+		wantErr bool
+	}{
+		{name: "flags alone", want: policy.Labels{Queue: "queue", Hold: []string{"hold"}}},
+		{name: "admit-any flag", args: []string{"-admit-any-labels", "a, b"},
+			want: policy.Labels{Queue: "queue", AdmitAny: []string{"a", "b"}, Hold: []string{"hold"}}},
+		{name: "hive profile", args: []string{"-label-profile", "hive"},
+			want: policy.Labels{AdmitAny: []string{policy.HiveActionableLabel, policy.HiveClaimedLabel},
+				Hold: []string{policy.DefaultHoldLabel, policy.HiveHoldLabel, policy.HiveNeedsHumanLabel, policy.HiveNeedsDecisionLabel}}},
+		{name: "explicit flags override the profile", args: []string{"-label-profile", "hive", "-hold-labels", "wip", "-required-checks", "ci"},
+			want: policy.Labels{AdmitAny: []string{policy.HiveActionableLabel, policy.HiveClaimedLabel},
+				Hold: []string{"wip"}, RequiredChecks: []string{"ci"}}},
+		{name: "unknown profile", args: []string{"-label-profile", "nope"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, qf := parseQueueFlags(t, tc.args...)
+			err := qf.resolveLabels(fs)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && !reflect.DeepEqual(qf.labels, tc.want) {
+				t.Errorf("labels = %+v, want %+v", qf.labels, tc.want)
 			}
 		})
 	}

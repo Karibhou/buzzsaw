@@ -70,7 +70,7 @@ func TestLoopAgainstFakeGitHub(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	cfg := loop.Config{Repo: "o/r", Rules: rules, Now: func() time.Time { return now },
-		Unstick: unstick.Config{Cache: unstick.NopCache{}}}
+		Unstick: unstick.Config{Cache: unstick.NopCache{}, OwnerAck: rules.Ownership.Governor}}
 	st := loop.NewState()
 	st.PRs[2] = &loop.PRState{EjectHead: "h1", EjectAt: now.Add(-time.Minute)}
 	ctx := context.Background()

@@ -8,10 +8,11 @@ It codifies the loop that took Hive's open PR backlog from 68 to about 31 in abo
 
 ```sh
 buzzsaw unstick --repo OWNER/REPO --base main --profile hive      # read-only dry run, JSON
+buzzsaw unstick --repo OWNER/REPO --profile hive --format markdown # the weekly dry-run report
 curl 'http://127.0.0.1:8088/v1/unstick?repo=OWNER/REPO&profile=hive'   # same document, read-only API
 
-buzzsaw unstick --repo OWNER/REPO --profile hive --apply          # execute the first batch only
-buzzsaw unstick --repo OWNER/REPO --profile hive --apply --loop   # one batch per interval until done
+buzzsaw unstick --repo OWNER/REPO --profile hive --apply --ack-owner hive          # execute the first batch only
+buzzsaw unstick --repo OWNER/REPO --profile hive --apply --ack-owner hive --loop   # one batch per interval until done
 ```
 
 Read-only is the default and is enforced at the transport: the GitHub adapter is built so that any non-GET request is refused. `--apply` builds a writable adapter and is the only way to write. `GET /v1/unstick` can never apply.
@@ -54,8 +55,9 @@ is not asked to fix it). That threshold is an estimate from one v6 dry-run
 {
   "schema_version": "1", "repo": "hivecommons/hive", "profile": "hive", "mode": "dry-run",
   "base": {"branch": "main", "sha": "..."},
+  "ownership": {"governor": "hive", "report_only": true, "acknowledged": false},
   "recommendations": [{
-    "pr": 24650, "class": "infra-stale", "recommended_action": "rerun-failed", "confidence": 0.9,
+    "pr": 24650, "class": "infra-stale", "recommended_action": "rerun-failed", "confidence": 0.9, "owner": "hive",
     "reason": "Docker Build failed pulling from a registry (Docker Hub auth or 429) and passes on the base branch",
     "evidence": {"checks": [{"name": "Docker Build", "conclusion": "failure", "base_conclusion": "success",
                              "failing_on_prs": 5, "rule": "docker-hub-pull"}],
@@ -63,13 +65,25 @@ is not asked to fix it). That threshold is an estimate from one v6 dry-run
   }],
   "plan": {"max_per_interval": 6, "interval_seconds": 540,
            "steps": [{"index": 0, "offset_seconds": 0, "actions": [{"pr": 24628, "action": "merge"}]}]},
-  "summary": {"total": 31, "classes": {"merge-ready": 9}, "merge_ready": 9, "unlockable": 6,
+  "summary": {"total": 31, "classes": {"merge-ready": 9}, "merge_ready": 9, "governor_owned": 15, "unlockable": 6,
               "estimated_merges_unlocked": 14.2, "estimate_label": "estimate"},
   "budget": {"max_calls": 600, "calls_used": 112, "cache_hits": 20}
 }
 ```
 
 `confidence` is the rule's confidence, multiplied by 0.6 when the base branch has no result for the check (the stale diagnosis is then inconclusive). `estimated_merges_unlocked` is merge-ready PRs plus the confidence-weighted count of unlockable ones; it is an **estimate**.
+
+`--format markdown` prints the same facts as the weekly dry-run report a maintainer reads: header and counts, then three tables, **Merge-ready** (PR, owner, mergeable state), **Next actions** (executable actions ranked merge, rerun-failed, update-branch, with owner and confidence) and **Not actionable by buzzsaw** (fix-title, comment, skip). Merge-ready rows and governor-owned rows are distinguished by the `owner` column, so the report says who is expected to land each PR. The golden rendering is `internal/unstick/testdata/report.golden.md`.
+
+## Ownership
+
+A profile may name the governor that owns red and merge management on the repository with `ownership: {governor: NAME}`. The shipped `hive` profile names `hive`: Hive's lite queue already owns merging, updating and rerunning on its repositories, and a second actor doing the same work would race it. When a governor is named:
+
+- every executable recommendation (`merge`, `rerun-failed`, `update-branch`) carries `owner: NAME`, `summary.governor_owned` counts them and `ownership.report_only` is true;
+- `--apply` refuses with an ownership error unless the governor is acknowledged by name with `--ack-owner NAME` (or `BUZZSAW_UNSTICK_ACK_OWNER=NAME`); the report is still produced, in dry-run mode. The acknowledgement is deliberate and explicit, the same shape as the kill switch, so a scheduled dry-run cannot drift into applying;
+- `buzzsaw loop --apply` takes the same `--ack-owner` flag.
+
+Profiles without `ownership` (the `default` profile and any `--rules FILE` that omits it) behave as before: `--apply` runs the allowlisted actions directly.
 
 ## Executor (`--apply`)
 
@@ -79,6 +93,7 @@ Opt-in, allowlisted, one batch per invocation (the pacing contract; `--loop` rep
 - `merge` re-reads the PR and its checks immediately before merging. It proceeds only if the head SHA is unchanged and the PR still classifies `merge-ready`, and passes the head SHA to the merge API so a push in between is refused by GitHub.
 - Checks in `ignore_checks` (Hive: `tide`, probot DCO, `mobile-shots`) do not block a merge and are not classified.
 - **Kill switch**: set `BUZZSAW_UNSTICK_DISABLE=1` or create the file named by `BUZZSAW_UNSTICK_KILL_FILE`. It is checked before the run and before every action.
+- **Ownership**: when the profile names a governor, `--apply` needs `--ack-owner NAME` (see [Ownership](#ownership)); otherwise the run stays report-only.
 - The token needs push or admin rights for merges; Buzzsaw does not bypass branch protection itself.
 
 ## Rules are data
@@ -90,6 +105,7 @@ version: 1
 ignore_checks: ['^tide$', '(?i)^dco$']     # regexes, never block
 merge: {method: squash, states: [clean, unstable, behind], min_checks: 3}
 apply: {allowed_actions: [update-branch, rerun-failed, merge]}
+ownership: {governor: hive}              # optional: --apply then needs --ack-owner hive
 pr_rules:      # facts about the PR, first match wins
   - id: fork
     match: {fork: true}                    # also bot, draft, labels_any, author_regex, mergeable_state, files_any
@@ -120,6 +136,7 @@ default_failure: {class: real-failure, action: skip, reason: "%s failed"}
 | `BUZZSAW_RATE_FLOOR` | 100 | stop when GitHub reports this few requests left |
 | `BUZZSAW_UNSTICK_TTL` | 2m | `serve` result cache lifetime |
 | `BUZZSAW_UNSTICK_DISABLE`, `BUZZSAW_UNSTICK_KILL_FILE` | unset | kill switch |
+| `BUZZSAW_UNSTICK_ACK_OWNER` | unset | default for `--ack-owner`: the governor whose ownership of the repository you acknowledge before `--apply` |
 
 Cost per PR is about 3 calls (PR detail, check runs, combined status), less when PR-only rules decide early (fork, bot, hold) or the commit's CI is complete and cached. Budget exhaustion marks the remaining PRs `unknown` rather than guessing.
 

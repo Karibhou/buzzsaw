@@ -65,7 +65,8 @@ func runQueue(args []string, stdout, stderr io.Writer) int {
 
 type queueFlags struct {
 	forgeName, repo, base, tokenEnv, events, label, admit, required, holds, prefix, apiURL string
-	exclude                                                                                string
+	exclude, admitAny, labelProfile                                                        string
+	labels                                                                                 policy.Labels
 	trigger, triggerURL, triggerSecretEnv, triggerTokenEnv, triggerWorkflow                string
 	allowForks, adaptive, parallel, integrate, isolate, gitMerge                           bool
 	tier, metricsAddr, appKeyFile                                                          string
@@ -86,7 +87,9 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&q.gitMerge, "git-merge", false, "Forgejo/Gitea only: build each batch with the git binary and push it (needs push access) instead of one scratch pull request per member; falls back to pull requests on git errors")
 	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
 	fs.StringVar(&q.label, "label", "queue", "admission label")
-	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label)")
+	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label and -admit-any-labels)")
+	fs.StringVar(&q.admitAny, "admit-any-labels", "", "comma list; a PR is admitted when it has any one of them (replaces -label)")
+	fs.StringVar(&q.labelProfile, "label-profile", "", "map another governor's labels onto admission and hold ("+strings.Join(policy.ProfileNames(), ", ")+"); hive admits "+policy.HiveActionableLabel+" or "+policy.HiveClaimedLabel+" and holds "+policy.HiveNeedsHumanLabel+", "+policy.HiveNeedsDecisionLabel+", "+policy.HiveHoldLabel+"; explicit label flags override it")
 	fs.StringVar(&q.required, "required-checks", "", "comma list of check names that must exist and pass on a build")
 	fs.StringVar(&q.holds, "hold-labels", "hold", "comma list of labels that hold a PR")
 	fs.StringVar(&q.prefix, "ref-prefix", "buzzsaw/queue", "temporary branch prefix")
@@ -166,13 +169,46 @@ func (q *queueFlags) tokenSource() (func(context.Context) (string, error), error
 	return src.Token, nil
 }
 
+// resolveLabels builds the admission policy: the -label-profile mapping
+// first, then every label flag the user set explicitly on top of it. Without
+// a profile the flags alone decide, defaults included.
+func (q *queueFlags) resolveLabels(fs *flag.FlagSet) error {
+	l := policy.Labels{Queue: q.label, AdmitAll: split(q.admit), AdmitAny: split(q.admitAny),
+		RequiredChecks: split(q.required), Hold: split(q.holds)}
+	if q.labelProfile == "" {
+		q.labels = l
+		return nil
+	}
+	p, err := policy.Profile(q.labelProfile)
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["label"] {
+		p.Queue = l.Queue
+	}
+	if set["admit-labels"] {
+		p.AdmitAll = l.AdmitAll
+	}
+	if set["admit-any-labels"] {
+		p.AdmitAny = l.AdmitAny
+	}
+	if set["hold-labels"] {
+		p.Hold = l.Hold
+	}
+	p.RequiredChecks = l.RequiredChecks
+	q.labels = p
+	return nil
+}
+
 func (q *queueFlags) options(dry bool) forges.Options {
 	env := q.tokenEnv
 	if env == "" {
 		env = forges.DefaultTokenEnv(q.forgeName)
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
-		Labels:          policy.Labels{Queue: q.label, AdmitAll: split(q.admit), RequiredChecks: split(q.required), Hold: split(q.holds)},
+		Labels:          q.labels,
 		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: log.Printf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
 }
 
@@ -402,6 +438,10 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if err := qf.resolveLabels(fs); err != nil {
+		fmt.Fprintln(stderr, "queue run:", err)
+		return 2
+	}
 	f, err := qf.adapter(false)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
@@ -506,6 +546,10 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	}
 	vs, err := parseVariants(*variants)
 	if err != nil {
+		fmt.Fprintln(stderr, "queue shadow:", err)
+		return 2
+	}
+	if err := qf.resolveLabels(fs); err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 2
 	}

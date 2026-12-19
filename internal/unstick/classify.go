@@ -37,13 +37,16 @@ type Evidence struct {
 
 // Recommendation is the contract: one per open PR.
 type Recommendation struct {
-	PR                int      `json:"pr"`
-	Title             string   `json:"title"`
-	Class             string   `json:"class"`
-	Reason            string   `json:"reason"`
-	RecommendedAction string   `json:"recommended_action"`
-	Confidence        float64  `json:"confidence"`
-	Evidence          Evidence `json:"evidence"`
+	PR                int     `json:"pr"`
+	Title             string  `json:"title"`
+	Class             string  `json:"class"`
+	Reason            string  `json:"reason"`
+	RecommendedAction string  `json:"recommended_action"`
+	Confidence        float64 `json:"confidence"`
+	// Owner names the governor that owns the recommended action when it is
+	// not buzzsaw; empty means buzzsaw may apply it itself.
+	Owner    string   `json:"owner,omitempty"`
+	Evidence Evidence `json:"evidence"`
 }
 
 // Input is everything Classify needs. It does no I/O of its own.

@@ -32,7 +32,13 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
 	loop := fs.Bool("loop", false, "with --apply: repeat every interval until nothing is actionable or the kill switch engages")
+	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
+	format := fs.String("format", unstick.FormatJSON, "output format: "+strings.Join(unstick.Formats(), " or ")+" (markdown is the weekly dry-run report)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *format != unstick.FormatJSON && *format != unstick.FormatMarkdown {
+		fmt.Fprintf(stderr, "unstick: unknown --format %q\n", *format)
 		return 2
 	}
 	if *repo == "" {
@@ -58,7 +64,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cfg := unstick.Config{Repo: *repo, Base: *base, Rules: rules, MaxPerInterval: *batch, Interval: *interval,
-		Budget: *budget, RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}}
+		Budget: *budget, RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}, OwnerAck: *ackOwner}
 	if !*noCache {
 		dir := *cacheDir
 		if dir == "" {
@@ -79,7 +85,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		if *apply {
 			aerr = unstick.Apply(ctx, f, cfg, &rep)
 		}
-		if err := writeJSON(stdout, rep); err != nil {
+		if err := writeUnstick(stdout, *format, rep); err != nil {
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
@@ -94,6 +100,15 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
+}
+
+// writeUnstick renders rep in the chosen format.
+func writeUnstick(w io.Writer, format string, rep unstick.Report) error {
+	if format == unstick.FormatMarkdown {
+		unstick.WriteMarkdown(w, rep)
+		return nil
+	}
+	return writeJSON(w, rep)
 }
 
 // openUnstickForge picks the unstick adapter. Only GitHub has one so far; the

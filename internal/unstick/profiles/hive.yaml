@@ -13,6 +13,10 @@ merge:
   min_checks: 3
 apply:
   allowed_actions: [update-branch, rerun-failed, merge]
+# Hive owns red and merge management on the repositories it governs, so this
+# profile is report-only until --apply is run with --ack-owner hive.
+ownership:
+  governor: hive
 pr_rules:
   - id: fork
     match: {fork: true}
