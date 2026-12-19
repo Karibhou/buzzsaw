@@ -222,8 +222,27 @@
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
           "waste": {"$ref": "#/components/schemas/WasteTable"},
+          "concurrency": {"$ref": "#/components/schemas/Concurrency"},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
         }
+      },
+      "PoolLoad": {
+        "type": "object",
+        "properties": {
+          "jobs": {"type": "integer"}, "minutes": {"type": "number"}, "minutes_per_head": {"type": "number"},
+          "peak_concurrent_jobs": {"type": "integer"},
+          "queue_seconds_p50": {"type": "number"}, "queue_seconds_p90": {"type": "number"}, "queue_n": {"type": "integer"}}
+      },
+      "Concurrency": {
+        "type": "object",
+        "description": "Measured hosted versus self-hosted split of job history, by runs-on labels. Self-hosted minutes are never counted as hosted. With job_cap set, compares the measured hosted peak of concurrent jobs against the plan's job-count cap, which limits jobs at once rather than runner minutes.",
+        "required": ["label", "self_hosted_labels", "hosted", "self_hosted", "saturated"],
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "self_hosted_labels": {"type": "array", "items": {"type": "string"}},
+          "hosted": {"$ref": "#/components/schemas/PoolLoad"}, "self_hosted": {"$ref": "#/components/schemas/PoolLoad"},
+          "job_cap": {"type": "integer"}, "headroom_jobs": {"type": "integer"},
+          "saturated": {"type": "boolean"}, "verdict": {"type": "string"}}
       },
       "HeadsAttribution": {
         "type": "object",

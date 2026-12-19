@@ -44,6 +44,12 @@ type Options struct {
 	ReplayPRs  int // last N merged PRs used for docs-only analysis and replay
 	MinSamples int // minimum observations before a rule fires
 	IsDocPath  func(path string) bool
+	// JobCap is the hosted plan's concurrent job-count limit (for example 60
+	// on Team, 180 on Enterprise); 0 skips the job-cap verdict and rule.
+	JobCap int
+	// SelfHostedLabels are runs-on labels that mark a job as self-hosted;
+	// empty means DefaultSelfHostedLabel.
+	SelfHostedLabels []string
 }
 
 func (o Options) withDefaults() Options {
@@ -78,7 +84,9 @@ type Diagnosis struct {
 	MinutesPerHead float64     `json:"minutes_per_head_mean"`
 	Sinks          []SinkShare `json:"sinks"`
 	// HeadsByCause decomposes heads per merged PR by cause; nil when no PR merged.
-	HeadsByCause    *heads.Report              `json:"heads_attribution,omitempty"`
+	HeadsByCause *heads.Report `json:"heads_attribution,omitempty"`
+	// Concurrency is the measured hosted/self-hosted split and job-cap check.
+	Concurrency     Concurrency                `json:"concurrency"`
 	Waste           waste.Table                `json:"waste"`
 	Recommendations []recommend.Recommendation `json:"recommendations"`
 }
@@ -125,10 +133,11 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, Recommendations: []recommend.Recommendation{}}
 	d.Sinks = rankSinks(rep)
 	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs, ci.ListedEvents(ad))
+	d.Concurrency = measureConcurrency(runs, rep.Heads, opts)
 	if rep.Heads == 0 {
 		return d, nil
 	}
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste}
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency}
 	var err error
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
@@ -145,6 +154,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	recs = append(recs, a.highRerunRate()...)
 	recs = append(recs, a.retryInflated()...)
 	recs = append(recs, a.wasteClasses()...)
+	recs = append(recs, a.jobCapSaturated()...)
 	sort.SliceStable(recs, func(i, j int) bool {
 		si, sj := recs[i].EstMinutesSaved.Value, recs[j].EstMinutesSaved.Value
 		if si != sj {
@@ -285,6 +295,7 @@ type analysis struct {
 	docs  docInfo
 	heads *heads.Report
 	waste waste.Table
+	conc  Concurrency
 }
 
 func (a *analysis) headCount() float64 { return float64(a.rep.Heads) }

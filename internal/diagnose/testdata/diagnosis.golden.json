@@ -88,6 +88,31 @@
       "reason": "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Batch pushes first."
     }
   },
+  "concurrency": {
+    "label": "measured",
+    "self_hosted_labels": [
+      "self-hosted"
+    ],
+    "hosted": {
+      "jobs": 19,
+      "minutes": 119,
+      "minutes_per_head": 23.8,
+      "peak_concurrent_jobs": 4,
+      "queue_seconds_p50": 10,
+      "queue_seconds_p90": 40,
+      "queue_n": 19
+    },
+    "self_hosted": {
+      "jobs": 0,
+      "minutes": 0,
+      "minutes_per_head": 0,
+      "peak_concurrent_jobs": 0,
+      "queue_seconds_p50": 0,
+      "queue_seconds_p90": 0,
+      "queue_n": 0
+    },
+    "saturated": false
+  },
   "waste": {
     "label": "measured",
     "total_minutes": 119,
