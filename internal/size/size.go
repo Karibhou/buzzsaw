@@ -36,6 +36,18 @@ const (
 	Tier5M   = "5m"
 )
 
+// Reference job-count caps for common GitHub plans, for CLI help text only.
+// The model takes --job-cap as a plain number because a plan's cap can change
+// and an Enterprise org can request a higher one.
+const (
+	ReferenceJobCapTeam       = 60
+	ReferenceJobCapEnterprise = 180
+)
+
+// fanOutHeadroomRatio: hosted demand at or above this share of the job cap is
+// saturated, meaning no job-count headroom remains for more shard/job fan-out.
+const fanOutHeadroomRatio = 0.9
+
 // Params are the model inputs.
 type Params struct {
 	MergesPerYear float64 `json:"merges_per_year"`
@@ -64,6 +76,20 @@ type Params struct {
 	NodeMemGiB   float64 `json:"node_mem_gib"`
 	// RunnersPerNode overrides the CPU/memory derived value when positive.
 	RunnersPerNode int `json:"runners_per_node_override,omitempty"`
+
+	// JobCap is the hosted plan's concurrent job-count limit (for example a
+	// Team or Enterprise cap); 0 means the job cap is not modeled. A job cap
+	// limits how many jobs run at once regardless of runner minutes spent, so
+	// it is tracked separately from the runner-minutes cost above.
+	JobCap int `json:"job_cap,omitempty"`
+	// SelfHostedCapacity is the number of self-hosted runner slots available
+	// to absorb peak demand above JobCap; those slots count against neither
+	// the job cap nor hosted cost.
+	SelfHostedCapacity int `json:"self_hosted_capacity,omitempty"`
+	// ObservedPeakJobs is an optional measured cross-check: the actual peak
+	// concurrent job count seen in history, for comparison against the
+	// modeled estimate.
+	ObservedPeakJobs int `json:"observed_peak_jobs,omitempty"`
 }
 
 // Preset returns the parameters of a tier. Tier-specific values (H1, M1, M2,
@@ -128,6 +154,15 @@ func (p Params) Validate() error {
 	if p.RunnersPerNode < 0 {
 		return fmt.Errorf("invalid runners-per-node: %d", p.RunnersPerNode)
 	}
+	if p.JobCap < 0 {
+		return fmt.Errorf("invalid job-cap: %d", p.JobCap)
+	}
+	if p.SelfHostedCapacity < 0 {
+		return fmt.Errorf("invalid self-hosted-capacity: %d", p.SelfHostedCapacity)
+	}
+	if p.ObservedPeakJobs < 0 {
+		return fmt.Errorf("invalid observed-peak-jobs: %d", p.ObservedPeakJobs)
+	}
 	return nil
 }
 
@@ -183,6 +218,39 @@ type Result struct {
 	NoQueueConverge bool    `json:"without_queue_converges"`
 
 	Today Today `json:"today"`
+
+	// JobCapacity is nil when Params.JobCap is not set: the job-count cap is
+	// not modeled.
+	JobCapacity *JobCapacity `json:"job_capacity,omitempty"`
+}
+
+// JobCapacity compares modeled peak concurrent runner demand (PeakRunners)
+// against a hosted plan's job-count cap. A job cap limits how many jobs run
+// at once no matter how few runner minutes they spend, so saturating it calls
+// for internal parallelism (fewer, bigger jobs) or self-hosted capacity
+// before adding more shards or jobs. Self-hosted runners absorb demand above
+// the cap up to SelfHostedCapacity; their minutes are reported separately
+// here and are never counted toward Result's hosted cost fields.
+type JobCapacity struct {
+	JobCap             int `json:"job_cap"`
+	SelfHostedCapacity int `json:"self_hosted_capacity"`
+	// ObservedPeakJobs is measured; everything else here is estimate.
+	ObservedPeakJobs      int     `json:"observed_peak_jobs,omitempty"`
+	PeakRunnersHosted     float64 `json:"peak_runners_hosted"`
+	PeakRunnersSelfHosted float64 `json:"peak_runners_self_hosted"`
+	// HeadroomJobs is JobCap minus PeakRunnersHosted; negative means the
+	// hosted pool alone would exceed the cap even after self-hosted offload.
+	HeadroomJobs float64 `json:"headroom_jobs"`
+	// Saturated is true when hosted demand leaves little or no room under the
+	// cap for more shard or job fan-out.
+	Saturated bool `json:"saturated"`
+	// SelfHostedMinPerMergedPR and HostedMinPerMergedPR split
+	// Result.RPerMergedPR by where the peak demand runs. They are reported
+	// separately and are not part of Result.ComputePerYr, which prices only
+	// the hosted-equivalent pool.
+	SelfHostedMinPerMergedPR float64 `json:"self_hosted_min_per_merged_pr"`
+	HostedMinPerMergedPR     float64 `json:"hosted_min_per_merged_pr"`
+	Recommendation           string  `json:"recommendation"`
 }
 
 // Today is the same load at the current per-PR cost.
@@ -247,8 +315,49 @@ func Compute(p Params) (Result, error) {
 	r.NoQueueConverge = r.HeadsNoQueue <= livelockHeads
 
 	r.Today = today(p, r.MergesPerHrPk, rpn)
+	r.JobCapacity = jobCapacity(p, r.PeakRunners, r.RPerMergedPR)
+	if p.ObservedPeakJobs > 0 {
+		r.Notes = append(r.Notes, fmt.Sprintf(
+			"Observed peak jobs (measured): %d vs modeled peak concurrent runners (estimate): %.0f.",
+			p.ObservedPeakJobs, r.PeakRunners))
+	}
 	roundResult(&r)
 	return r, nil
+}
+
+// jobCapacity compares peakRunners against Params.JobCap; nil when no cap is
+// modeled. Self-hosted capacity absorbs demand above the cap first, up to
+// SelfHostedCapacity, before the remainder counts as hosted.
+func jobCapacity(p Params, peakRunners, rPerMergedPR float64) *JobCapacity {
+	if p.JobCap <= 0 {
+		return nil
+	}
+	jc := &JobCapacity{JobCap: p.JobCap, SelfHostedCapacity: p.SelfHostedCapacity, ObservedPeakJobs: p.ObservedPeakJobs}
+	overflow := math.Max(peakRunners-float64(p.JobCap), 0)
+	jc.PeakRunnersSelfHosted = math.Min(overflow, float64(p.SelfHostedCapacity))
+	jc.PeakRunnersHosted = peakRunners - jc.PeakRunnersSelfHosted
+	jc.HeadroomJobs = float64(p.JobCap) - jc.PeakRunnersHosted
+	jc.Saturated = jc.PeakRunnersHosted >= float64(p.JobCap)*fanOutHeadroomRatio
+	if peakRunners > 0 {
+		jc.SelfHostedMinPerMergedPR = jc.PeakRunnersSelfHosted / peakRunners * rPerMergedPR
+		jc.HostedMinPerMergedPR = rPerMergedPR - jc.SelfHostedMinPerMergedPR
+	}
+	jc.Recommendation = jobCapRecommendation(*jc)
+	return jc
+}
+
+func jobCapRecommendation(jc JobCapacity) string {
+	if jc.Saturated {
+		return fmt.Sprintf(
+			"Hosted demand (%.0f runners) leaves little or no headroom under the %d-job cap. "+
+				"Use internal parallelism (parallel test runners inside one job) or a larger runner before adding shards; "+
+				"move heavy lanes to self-hosted runners before fanning out into more jobs.",
+			jc.PeakRunnersHosted, jc.JobCap)
+	}
+	return fmt.Sprintf(
+		"Hosted demand (%.0f runners) has %.0f jobs of headroom under the %d-job cap; shard or job fan-out is fine. "+
+			"Lanes that need isolation (for example a GUI lane) may still keep dedicated runners, funded by savings elsewhere.",
+		jc.PeakRunnersHosted, jc.HeadroomJobs, jc.JobCap)
 }
 
 func today(p Params, peak float64, rpn int) Today {
@@ -270,4 +379,10 @@ func roundResult(r *Result) {
 	rd(&r.Stage1Share, 3)
 	rd(&r.ComputePerYr, 0)
 	rd(&r.Today.ComputePerYr, 0)
+	if r.JobCapacity != nil {
+		jc := r.JobCapacity
+		for _, x := range []*float64{&jc.PeakRunnersHosted, &jc.PeakRunnersSelfHosted, &jc.HeadroomJobs, &jc.SelfHostedMinPerMergedPR, &jc.HostedMinPerMergedPR} {
+			rd(x, 2)
+		}
+	}
 }

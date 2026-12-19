@@ -156,6 +156,116 @@ func TestTierFor(t *testing.T) {
 	}
 }
 
+// TestJobCapacityNil checks that a zero JobCap leaves the job cap unmodeled.
+func TestJobCapacityNil(t *testing.T) {
+	p, _ := Preset(Tier250k)
+	r, _ := Compute(p)
+	if r.JobCapacity != nil {
+		t.Fatalf("job capacity %+v, want nil when job-cap is unset", r.JobCapacity)
+	}
+}
+
+// TestJobCapSaturationVsHeadroom is the issue's fixture: the same demand
+// against a Team-sized cap (saturated, no self-hosted offload) must recommend
+// differently from the same demand against an Enterprise-sized cap (headroom).
+func TestJobCapSaturationVsHeadroom(t *testing.T) {
+	p, _ := Preset(Tier250k) // peak runners is 138 at this tier's defaults
+
+	team, err := Compute(withJobCap(p, ReferenceJobCapTeam, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ent, err := Compute(withJobCap(p, ReferenceJobCapEnterprise, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !team.JobCapacity.Saturated {
+		t.Errorf("team cap %d vs %.0f peak runners: want saturated", ReferenceJobCapTeam, team.PeakRunners)
+	}
+	if ent.JobCapacity.Saturated {
+		t.Errorf("enterprise cap %d vs %.0f peak runners: want headroom, not saturated", ReferenceJobCapEnterprise, ent.PeakRunners)
+	}
+	if team.JobCapacity.Recommendation == ent.JobCapacity.Recommendation {
+		t.Error("saturated and headroom recommendations must differ")
+	}
+	if !strings.Contains(team.JobCapacity.Recommendation, "internal parallelism") {
+		t.Errorf("saturated recommendation %q: want internal-parallelism-first guidance", team.JobCapacity.Recommendation)
+	}
+	if !strings.Contains(ent.JobCapacity.Recommendation, "fan-out is fine") {
+		t.Errorf("headroom recommendation %q: want fan-out-is-fine guidance", ent.JobCapacity.Recommendation)
+	}
+	if ent.JobCapacity.HeadroomJobs <= 0 {
+		t.Errorf("enterprise headroom %.0f, want positive", ent.JobCapacity.HeadroomJobs)
+	}
+	if team.JobCapacity.HeadroomJobs >= 0 {
+		t.Errorf("team headroom %.0f, want negative (over cap)", team.JobCapacity.HeadroomJobs)
+	}
+}
+
+// TestJobCapSelfHostedOffload checks that self-hosted capacity absorbs
+// overflow above the job cap up to its own limit, that insufficient
+// self-hosted capacity still leaves the plan short, and that self-hosted
+// minutes are split out of the hosted figure rather than folded into it.
+func TestJobCapSelfHostedOffload(t *testing.T) {
+	p, _ := Preset(Tier250k) // peak runners is about 138 at this tier's defaults
+	overflow := 138.0 - ReferenceJobCapTeam
+
+	short, err := Compute(withJobCap(p, ReferenceJobCapTeam, 50, 0)) // less than the overflow
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short.JobCapacity.HeadroomJobs >= 0 {
+		t.Errorf("headroom %.1f with insufficient self-hosted capacity, want negative (plan still short)", short.JobCapacity.HeadroomJobs)
+	}
+
+	covered, err := Compute(withJobCap(p, ReferenceJobCapTeam, 200, 0)) // more than the overflow
+	if err != nil {
+		t.Fatal(err)
+	}
+	jc := covered.JobCapacity
+	if !within(jc.PeakRunnersSelfHosted, overflow, 0.02) {
+		t.Errorf("self-hosted runners %.1f, want the full overflow %.1f (self-hosted capacity covers it)", jc.PeakRunnersSelfHosted, overflow)
+	}
+	if !within(jc.PeakRunnersHosted, ReferenceJobCapTeam, 0.01) {
+		t.Errorf("hosted runners %.1f, want the cap %d once self-hosted absorbs the overflow", jc.PeakRunnersHosted, ReferenceJobCapTeam)
+	}
+	if jc.HeadroomJobs != 0 {
+		t.Errorf("headroom %.1f with the overflow fully covered, want exactly 0", jc.HeadroomJobs)
+	}
+	if jc.SelfHostedMinPerMergedPR <= 0 {
+		t.Errorf("self-hosted min per merged PR %.1f, want positive", jc.SelfHostedMinPerMergedPR)
+	}
+	if got, want := jc.HostedMinPerMergedPR+jc.SelfHostedMinPerMergedPR, covered.RPerMergedPR; !within(got, want, 0.01) {
+		t.Errorf("hosted+self-hosted min per merged PR %.2f, want R %.2f", got, want)
+	}
+}
+
+// TestJobCapObservedPeakNote checks that an observed (measured) peak job
+// count surfaces as a note alongside the modeled (estimate) figure.
+func TestJobCapObservedPeakNote(t *testing.T) {
+	p, _ := Preset(Tier250k)
+	p.ObservedPeakJobs = 136
+	r, err := Compute(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range r.Notes {
+		if strings.Contains(n, "measured") && strings.Contains(n, "136") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("notes %v: want a measured-peak-jobs note", r.Notes)
+	}
+}
+
+func withJobCap(p Params, jobCap, selfHostedCapacity, observedPeakJobs int) Params {
+	p.JobCap, p.SelfHostedCapacity, p.ObservedPeakJobs = jobCap, selfHostedCapacity, observedPeakJobs
+	return p
+}
+
 func TestGolden(t *testing.T) {
 	p, _ := Preset(Tier250k)
 	r, _ := Compute(p)
@@ -165,4 +275,16 @@ func TestGolden(t *testing.T) {
 	testutil.Golden(t, "size250k.golden", buf.String())
 	js, _ := json.MarshalIndent(r, "", "  ")
 	testutil.Golden(t, "size250k.golden.json", string(js))
+}
+
+func TestGoldenJobCap(t *testing.T) {
+	p, _ := Preset(Tier250k)
+	p = withJobCap(p, ReferenceJobCapTeam, 100, 0)
+	r, _ := Compute(p)
+	r.Tier = Tier250k
+	var buf bytes.Buffer
+	r.WriteTable(&buf)
+	testutil.Golden(t, "size250k-jobcap.golden", buf.String())
+	js, _ := json.MarshalIndent(r, "", "  ")
+	testutil.Golden(t, "size250k-jobcap.golden.json", string(js))
 }

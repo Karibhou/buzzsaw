@@ -1,0 +1,23 @@
+Buzzsaw size: 250k tier, 250000 merges/yr (all numbers estimate)
+NOTE: Defaults are unverified assumptions, except 135 runner minutes per head measured on Hive. Replace them with `buzzsaw measure` output before relying on these numbers.
+
+merges/hr avg, peak                       28.5, 85.6
+merge interval avg, peak                  126.1 s, 42.0 s
+PRs in flight at peak (Little's law)      11.4 (W = 8 min)
+merge queue                               batched, batch B=4, depth 2.9 batches, one batch every 2.8 min, 5 concurrent
+stage 1 (per-PR) min per merged PR        52.9 (78% of R)
+stage 2 (per-batch) min per merged PR     14.8 (K = 1.19)
+R, runner min per merged PR               67.7
+peak concurrent runners                   138
+average concurrent runners                46
+nodes at peak                             69 (2 runners per node)
+compute cost per year                     $10879
+merges landing per CI wall at peak        17.1
+without a queue: heads per PR, converges  2.5, yes
+today's pipeline at this load             R 364, 743 runners, 372 nodes, $58580 per year
+job cap, self-hosted capacity             60 jobs, 100 self-hosted
+peak runners hosted, self-hosted          60, 78
+headroom under job cap                    0 jobs
+min per merged PR hosted, self-hosted     29.4, 38.3 (self-hosted not priced as hosted)
+
+Job cap recommendation: Hosted demand (60 runners) leaves little or no headroom under the 60-job cap. Use internal parallelism (parallel test runners inside one job) or a larger runner before adding shards; move heavy lanes to self-hosted runners before fanning out into more jobs.

@@ -33,5 +33,14 @@ func (r Result) WriteTable(w io.Writer) {
 	}
 	row("without a queue: heads per PR, converges", "%.1f, %s", r.HeadsNoQueue, conv)
 	row("today's pipeline at this load", "R %.0f, %.0f runners, %d nodes, $%.0f per year", r.Today.RPerMergedPR, r.Today.PeakRunners, r.Today.PeakNodes, r.Today.ComputePerYr)
+	if jc := r.JobCapacity; jc != nil {
+		row("job cap, self-hosted capacity", "%d jobs, %d self-hosted", jc.JobCap, jc.SelfHostedCapacity)
+		row("peak runners hosted, self-hosted", "%.0f, %.0f", jc.PeakRunnersHosted, jc.PeakRunnersSelfHosted)
+		row("headroom under job cap", "%.0f jobs", jc.HeadroomJobs)
+		row("min per merged PR hosted, self-hosted", "%.1f, %.1f (self-hosted not priced as hosted)", jc.HostedMinPerMergedPR, jc.SelfHostedMinPerMergedPR)
+	}
 	tw.Flush()
+	if jc := r.JobCapacity; jc != nil {
+		fmt.Fprintf(w, "\nJob cap recommendation: %s\n", jc.Recommendation)
+	}
 }

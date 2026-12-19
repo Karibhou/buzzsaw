@@ -36,6 +36,9 @@ func sizeFlags(fs *flag.FlagSet) (tier *string, apply func(*size.Params)) {
 	def("stale-prob", "probability one landing makes a PR stale")
 	def("donor-share", "share of stage-1 work absorbed by donors, 0 to 1")
 	runnersPerNode := fs.Int("runners-per-node", 0, "override runners per node (default: derived from CPU and memory)")
+	jobCap := fs.Int("job-cap", 0, fmt.Sprintf("hosted plan's concurrent job-count cap, 0 disables (Team is commonly %d, Enterprise %d)", size.ReferenceJobCapTeam, size.ReferenceJobCapEnterprise))
+	selfHostedCapacity := fs.Int("self-hosted-capacity", 0, "self-hosted runner slots available to absorb demand above --job-cap")
+	observedPeakJobs := fs.Int("observed-peak-jobs", 0, "measured peak concurrent jobs, for comparison against the modeled estimate")
 	return tier, func(p *size.Params) {
 		set := map[string]bool{}
 		fs.Visit(func(x *flag.Flag) { set[x.Name] = true })
@@ -52,6 +55,15 @@ func sizeFlags(fs *flag.FlagSet) (tier *string, apply func(*size.Params)) {
 		}
 		if set["runners-per-node"] {
 			p.RunnersPerNode = *runnersPerNode
+		}
+		if set["job-cap"] {
+			p.JobCap = *jobCap
+		}
+		if set["self-hosted-capacity"] {
+			p.SelfHostedCapacity = *selfHostedCapacity
+		}
+		if set["observed-peak-jobs"] {
+			p.ObservedPeakJobs = *observedPeakJobs
 		}
 	}
 }

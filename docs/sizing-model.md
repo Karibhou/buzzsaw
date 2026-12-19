@@ -18,6 +18,37 @@ head are **unverified assumptions**; the CLI output says so.
 Merge queue by tier: batched (250k), speculative pipeline (1M), partitioned lanes
 (5M).
 
+## Job-count cap and self-hosted overflow
+
+A hosted CI plan caps how many jobs run at once (a job-count cap), separately
+from any runner-minutes cost. A plan's cap does not grow just because the
+model's peak concurrent runners (`PeakRunners`) does: sharding a job into more
+shards adds jobs against that same cap, while running tests in parallel inside
+one job does not.
+
+Set `--job-cap` (0 disables this section) to model that cap, plus
+`--self-hosted-capacity` for self-hosted runner slots that absorb demand above
+it. Self-hosted slots count against neither the job cap nor the hosted cost
+fields above; their share of runner minutes per merged PR is reported
+separately in `job_capacity.self_hosted_min_per_merged_pr`, never folded into
+`compute_cost_per_year_usd`. `--observed-peak-jobs` takes an optional measured
+cross-check, shown as a note next to the modeled estimate.
+
+Reference caps (`--job-cap`, shown in `size -h`; a plan can raise them):
+
+| Plan | Typical job cap |
+|---|---|
+| Team | 60 |
+| Enterprise | 180 |
+
+When hosted demand after self-hosted offload sits at or above 90% of the cap,
+the model is saturated: it recommends internal parallelism (parallel test
+runners inside one job) or a larger runner over adding shards, and moving
+heavy lanes to self-hosted runners before fanning out into more jobs. Below
+that, it reports the job-count headroom and says fan-out is fine; a lane that
+needs isolation (for example a GUI lane) may still keep a dedicated runner,
+funded by the slots freed elsewhere.
+
 ## Reconciliation with the plan
 
 | Tier | Plan | Implementation | Why |
