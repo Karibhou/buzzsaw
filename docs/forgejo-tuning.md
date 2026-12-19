@@ -57,6 +57,22 @@ Title: `NewPullRequest` holds the per-repo issue index lock during git push and 
 
 `services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` before the transaction and do the push and compare before it, removing the ref on failure. Trade-off: failed creations leave a gap in the index numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
 
+## Real CI at the 5M rate (measured, real CI, 1 seed)
+
+Forgejo Actions host-mode runners (4 pods, capacity 30, manifest `test/load/forgejo-tune-runners.yaml`), 120 s build, 20 lanes, B6 D5, 3% bad, rate 1712 (1,816 offered), 30 min load + 20 min drain, seed 70, PVC-backed forge and Postgres, `-list-cache 2s -git-merge`. Compared with the earlier real run (401/hr, 317 landed, 556 good unlanded):
+
+| Metric | Earlier real run | With `-list-cache` + `-git-merge` |
+|---|---|---|
+| Landed/hr during load | 401 | 1,433 |
+| Landed/hr steady | 348 (not drained) | 1,570 |
+| Landed total | 317 of 877 good | 875 of 877 good |
+| Good unlanded at end | 556 | 1 |
+| Bad PRs landed | 0 | 0 |
+| Driver create p90 | 17 s (forge POST /pulls) | 15.0 s (forge POST /pulls p90 11.9 s) |
+| Avg batch, builds per merge | 2.2, 1.10 | 1.4, 0.86 |
+
+Caveats: one seed and not a paired run (different day, binary and forge deployment; the Forgejo image is the same 11.0.16), so the two flags are not separated from each other or from the PVC. Batches stayed small (the 120 s build lets lanes land every few minutes), so this does not show the 12 minute build case; creation latency stayed high (p90 12 to 15 s). The result sits 16% below the 1,712 peak target during load, so the tier is still not proven. Raw result: `test/load/results/real1712-forgejo-actions-gitmerge-s70.json`.
+
 ## Reproduce
 
 ```

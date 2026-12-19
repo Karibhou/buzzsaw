@@ -52,7 +52,7 @@ up)
 start)
   seeds="$3"
   for s in $seeds; do
-    $K -n "$ns" exec "pod/runner-s$s" -- sh -c "cd /root && FORGEJO_TOKEN=\$(cat token) nohup ./queueload -api http://forgejo-s$s:3000/api/v1 -buzzsaw ./buzzsaw -rate $RATE -gen $GEN -drain $DRAIN -ci-wall $CIWALL -bad 0.03 -lanes 20 -batch 6 -depth 5 -seed $s -queue-args '-isolate-failures -bisect-fanout 3 -max-bisect-builds 5 ${QEXTRA:-}' -out result-$s.json > run-$s.log 2>&1 &"
+    $K -n "$ns" exec "pod/runner-s$s" -- sh -c "cd /root && FORGEJO_TOKEN=\$(cat token) nohup ./queueload -api http://forgejo-s$s:3000/api/v1 -buzzsaw ./buzzsaw -rate $RATE -gen $GEN -drain $DRAIN -ci-wall $CIWALL -bad 0.03 -lanes 20 -batch 6 -depth 5 ${REALCI:+-real-ci} -seed $s -queue-args '-isolate-failures -bisect-fanout 3 -max-bisect-builds 5 ${QEXTRA:-}' -out result-$s.json > run-$s.log 2>&1 &"
   done
   ;;
 fetch)

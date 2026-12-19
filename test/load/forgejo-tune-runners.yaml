@@ -1,0 +1,38 @@
+# Forgejo Actions host-mode runners for the forgejo-tune testbed (real CI).
+# Placeholders: __NS__ namespace, __SEED__ seed suffix (for example s70).
+# Create the secret first, with FORGEJO__actions__ENABLED=true set on the forge:
+#   kubectl -n NS create secret generic runner-token --from-literal=token="$(kubectl -n NS exec deploy/forgejo-s70 -- su git -c 'forgejo forgejo-cli actions generate-runner-token')"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runners
+  namespace: __NS__
+spec:
+  replicas: 4
+  selector:
+    matchLabels: {app: runners}
+  template:
+    metadata:
+      labels: {app: runners}
+    spec:
+      containers:
+        - name: runner
+          image: data.forgejo.org/forgejo/runner:11
+          command: ["sh", "-c"]
+          args:
+            - |
+              apk add --no-cache git bash >/dev/null
+              mkdir -p /work && cd /work
+              until wget -qO- http://forgejo-__SEED__:3000/api/healthz >/dev/null; do sleep 3; done
+              forgejo-runner register --no-interactive --instance http://forgejo-__SEED__:3000 --token "$RUNNER_TOKEN" --name "$HOSTNAME" --labels host:host
+              forgejo-runner generate-config | sed "s/capacity: 1$/capacity: $RUNNER_CAPACITY/" > config.yml
+              exec forgejo-runner daemon -c config.yml
+          env:
+            - name: RUNNER_CAPACITY
+              value: "30"
+            - name: RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: runner-token, key: token}
+          resources:
+            requests: {cpu: "2", memory: 1Gi}
+            limits: {cpu: "4", memory: 4Gi}

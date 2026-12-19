@@ -23,7 +23,7 @@ Targets are merges per hour. Every run below was offered the **peak** rate (3x t
 |---|---|---|---|---|---|
 | 250k | 28.5 / 86 | 71 during load (2 lanes, 67 to 77); 84 after warm-up (79 to 91) | measured, emulated | 15 below (17 percent) during load | **below target**; 89 to 91 percent of good PRs landed 16 min after load stopped; drain not proven |
 | 1M | 114 / 342 | 228 during load (8 lanes, 215 to 244); 262 after warm-up (245 to 284) | measured, emulated | 114 below (33 percent) during load | **below target**; 97 to 99 percent of good PRs landed within 40 min after load; not sustained at 342 |
-| 5M | 571 / 1,712 | 401 during load (one real seed, 120 s build); best emulated seed 291 | measured, real (one run); measured, emulated | 1,311 below (77 percent) | **below target; not proven**. One forge is the ceiling; the sharded design was not run |
+| 5M | 571 / 1,712 | 1,433 during load (one real seed, 120 s build, `-list-cache` and `-git-merge`); 401 without them; best emulated seed 291 | measured, real (one run each); measured, emulated | 279 below (16 percent) during load | **close to target, below peak during load; not proven**. One seed; 875 of 877 good PRs landed by the end of the 20 minute drain. The sharded design was not run |
 
 Per-lane capacity: with B6 D5 and a 12 minute build a lane can land at most 6 x 5 / 12 min = 150 per hour on clean traffic (estimate, from `docs/results.md`). Measured with 3 percent bad PRs and isolation, a lane landed about 35 per hour at 250k (2 lanes), 28 at 1M (8 lanes, both measured, emulated) and 20 at 5M (20 lanes, 401 per hour, measured, real; 12 emulated). At 5M the forge, not the lane, limited it.
 
@@ -208,7 +208,7 @@ The forge and database sizes in the last diagram are the tested limits (measured
 |---|---|---|
 | Target merges per hour | 571 average, 1,712 peak | target |
 | Merges per hour per lane | at most 150 clean (estimate); 20 measured on one forge (real), 12 (emulated) | estimate; measured |
-| Measured at peak | 401 per hour during load, one forge, 20 lanes (below target) | measured, real |
+| Measured at peak | 1,433 per hour during load with `-list-cache` and `-git-merge`, one forge, 20 lanes, one seed (401 without them) | measured, real |
 | Queue | 20 lanes in total, split across 3 forge shards (about 7 lanes each), B6 D5, isolation on | not run |
 | Forge and DB | **Sharded forge, not run.** A single Forgejo on PostgreSQL (12 CPU) did not keep up: it landed 230 to 400 per hour against 1,712 offered. Shard by repository, or by base branch with one repository per shard, so no instance sees more than about 600 merges per hour at peak | single forge ceiling: measured, emulated and measured, real; shards: not run |
 | Runners | 1,588 concurrent runners on about 795 nodes, spread over runner pools per shard | estimate |
@@ -335,6 +335,7 @@ All runs: 3% bad PRs, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-bui
 | 5M | 1,712 | 20 lanes, 25 min, main after PR 109 | 1,850, 1,747, 1,749 | 254, 241, 227 | 318, 302, 283 (not drained) | below target | measured, emulated | landed 345, 443, 473; driver create timeouts 25, 26, 34; queue scratch PR create timeouts 268, 17, 218 log lines; `r1712-pg-s*.json` |
 | 5M | 1,712 | same with PR 113 (retry in place) | 1,850, 1,747, 1,749 | 291, 224, 223 | 363, 281, 279 (not drained) | below target | measured, emulated | landed 480, 430, 593, inside seed noise; `r1712-pg-retry-s*.json` |
 | 5M | 1,712 | 20 lanes, 30 min load, 20 min drain, Forgejo Actions runners (4 pods, capacity 30), 120 s build, 1 seed | 1,816 | 401 | 348 (not drained) | below target | measured, real | 908 PRs offered, 317 landed, 556 good unlanded, 12 scratch PR create timeouts, 4 driver create timeouts, POST /pulls p90 17 s; `real1712-forgejo-actions-s70.json` |
+| 5M | 1,712 | same shape with `-list-cache 2s -git-merge` (PRs #118, #121), PVC-backed forge, 1 seed | 1,816 | 1,433 | 1,570 (drained) | close to target during load | measured, real | 908 PRs offered, 875 landed of 877 good, 1 good unlanded at the end, 0 bad landed, 1 API error, 45 ejected, avg batch 1.4, 0.86 builds per merge, driver create p90 15 s, forge POST /pulls p90 11.9 s; not a paired run (the 401 run was a different day, binary and forge deployment); `real1712-forgejo-actions-gitmerge-s70.json` |
 | 5M | 1,712 | sharded forge, 3 shards | n/a | n/a | n/a | not proven | not run | design only |
 
 ## Bottlenecks found
