@@ -219,6 +219,7 @@
           "heads": {"type": "integer"}, "minutes_per_head_mean": {"type": "number"},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
+          "waste": {"$ref": "#/components/schemas/WasteTable"},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
         }
       },
@@ -239,6 +240,27 @@
             "label": {"type": "string", "const": "estimate"}, "merges_per_day": {"type": "number"}, "landings_per_ci_wall": {"type": "number"}, "stale_base_share_of_extra_minutes": {"type": "number"},
             "today_minutes_per_pr": {"type": "number"}, "native_queue_minutes_per_pr": {"type": "number"}, "buzzsaw_queue_minutes_per_pr": {"type": "number"},
             "verdict": {"type": "string", "enum": ["no_queue_needed", "native_queue_suffices", "buzzsaw_queue"]}, "reason": {"type": "string"}}}
+        }
+      },
+      "WasteTable": {
+        "type": "object",
+        "description": "Runner minutes that produced no result, by class. Each ran job is counted in at most one class, so waste_minutes never exceeds total_minutes. Measured, no assumed factor. A class the run source cannot show (for example unchanged-schedule when only pull_request runs are listed, as on GitHub Actions) is marked observed=false rather than reported as zero.",
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "events_listed": {"type": "array", "items": {"type": "string"}, "description": "Trigger events the run source lists; absent when every event is listed."},
+          "total_minutes": {"type": "number"}, "waste_minutes": {"type": "number"}, "waste_share_of_total": {"type": "number"},
+          "classes": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string", "enum": ["unchanged-schedule", "duplicate-event", "red-rerun", "timed-out", "cancelled", "wait-polling"]},
+              "minutes": {"type": "number"}, "share_of_total": {"type": "number"}, "jobs": {"type": "integer"},
+              "workflows": {"type": "array", "items": {"type": "object", "properties": {"workflow": {"type": "string"}, "minutes": {"type": "number"}, "jobs": {"type": "integer"}}}},
+              "examples": {"type": "array", "items": {"type": "object", "properties": {"run_id": {"type": "integer"}, "workflow": {"type": "string"}, "job": {"type": "string"}, "url": {"type": "string", "format": "uri"}}}},
+              "fix_hint": {"type": "string"},
+              "observed": {"type": "boolean", "description": "False when the run source never lists the runs this class is built from; the row is then not a measured zero."},
+              "coverage": {"type": "string", "description": "What the run source leaves out for this class; absent when nothing is."}
+            }
+          }}
         }
       },
       "ReviewCapacity": {

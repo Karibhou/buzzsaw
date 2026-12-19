@@ -48,6 +48,9 @@ type Adapter struct {
 	Estimated atomic.Int64
 }
 
+// ListedEvents implements ci.EventScope: ListRuns lists pull_request runs only.
+func (a *Adapter) ListedEvents() []string { return []string{runsListEvent} }
+
 // EstimatedRuns implements ci.TimingEstimator.
 func (a *Adapter) EstimatedRuns() int { return int(a.Estimated.Load()) }
 

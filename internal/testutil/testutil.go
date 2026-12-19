@@ -31,7 +31,12 @@ type FakeAdapter struct {
 	Runs     []ci.Run
 	Merged   map[int]bool
 	Files    map[int][]string
+	// Events is what ListedEvents reports; nil means every trigger event.
+	Events []string
 }
+
+// ListedEvents implements ci.EventScope.
+func (f *FakeAdapter) ListedEvents() []string { return f.Events }
 
 // Name implements ci.Adapter.
 func (f *FakeAdapter) Name() string { return "fake" }

@@ -14,6 +14,15 @@ const (
 	ConclusionFailure   = "failure"
 	ConclusionCancelled = "cancelled"
 	ConclusionSkipped   = "skipped"
+	ConclusionTimedOut  = "timed_out"
+)
+
+// Trigger events reported in Run.Event. Adapters pass the native event name
+// through; these are the ones core packages look at.
+const (
+	EventSchedule    = "schedule"
+	EventPullRequest = "pull_request"
+	EventMergeGroup  = "merge_group"
 )
 
 const secondsPerMinute = 60
@@ -74,18 +83,12 @@ type Run struct {
 	CreatedAt  time.Time `json:"created_at"`
 	PRs        []PRRef   `json:"prs"`
 	Jobs       []Job     `json:"jobs"`
-	// Event is the native trigger (pull_request, merge_group); empty when unknown.
+	// Event is the native trigger (pull_request, merge_group, push, schedule, ...); empty when unknown.
 	Event string `json:"event,omitempty"`
 	// HeadMessage is the first line of the head commit message; empty when unknown.
 	// Heads attribution uses it to tell a merge-from-base or rebase from new work.
 	HeadMessage string `json:"head_message,omitempty"`
 }
-
-// Run events reported in Run.Event.
-const (
-	EventPullRequest = "pull_request"
-	EventMergeGroup  = "merge_group"
-)
 
 // Query bounds a ListRuns call.
 type Query struct {
@@ -131,6 +134,21 @@ type PendingInfo struct {
 // budget caps the per-run job reads.
 type PendingSource interface {
 	PendingRuns(ctx context.Context, budget int) ([]Run, PendingInfo, error)
+}
+
+// EventScope is an optional Adapter capability: the trigger events ListRuns
+// lists. A nil slice means every event. Adapters without it are held to the
+// ListRuns contract, pull_request runs only.
+type EventScope interface {
+	ListedEvents() []string
+}
+
+// ListedEvents reports which trigger events ad's ListRuns lists; nil means all.
+func ListedEvents(ad Adapter) []string {
+	if s, ok := ad.(EventScope); ok {
+		return s.ListedEvents()
+	}
+	return []string{EventPullRequest}
 }
 
 // TimingEstimator is an optional Adapter capability: how many runs in the last

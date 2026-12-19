@@ -12,6 +12,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
+	"github.com/hivecommons/buzzsaw/internal/waste"
 )
 
 func TestNormalize(t *testing.T) {
@@ -139,16 +140,7 @@ func TestOtherRules(t *testing.T) {
 			ci.Run{ID: int64(i*10 + 3), Workflow: "extra", Conclusion: "success", HeadSHA: sha, Attempt: 1, PRs: pr, Jobs: []ci.Job{testutil.Job("Lint", "success", 0, 4, 5)}},
 		)
 	}
-	fx := &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
-	rep, err := measure.Compute(context.Background(), runs, fx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rep.Repo = "o/r"
-	d, err := Diagnose(context.Background(), fx, runs, rep, Options{MinSamples: 3})
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := diagnoseRuns(t, runs)
 	seen := map[string]bool{}
 	for _, r := range d.Recommendations {
 		seen[r.Rule] = true
@@ -210,5 +202,100 @@ func TestRetryInflatedCarriesHeadsAttribution(t *testing.T) {
 		if !names[n] {
 			t.Errorf("metric %q missing from %v", n, keys(names))
 		}
+	}
+}
+
+func TestWasteClassRulesCiteEvidence(t *testing.T) {
+	pr := []ci.PRRef{{Number: 1, BaseRef: "main"}}
+	var runs []ci.Run
+	for i := range 4 {
+		sha := string(rune('a' + i))
+		runs = append(runs,
+			// Timed out e2e dominates "slow"; a wait job idles in "ci"; the same "ci" head is triggered twice.
+			ci.Run{ID: int64(i*10 + 1), Workflow: "slow", Conclusion: "failure", HeadSHA: sha, Attempt: 1, CreatedAt: testutil.Epoch, PRs: pr, Jobs: []ci.Job{testutil.Job("e2e", ci.ConclusionTimedOut, 0, 60, 5), testutil.Job("unit", "success", 0, 5, 5)}},
+			ci.Run{ID: int64(i*10 + 2), Workflow: "ci", Conclusion: "success", HeadSHA: sha, Attempt: 1, CreatedAt: testutil.Epoch, PRs: pr, Jobs: []ci.Job{testutil.Job("Wait for check", "success", 0, 4, 5), testutil.Job("build", "success", 0, 6, 5)}},
+			ci.Run{ID: int64(i*10 + 3), Workflow: "ci", Conclusion: "success", HeadSHA: sha, Attempt: 1, CreatedAt: testutil.Epoch.Add(time.Minute), PRs: pr, Jobs: []ci.Job{testutil.Job("Wait for check", "success", 1, 4, 5), testutil.Job("build", "success", 1, 6, 5)}},
+		)
+	}
+	d := diagnoseRuns(t, runs)
+	if d.Waste.WasteMinutes > d.Waste.TotalMinutes || d.Waste.Label != recommend.LabelMeasured {
+		t.Fatalf("waste table %+v", d.Waste)
+	}
+	cases := []struct {
+		rule, workflow, class string
+		perHead               float64
+	}{
+		{recommend.RuleTimedOut, "slow", "timed-out", 60},
+		{recommend.RuleWaitPolling, "ci", "wait-polling", 4},
+		{recommend.RuleDuplicateEvent, "ci", "duplicate-event", 10},
+	}
+	for _, c := range cases {
+		t.Run(c.rule, func(t *testing.T) {
+			var found *recommend.Recommendation
+			for i := range d.Recommendations {
+				r := &d.Recommendations[i]
+				if r.Rule == c.rule && r.ProposedChange.Target.Workflow == c.workflow {
+					found = r
+				}
+			}
+			if found == nil {
+				t.Fatalf("rule %s for %s did not fire", c.rule, c.workflow)
+			}
+			if found.EstMinutesSaved.Value != c.perHead || found.EstMinutesSaved.Label != recommend.LabelEstimate {
+				t.Errorf("saving %+v want %.1f estimate", found.EstMinutesSaved, c.perHead)
+			}
+			if !strings.Contains(found.Evidence.Summary, c.class+" waste class") || !strings.Contains(found.Evidence.Summary, "run ") {
+				t.Errorf("evidence does not cite the class and example runs: %s", found.Evidence.Summary)
+			}
+			if !strings.Contains(found.ProposedChange.Description, c.workflow) {
+				t.Errorf("proposed change not targeted: %s", found.ProposedChange.Description)
+			}
+		})
+	}
+	for _, r := range d.Recommendations {
+		if r.Rule == recommend.RuleCancelledWaste || r.Rule == recommend.RuleRedRerun || r.Rule == recommend.RuleUnchangedSched {
+			t.Errorf("rule %s fired without evidence", r.Rule)
+		}
+	}
+}
+
+// diagnoseRuns measures and diagnoses synthetic runs for repo o/r with PR 1 merged.
+func diagnoseRuns(t *testing.T, runs []ci.Run) Diagnosis {
+	t.Helper()
+	fx := &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
+	rep, err := measure.Compute(context.Background(), runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Repo = "o/r"
+	d, err := Diagnose(context.Background(), fx, runs, rep, Options{MinSamples: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// TestWasteTableHonoursAdapterEventScope: an adapter that lists pull_request
+// runs only (the GitHub adapter) must not present unchanged-schedule as a
+// measured zero.
+func TestWasteTableHonoursAdapterEventScope(t *testing.T) {
+	fx := testutil.Fixture()
+	fx.Events = []string{ci.EventPullRequest}
+	rep, err := measure.Compute(context.Background(), fx.Runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Diagnose(context.Background(), fx, fx.Runs, rep, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Waste.Events; len(got) != 1 || got[0] != ci.EventPullRequest {
+		t.Fatalf("events_listed %v", got)
+	}
+	if c := d.Waste.Class(waste.ClassUnchangedSchedule); c.Observed || c.Coverage == "" {
+		t.Errorf("unchanged-schedule %+v should be marked not observed", c)
+	}
+	if c := d.Waste.Class(waste.ClassCancelled); !c.Observed || c.Minutes != 8 {
+		t.Errorf("cancelled %+v should still be measured", c)
 	}
 }
