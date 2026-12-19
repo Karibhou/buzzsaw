@@ -50,6 +50,14 @@ type Options struct {
 	// SelfHostedLabels are runs-on labels that mark a job as self-hosted;
 	// empty means DefaultSelfHostedLabel.
 	SelfHostedLabels []string
+	// CacheCapGB is the included Actions cache per repository; CacheOverageUSD
+	// is the paid price per GB-month above it; CacheEntries caps how many
+	// caches are listed, largest first.
+	CacheCapGB      float64
+	CacheOverageUSD float64
+	CacheEntries    int
+	// Now dates cache access ages when the window has no end; tests fix it.
+	Now func() time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -61,6 +69,18 @@ func (o Options) withDefaults() Options {
 	}
 	if o.IsDocPath == nil {
 		o.IsDocPath = IsDocPath
+	}
+	if o.CacheCapGB <= 0 {
+		o.CacheCapGB = DefaultCacheCapGB
+	}
+	if o.CacheOverageUSD <= 0 {
+		o.CacheOverageUSD = DefaultCacheOverageUSD
+	}
+	if o.CacheEntries <= 0 {
+		o.CacheEntries = DefaultCacheEntries
+	}
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	return o
 }
@@ -86,8 +106,10 @@ type Diagnosis struct {
 	// HeadsByCause decomposes heads per merged PR by cause; nil when no PR merged.
 	HeadsByCause *heads.Report `json:"heads_attribution,omitempty"`
 	// Concurrency is the measured hosted/self-hosted split and job-cap check.
-	Concurrency     Concurrency                `json:"concurrency"`
-	Waste           waste.Table                `json:"waste"`
+	Concurrency Concurrency `json:"concurrency"`
+	Waste       waste.Table `json:"waste"`
+	// Cache is present when the adapter can read cache usage.
+	Cache           *CacheReport               `json:"cache,omitempty"`
 	Recommendations []recommend.Recommendation `json:"recommendations"`
 	// MinutesBasis explains minutes_per_head_mean when some runs in the
 	// window were timed by run-level estimate; carried over from the
@@ -141,10 +163,17 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	d.Sinks = rankSinks(rep)
 	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs, ci.ListedEvents(ad))
 	d.Concurrency = measureConcurrency(runs, rep.Heads, opts)
-	if rep.Heads == 0 {
-		return d, nil
+	now := rep.Until
+	if now.IsZero() {
+		now = opts.Now()
 	}
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency}
+	d.Cache = cacheReport(ctx, ad, opts, now)
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency, cache: d.Cache}
+	var recs []recommend.Recommendation
+	recs = append(recs, a.cacheRules()...)
+	if rep.Heads == 0 {
+		return a.finish(d, recs), nil
+	}
 	var err error
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
@@ -153,7 +182,6 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 		h := heads.Attribute(runs, a.docs.merged, heads.Options{MinutesPerHead: rep.MinutesPerHead, WallMinutes: rep.WallMinutesP50, Since: rep.Since, Until: rep.Until})
 		d.HeadsByCause, a.heads = &h, &h
 	}
-	var recs []recommend.Recommendation
 	recs = append(recs, a.docsOnlySkip()...)
 	recs = append(recs, a.duplicateLanes()...)
 	recs = append(recs, a.shardImbalance()...)
@@ -162,6 +190,11 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	recs = append(recs, a.retryInflated()...)
 	recs = append(recs, a.wasteClasses()...)
 	recs = append(recs, a.jobCapSaturated()...)
+	return a.finish(d, recs), nil
+}
+
+// finish sorts recommendations by saving, then ID, for a stable output.
+func (a *analysis) finish(d Diagnosis, recs []recommend.Recommendation) Diagnosis {
 	sort.SliceStable(recs, func(i, j int) bool {
 		si, sj := recs[i].EstMinutesSaved.Value, recs[j].EstMinutesSaved.Value
 		if si != sj {
@@ -172,7 +205,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	if recs != nil {
 		d.Recommendations = recs
 	}
-	return d, nil
+	return d
 }
 
 func rankSinks(rep measure.Report) []SinkShare {
@@ -303,6 +336,7 @@ type analysis struct {
 	heads *heads.Report
 	waste waste.Table
 	conc  Concurrency
+	cache *CacheReport
 }
 
 func (a *analysis) headCount() float64 { return float64(a.rep.Heads) }

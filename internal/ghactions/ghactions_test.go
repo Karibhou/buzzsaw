@@ -282,3 +282,30 @@ func TestClientRateLimitBuckets(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheSource(t *testing.T) {
+	api := &fakeAPI{routes: map[string]string{
+		"repos/o/r/actions/cache/usage": `{"full_name":"o/r","active_caches_size_in_bytes":10737418240,"active_caches_count":2}`,
+		"repos/o/r/actions/caches?":     `{"total_count":2,"actions_caches":[{"id":1,"ref":"refs/heads/main","key":"go-abcdef12","version":"v","last_accessed_at":"2026-12-03T00:00:00Z","created_at":"2026-12-01T00:00:00Z","size_in_bytes":6442450944},{"id":2,"ref":"refs/pull/5/merge","key":"go-12abcdef","version":"v","last_accessed_at":"2026-12-01T00:00:00Z","created_at":"2026-12-01T00:00:00Z","size_in_bytes":4294967296}]}`,
+	}}
+	ad := New("o/r", api, nil)
+	var cs ci.CacheSource = ad
+	u, err := cs.CacheUsage(context.Background())
+	if err != nil || u.ActiveCount != 2 || u.ActiveBytes != 10737418240 {
+		t.Fatalf("usage %+v err %v", u, err)
+	}
+	tests := []struct{ limit, want int }{{10, 2}, {1, 1}}
+	for _, tc := range tests {
+		got, err := cs.ListCaches(context.Background(), tc.limit)
+		if err != nil || len(got) != tc.want {
+			t.Fatalf("limit %d: %d entries err %v", tc.limit, len(got), err)
+		}
+		if got[0].ID != 1 || got[0].Key != "go-abcdef12" || got[0].Ref != "refs/heads/main" || got[0].SizeBytes != 6442450944 || got[0].LastAccessedAt.Sub(got[0].CreatedAt) != 48*time.Hour {
+			t.Errorf("entry %+v", got[0])
+		}
+	}
+	bad := &fakeAPI{routes: map[string]string{}}
+	if _, err := New("o/r", bad, nil).CacheUsage(context.Background()); err == nil {
+		t.Error("usage error must propagate so diagnose can note it")
+	}
+}

@@ -114,6 +114,10 @@ func New(b Backend, opts ...Option) http.Handler {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
+		if opts.CacheCapGB, opts.CacheOverageUSD, err = cacheParams(q); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
 		format := q.Get("format")
 		if format != "" && format != "json" && format != "issues" {
 			fail(w, http.StatusBadRequest, fmt.Errorf("unknown format %q", format))
@@ -241,6 +245,27 @@ func intParam(q url.Values, name string) (int, error) {
 		return 0, fmt.Errorf("invalid %s %q", name, v)
 	}
 	return n, nil
+}
+
+// cacheParams reads the diagnose cache tunables; zero means the default.
+func cacheParams(q url.Values) (capGB, overageUSD float64, err error) {
+	if capGB, err = floatParam(q, "cache_cap_gb"); err != nil {
+		return 0, 0, err
+	}
+	overageUSD, err = floatParam(q, "cache_overage_usd")
+	return capGB, overageUSD, err
+}
+
+func floatParam(q url.Values, name string) (float64, error) {
+	v := q.Get(name)
+	if v == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 {
+		return 0, fmt.Errorf("invalid %s %q", name, v)
+	}
+	return f, nil
 }
 
 func sizeParams(q url.Values) (size.Params, string, error) {

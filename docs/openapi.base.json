@@ -37,6 +37,8 @@
           {"$ref": "#/components/parameters/max_pages"},
           {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200}, "description": "Last N merged PRs used for the replay safety check."},
           {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}},
+          {"name": "cache_cap_gb", "in": "query", "schema": {"type": "number", "default": 10}, "description": "Included Actions cache per repository in GB."},
+          {"name": "cache_overage_usd", "in": "query", "schema": {"type": "number", "default": 0.07}, "description": "Paid cache price in USD per GB-month above the cap."},
           {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["json", "issues"], "default": "json"}, "description": "issues returns rendered issue titles and bodies; nothing is created."}
         ],
         "responses": {
@@ -235,6 +237,7 @@
           "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
           "waste": {"$ref": "#/components/schemas/WasteTable"},
           "concurrency": {"$ref": "#/components/schemas/Concurrency"},
+          "cache": {"$ref": "#/components/schemas/CacheReport"},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
         }
       },
@@ -294,6 +297,23 @@
               "coverage": {"type": "string", "description": "What the run source leaves out for this class; absent when nothing is."}
             }
           }}
+        }
+      },
+      "CacheReport": {
+        "type": "object",
+        "description": "Actions cache economics. Sizes, counts and reuse are measured from the cache API; the overage cost is an estimate from list price. Present only when the adapter can read cache usage; note explains a partial read.",
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "active_gb": {"type": "number"}, "active_count": {"type": "integer"},
+          "included_cap_gb": {"type": "number", "description": "Included cache per repository, 10 GB on GitHub."},
+          "cap_pct": {"type": "number", "description": "active_gb over included_cap_gb; above 1 the oldest caches are evicted."},
+          "overage_gb": {"type": "number"},
+          "est_overage_usd_per_month": {"type": "object", "properties": {"value": {"type": "number"}, "label": {"type": "string", "const": "estimate"}, "basis": {"type": "string"}}},
+          "eviction_risk": {"type": "string", "enum": ["none", "elevated", "high"]},
+          "entries_analysed": {"type": "integer"},
+          "top_keys": {"type": "array", "items": {"type": "object", "properties": {"key": {"type": "string"}, "ref": {"type": "string"}, "size_gb": {"type": "number"}, "reused": {"type": "boolean", "description": "Restored at least a day after it was saved."}, "last_access_age_days": {"type": "number"}}}},
+          "duplicate_families": {"type": "array", "items": {"type": "object", "properties": {"family": {"type": "string", "description": "Key with digests, versions and long numbers replaced by *."}, "count": {"type": "integer"}, "refs": {"type": "integer"}, "total_gb": {"type": "number"}, "largest_gb": {"type": "number"}, "duplicate_gb": {"type": "number"}, "reused": {"type": "integer"}, "oras_candidate": {"type": "boolean"}}}},
+          "note": {"type": "string"}
         }
       },
       "ReviewCapacity": {

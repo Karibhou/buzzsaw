@@ -22,6 +22,9 @@ func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&opts.MinSamples, "min-samples", diagnose.DefaultMinSamples, "minimum observations before a rule fires")
 	fs.IntVar(&opts.JobCap, "job-cap", 0, "hosted plan concurrent job-count limit (for example 60 on Team, 180 on Enterprise); 0 skips the job-cap verdict")
 	selfHosted := fs.String("self-hosted-labels", diagnose.DefaultSelfHostedLabel, "comma-separated runs-on labels that mark a job as self-hosted; its minutes are reported apart from hosted minutes")
+	fs.Float64Var(&opts.CacheCapGB, "cache-cap-gb", diagnose.DefaultCacheCapGB, "included Actions cache per repository in GB")
+	fs.Float64Var(&opts.CacheOverageUSD, "cache-overage-usd", diagnose.DefaultCacheOverageUSD, "paid cache price in USD per GB-month above the included cap")
+	fs.IntVar(&opts.CacheEntries, "cache-entries", diagnose.DefaultCacheEntries, "largest N caches read for key and duplication analysis")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

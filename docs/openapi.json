@@ -65,6 +65,119 @@
       }
     },
     "schemas": {
+      "CacheReport": {
+        "description": "Actions cache economics. Sizes, counts and reuse are measured from the cache API; the overage cost is an estimate from list price. Present only when the adapter can read cache usage; note explains a partial read.",
+        "properties": {
+          "active_count": {
+            "type": "integer"
+          },
+          "active_gb": {
+            "type": "number"
+          },
+          "cap_pct": {
+            "description": "active_gb over included_cap_gb; above 1 the oldest caches are evicted.",
+            "type": "number"
+          },
+          "duplicate_families": {
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "duplicate_gb": {
+                  "type": "number"
+                },
+                "family": {
+                  "description": "Key with digests, versions and long numbers replaced by *.",
+                  "type": "string"
+                },
+                "largest_gb": {
+                  "type": "number"
+                },
+                "oras_candidate": {
+                  "type": "boolean"
+                },
+                "refs": {
+                  "type": "integer"
+                },
+                "reused": {
+                  "type": "integer"
+                },
+                "total_gb": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "entries_analysed": {
+            "type": "integer"
+          },
+          "est_overage_usd_per_month": {
+            "properties": {
+              "basis": {
+                "type": "string"
+              },
+              "label": {
+                "const": "estimate",
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "eviction_risk": {
+            "enum": [
+              "none",
+              "elevated",
+              "high"
+            ],
+            "type": "string"
+          },
+          "included_cap_gb": {
+            "description": "Included cache per repository, 10 GB on GitHub.",
+            "type": "number"
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "overage_gb": {
+            "type": "number"
+          },
+          "top_keys": {
+            "items": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "last_access_age_days": {
+                  "type": "number"
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "reused": {
+                  "description": "Restored at least a day after it was saved.",
+                  "type": "boolean"
+                },
+                "size_gb": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "Capacity": {
         "description": "Runner capacity detector status. Buzzsaw only observes and files an issue in hive; it never remediates. dry_run is true unless filing is enabled. Unknown values are null, never 0.",
         "properties": {
@@ -239,6 +352,9 @@
         "properties": {
           "backend": {
             "type": "string"
+          },
+          "cache": {
+            "$ref": "#/components/schemas/CacheReport"
           },
           "concurrency": {
             "$ref": "#/components/schemas/Concurrency"
@@ -1252,7 +1368,10 @@
               "duplicate-event-waste",
               "red-rerun-waste",
               "timed-out-waste",
-              "wait-polling-waste"
+              "wait-polling-waste",
+              "cache-cap-thrash",
+              "cache-duplicate-keys",
+              "cache-oras-candidate"
             ],
             "type": "string"
           },
@@ -1868,6 +1987,24 @@
             "schema": {
               "default": 5,
               "type": "integer"
+            }
+          },
+          {
+            "description": "Included Actions cache per repository in GB.",
+            "in": "query",
+            "name": "cache_cap_gb",
+            "schema": {
+              "default": 10,
+              "type": "number"
+            }
+          },
+          {
+            "description": "Paid cache price in USD per GB-month above the cap.",
+            "in": "query",
+            "name": "cache_overage_usd",
+            "schema": {
+              "default": 0.07,
+              "type": "number"
             }
           },
           {

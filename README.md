@@ -64,6 +64,7 @@ Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `s
 ## More documentation
 
 - [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.
+- [`docs/cache-economics.md`](docs/cache-economics.md): the Actions cache section of `diagnose`: included 10 GB cap versus paid overage, duplicate key families, ORAS candidates.
 - [`docs/ci-triggers.md`](docs/ci-triggers.md): how CI starts on queue temp branches. Read this first: it is a prerequisite for `queue run`.
 - [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md): the forge adapter boundary.
 - [`docs/results.md`](docs/results.md): measured results.

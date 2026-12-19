@@ -228,6 +228,33 @@ const (
 	ReviewDone    = "done"
 )
 
+// CacheUsage is the active cache footprint of one repository, as the CI
+// system reports it.
+type CacheUsage struct {
+	ActiveBytes int64 `json:"active_bytes"`
+	ActiveCount int   `json:"active_count"`
+}
+
+// CacheEntry is one stored CI cache (a GitHub Actions cache object).
+type CacheEntry struct {
+	ID             int64     `json:"id"`
+	Key            string    `json:"key"`
+	Ref            string    `json:"ref"`
+	Version        string    `json:"version,omitempty"`
+	SizeBytes      int64     `json:"size_bytes"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastAccessedAt time.Time `json:"last_accessed_at"`
+}
+
+// CacheSource is an optional Adapter capability: the repository's cache
+// footprint and its stored cache entries, used for cache economics.
+type CacheSource interface {
+	// CacheUsage returns the active cache size and count for the repository.
+	CacheUsage(ctx context.Context) (CacheUsage, error)
+	// ListCaches returns up to limit cache entries, largest first.
+	ListCaches(ctx context.Context, limit int) ([]CacheEntry, error)
+}
+
 // ReviewSource is an optional Adapter capability: read-only CI check results
 // per head and reviewer events per PR, used for reviewer time.
 type ReviewSource interface {

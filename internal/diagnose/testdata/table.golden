@@ -29,9 +29,40 @@ Waste by class (measured), 8.0 of 119.0 runner min (6.7%); each job counted in o
       fix: Make expensive jobs depend on a fast preflight (needs:) so a superseded push cancels cheap work first; keep concurrency cancel-in-progress on PR heads.
        0.0 min    0.0%  wait-polling
 
-Recommendations (1), by estimated minutes saved per head:
+Actions cache (measured): 9.5 GB in 5 caches, 95% of the included 10 GB cap, eviction risk elevated
+  largest keys:
+      2.50 GB  refs/heads/main      Linux-go-0123456789abcdef (restored after save, last access 17 d ago)
+      2.50 GB  refs/pull/2/merge    Linux-go-fedcba9876543210 (never restored after save, last access 20 d ago)
+      2.00 GB  refs/pull/3/merge    Linux-go-abcdef0123456789 (never restored after save, last access 20 d ago)
+      2.00 GB  refs/heads/main      docker-layers-v1.2.3 (restored after save, last access 15 d ago)
+      0.50 GB  refs/heads/main      npm-Linux-00ff00ff00ff (restored after save, last access 18 d ago)
+  key families with copies or ORAS candidates:
+      4.50 GB dup  3 copies on 3 refs  Linux-go-*  [ORAS candidate]
+      0.00 GB dup  1 copies on 1 refs  docker-layers-*  [ORAS candidate]
+
+Recommendations (5), by estimated minutes saved per head:
 
 1. Skip "unit" (tests) on docs-only changes  [docs-only-skip, size S]
    id bz-60a7a2314159 | saves 4.00 min/head (measured)
    Across the last 3 merged PRs, "unit" passed on 2 heads of PRs whose final diff touched only documentation and never failed there. Heads are attributed using each PR's final diff, so early heads of a PR that later became docs-only can be overcounted.
    safety replay: pass (3 PRs checked, 1 affected)
+
+2. Move cache family "Linux-go-*" (2.5 GB, reused) to GHCR via ORAS  [cache-oras-candidate, size M]
+   id bz-07f417c2d10c | saves 0.00 min/head (estimate)
+   The largest cache in family "Linux-go-*" is 2.5 GB, and 1 of its 3 copies was restored at least a day after being saved, so it is big and stable. Stored as an OCI artifact in GHCR it is not subject to the 10 GB Actions cache cap or least recently used eviction.
+   safety replay: not_applicable (0 PRs checked, 0 affected)
+
+3. Actions cache at 95% of the included 10 GB cap  [cache-cap-thrash, size M]
+   id bz-220be0e529c3 | saves 0.00 min/head (estimate)
+   The repository holds 9.5 GB in 5 caches against an included cap of 10 GB (eviction risk elevated). Above the cap GitHub silently evicts the least recently used caches, so jobs rebuild what they expected to restore and the minutes land on the job, not on the cache. 4.5 GB sits in duplicate copies of 1 key families.
+   safety replay: not_applicable (0 PRs checked, 0 affected)
+
+4. Move cache family "docker-layers-*" (2.0 GB, reused) to GHCR via ORAS  [cache-oras-candidate, size M]
+   id bz-78a10dd02d8f | saves 0.00 min/head (estimate)
+   The largest cache in family "docker-layers-*" is 2.0 GB, and 1 of its 1 copies was restored at least a day after being saved, so it is big and stable. Stored as an OCI artifact in GHCR it is not subject to the 10 GB Actions cache cap or least recently used eviction.
+   safety replay: not_applicable (0 PRs checked, 0 affected)
+
+5. Deduplicate cache family "Linux-go-*" (3 copies on 3 refs)  [cache-duplicate-keys, size S]
+   id bz-cab524822a8d | saves 0.00 min/head (estimate)
+   3 caches share the key family "Linux-go-*" across 3 refs, 7.0 GB in total of which 4.5 GB is copies beyond the largest. Each PR branch that saves its own copy pushes older copies toward eviction.
+   safety replay: not_applicable (0 PRs checked, 0 affected)

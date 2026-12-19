@@ -44,6 +44,10 @@ type FakeAdapter struct {
 	Files    map[int][]string
 	// Events is what ListedEvents reports; nil means every trigger event.
 	Events []string
+	// Usage and Caches back ci.CacheSource; CacheErr makes both reads fail.
+	Usage    ci.CacheUsage
+	Caches   []ci.CacheEntry
+	CacheErr error
 }
 
 // ListedEvents implements ci.EventScope.
@@ -68,6 +72,31 @@ func (f *FakeAdapter) PullRequestFiles(_ context.Context, n int) ([]string, erro
 	return f.Files[n], nil
 }
 
+// CacheUsage implements ci.CacheSource.
+func (f *FakeAdapter) CacheUsage(context.Context) (ci.CacheUsage, error) {
+	return f.Usage, f.CacheErr
+}
+
+// ListCaches implements ci.CacheSource.
+func (f *FakeAdapter) ListCaches(_ context.Context, limit int) ([]ci.CacheEntry, error) {
+	if f.CacheErr != nil {
+		return nil, f.CacheErr
+	}
+	if len(f.Caches) > limit {
+		return f.Caches[:limit], nil
+	}
+	return f.Caches, nil
+}
+
+// GB is one gibibyte, for cache fixtures.
+const GB = 1024 * 1024 * 1024
+
+// Cache builds a cache entry of gb gibibytes saved at Epoch and last
+// restored accessDays later.
+func Cache(id int64, key, ref string, gb float64, accessDays int) ci.CacheEntry {
+	return ci.CacheEntry{ID: id, Key: key, Ref: ref, SizeBytes: int64(gb * GB), CreatedAt: Epoch, LastAccessedAt: Epoch.Add(time.Duration(accessDays) * 24 * time.Hour)}
+}
+
 // Fixture is a small deterministic history: 3 merged PRs (one with a rerun
 // head and cancelled work) and one unmerged PR.
 func Fixture() *FakeAdapter {
@@ -90,11 +119,22 @@ func Fixture() *FakeAdapter {
 	add(run(0, "tests", "success", "c1", 3, 2, Job("unit (1)", "success", 45, 10, 10), Job("unit (2)", "skipped", 45, 0, 0), Job("lint", "success", 45, 2, 5)))
 	// PR 4: never merged.
 	add(run(0, "tests", "success", "d1", 4, 1, Job("unit (1)", "success", 50, 10, 9), Job("unit (2)", "success", 50, 10, 9), Job("lint", "success", 50, 2, 5)))
+	// Cache state: 9.5 GB of 10 GB, a go module cache duplicated per PR ref
+	// and one big reused image layer cache that fits a registry better.
+	caches := []ci.CacheEntry{
+		Cache(1, "Linux-go-0123456789abcdef", "refs/heads/main", 2.5, 3),
+		Cache(2, "Linux-go-fedcba9876543210", "refs/pull/2/merge", 2.5, 0),
+		Cache(3, "Linux-go-abcdef0123456789", "refs/pull/3/merge", 2.0, 0),
+		Cache(4, "docker-layers-v1.2.3", "refs/heads/main", 2.0, 5),
+		Cache(5, "npm-Linux-00ff00ff00ff", "refs/heads/main", 0.5, 2),
+	}
 	return &FakeAdapter{
 		RepoName: "acme/widgets",
 		Runs:     runs,
 		Merged:   map[int]bool{1: true, 2: true, 3: true},
 		Files:    map[int][]string{1: {"docs/a.md", "README.md"}, 2: {"src/x.go"}, 3: {"src/y.go"}},
+		Usage:    ci.CacheUsage{ActiveBytes: int64(9.5 * GB), ActiveCount: len(caches)},
+		Caches:   caches,
 	}
 }
 

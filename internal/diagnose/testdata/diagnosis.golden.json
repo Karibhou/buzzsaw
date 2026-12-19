@@ -193,6 +193,80 @@
       }
     ]
   },
+  "cache": {
+    "label": "measured",
+    "active_gb": 9.5,
+    "active_count": 5,
+    "included_cap_gb": 10,
+    "cap_pct": 0.95,
+    "overage_gb": 0,
+    "est_overage_usd_per_month": {
+      "value": 0,
+      "label": "estimate",
+      "basis": "GB above the included 10 GB cap times the 0.07 USD per GB-month list price; only billed when paid cache storage is enabled, otherwise the overage is evicted."
+    },
+    "eviction_risk": "elevated",
+    "entries_analysed": 5,
+    "top_keys": [
+      {
+        "key": "Linux-go-0123456789abcdef",
+        "ref": "refs/heads/main",
+        "size_gb": 2.5,
+        "reused": true,
+        "last_access_age_days": 17
+      },
+      {
+        "key": "Linux-go-fedcba9876543210",
+        "ref": "refs/pull/2/merge",
+        "size_gb": 2.5,
+        "reused": false,
+        "last_access_age_days": 20
+      },
+      {
+        "key": "Linux-go-abcdef0123456789",
+        "ref": "refs/pull/3/merge",
+        "size_gb": 2,
+        "reused": false,
+        "last_access_age_days": 20
+      },
+      {
+        "key": "docker-layers-v1.2.3",
+        "ref": "refs/heads/main",
+        "size_gb": 2,
+        "reused": true,
+        "last_access_age_days": 15
+      },
+      {
+        "key": "npm-Linux-00ff00ff00ff",
+        "ref": "refs/heads/main",
+        "size_gb": 0.5,
+        "reused": true,
+        "last_access_age_days": 18
+      }
+    ],
+    "duplicate_families": [
+      {
+        "family": "Linux-go-*",
+        "count": 3,
+        "refs": 3,
+        "total_gb": 7,
+        "largest_gb": 2.5,
+        "duplicate_gb": 4.5,
+        "reused": 1,
+        "oras_candidate": true
+      },
+      {
+        "family": "docker-layers-*",
+        "count": 1,
+        "refs": 1,
+        "total_gb": 2,
+        "largest_gb": 2,
+        "duplicate_gb": 0,
+        "reused": 1,
+        "oras_candidate": true
+      }
+    ]
+  },
   "recommendations": [
     {
       "id": "bz-60a7a2314159",
@@ -258,6 +332,275 @@
         "buzzsaw",
         "ci-cost",
         "docs-only-skip"
+      ]
+    },
+    {
+      "id": "bz-07f417c2d10c",
+      "rule": "cache-oras-candidate",
+      "title": "Move cache family \"Linux-go-*\" (2.5 GB, reused) to GHCR via ORAS",
+      "evidence": {
+        "summary": "The largest cache in family \"Linux-go-*\" is 2.5 GB, and 1 of its 3 copies was restored at least a day after being saved, so it is big and stable. Stored as an OCI artifact in GHCR it is not subject to the 10 GB Actions cache cap or least recently used eviction.",
+        "metrics": [
+          {
+            "name": "largest copy",
+            "value": 2.5,
+            "unit": "GB"
+          },
+          {
+            "name": "copies restored after save",
+            "value": 1,
+            "unit": "caches"
+          },
+          {
+            "name": "copies",
+            "value": 3,
+            "unit": "caches"
+          },
+          {
+            "name": "repository share of included cap",
+            "value": 95,
+            "unit": "%"
+          }
+        ]
+      },
+      "proposed_change": {
+        "kind": "oras_artifact",
+        "description": "Publish \"Linux-go-*\" as an OCI artifact to GHCR with oras push, keyed by the same lockfile hash, and pull it with oras pull at the start of the job; keep actions/cache only for small fast-changing caches.",
+        "target": {
+          "job": "Linux-go-*"
+        }
+      },
+      "outcome": "About 7.0 GB leaves the capped Actions cache and the artifact is served from the registry on every run.",
+      "acceptance_criteria": [
+        "Family \"Linux-go-*\" no longer appears in the Actions cache list.",
+        "Jobs pull the artifact from GHCR and total job minutes do not rise."
+      ],
+      "est_minutes_saved_per_head": {
+        "value": 0,
+        "label": "estimate",
+        "basis": "Rebuild minutes after a cache miss are not visible through the cache API, so no minute saving is claimed; the measured saving is cache GB, see metrics."
+      },
+      "safety_check": {
+        "description": "The registry artifact must carry the same content hash as the cache it replaces; verify with a checksum step before deleting the cache save.",
+        "replay": {
+          "status": "not_applicable",
+          "prs_checked": 0,
+          "prs_affected": 0,
+          "violations": [],
+          "detail": "Cache layout change; no history replay applies. Verified after merge by re-reading cache usage."
+        }
+      },
+      "rollback": "Re-enable the actions/cache save step; the registry artifact can stay.",
+      "size": "M",
+      "labels": [
+        "buzzsaw",
+        "ci-cost",
+        "cache-oras-candidate"
+      ]
+    },
+    {
+      "id": "bz-220be0e529c3",
+      "rule": "cache-cap-thrash",
+      "title": "Actions cache at 95% of the included 10 GB cap",
+      "evidence": {
+        "summary": "The repository holds 9.5 GB in 5 caches against an included cap of 10 GB (eviction risk elevated). Above the cap GitHub silently evicts the least recently used caches, so jobs rebuild what they expected to restore and the minutes land on the job, not on the cache. 4.5 GB sits in duplicate copies of 1 key families.",
+        "metrics": [
+          {
+            "name": "active cache",
+            "value": 9.5,
+            "unit": "GB"
+          },
+          {
+            "name": "share of included cap",
+            "value": 95,
+            "unit": "%"
+          },
+          {
+            "name": "caches",
+            "value": 5,
+            "unit": "caches"
+          },
+          {
+            "name": "duplicate GB across key families",
+            "value": 4.5,
+            "unit": "GB"
+          },
+          {
+            "name": "overage above cap",
+            "value": 0,
+            "unit": "GB"
+          },
+          {
+            "name": "est paid overage per month",
+            "value": 0,
+            "unit": "USD"
+          }
+        ]
+      },
+      "proposed_change": {
+        "kind": "trim_cache",
+        "description": "Save caches only from the default branch and restore them on PRs with restore-keys, drop per-PR save steps, and move the biggest stable artifacts out of the Actions cache (see the ORAS candidates).",
+        "target": {}
+      },
+      "outcome": "Active cache falls below 80% of the cap so least recently used eviction stops and cache hits are reliable.",
+      "acceptance_criteria": [
+        "Active cache stays below 80% of the included cap for a week.",
+        "Jobs that restore a cache report a hit on the default branch and on PRs."
+      ],
+      "est_minutes_saved_per_head": {
+        "value": 0,
+        "label": "estimate",
+        "basis": "Rebuild minutes after a cache miss are not visible through the cache API, so no minute saving is claimed; the measured saving is cache GB, see metrics."
+      },
+      "safety_check": {
+        "description": "Removing a cache can only cost a rebuild, never a wrong result; confirm no job treats a cache miss as a failure.",
+        "replay": {
+          "status": "not_applicable",
+          "prs_checked": 0,
+          "prs_affected": 0,
+          "violations": [],
+          "detail": "Cache layout change; no history replay applies. Verified after merge by re-reading cache usage."
+        }
+      },
+      "rollback": "Restore the removed save steps; caches repopulate on the next run.",
+      "size": "M",
+      "labels": [
+        "buzzsaw",
+        "ci-cost",
+        "cache-cap-thrash"
+      ]
+    },
+    {
+      "id": "bz-78a10dd02d8f",
+      "rule": "cache-oras-candidate",
+      "title": "Move cache family \"docker-layers-*\" (2.0 GB, reused) to GHCR via ORAS",
+      "evidence": {
+        "summary": "The largest cache in family \"docker-layers-*\" is 2.0 GB, and 1 of its 1 copies was restored at least a day after being saved, so it is big and stable. Stored as an OCI artifact in GHCR it is not subject to the 10 GB Actions cache cap or least recently used eviction.",
+        "metrics": [
+          {
+            "name": "largest copy",
+            "value": 2,
+            "unit": "GB"
+          },
+          {
+            "name": "copies restored after save",
+            "value": 1,
+            "unit": "caches"
+          },
+          {
+            "name": "copies",
+            "value": 1,
+            "unit": "caches"
+          },
+          {
+            "name": "repository share of included cap",
+            "value": 95,
+            "unit": "%"
+          }
+        ]
+      },
+      "proposed_change": {
+        "kind": "oras_artifact",
+        "description": "Publish \"docker-layers-*\" as an OCI artifact to GHCR with oras push, keyed by the same lockfile hash, and pull it with oras pull at the start of the job; keep actions/cache only for small fast-changing caches.",
+        "target": {
+          "job": "docker-layers-*"
+        }
+      },
+      "outcome": "About 2.0 GB leaves the capped Actions cache and the artifact is served from the registry on every run.",
+      "acceptance_criteria": [
+        "Family \"docker-layers-*\" no longer appears in the Actions cache list.",
+        "Jobs pull the artifact from GHCR and total job minutes do not rise."
+      ],
+      "est_minutes_saved_per_head": {
+        "value": 0,
+        "label": "estimate",
+        "basis": "Rebuild minutes after a cache miss are not visible through the cache API, so no minute saving is claimed; the measured saving is cache GB, see metrics."
+      },
+      "safety_check": {
+        "description": "The registry artifact must carry the same content hash as the cache it replaces; verify with a checksum step before deleting the cache save.",
+        "replay": {
+          "status": "not_applicable",
+          "prs_checked": 0,
+          "prs_affected": 0,
+          "violations": [],
+          "detail": "Cache layout change; no history replay applies. Verified after merge by re-reading cache usage."
+        }
+      },
+      "rollback": "Re-enable the actions/cache save step; the registry artifact can stay.",
+      "size": "M",
+      "labels": [
+        "buzzsaw",
+        "ci-cost",
+        "cache-oras-candidate"
+      ]
+    },
+    {
+      "id": "bz-cab524822a8d",
+      "rule": "cache-duplicate-keys",
+      "title": "Deduplicate cache family \"Linux-go-*\" (3 copies on 3 refs)",
+      "evidence": {
+        "summary": "3 caches share the key family \"Linux-go-*\" across 3 refs, 7.0 GB in total of which 4.5 GB is copies beyond the largest. Each PR branch that saves its own copy pushes older copies toward eviction.",
+        "metrics": [
+          {
+            "name": "copies",
+            "value": 3,
+            "unit": "caches"
+          },
+          {
+            "name": "refs",
+            "value": 3,
+            "unit": "refs"
+          },
+          {
+            "name": "total",
+            "value": 7,
+            "unit": "GB"
+          },
+          {
+            "name": "duplicate",
+            "value": 4.5,
+            "unit": "GB"
+          },
+          {
+            "name": "copies restored after save",
+            "value": 1,
+            "unit": "caches"
+          }
+        ]
+      },
+      "proposed_change": {
+        "kind": "dedupe_cache_key",
+        "description": "Save \"Linux-go-*\" only on the default branch (or scope the key to the lockfile hash without the ref), and let PRs restore it through restore-keys instead of saving a copy per branch.",
+        "target": {
+          "job": "Linux-go-*"
+        }
+      },
+      "outcome": "About 4.5 GB of duplicate cache is freed and the family keeps one warm copy.",
+      "acceptance_criteria": [
+        "At most one active cache per lockfile hash exists for family \"Linux-go-*\".",
+        "PR runs report a cache hit from the default-branch copy."
+      ],
+      "est_minutes_saved_per_head": {
+        "value": 0,
+        "label": "estimate",
+        "basis": "Rebuild minutes after a cache miss are not visible through the cache API, so no minute saving is claimed; the measured saving is cache GB, see metrics."
+      },
+      "safety_check": {
+        "description": "Restoring a default-branch cache on a PR can only make the PR rebuild less; a stale restore is overwritten by the PR's own install step.",
+        "replay": {
+          "status": "not_applicable",
+          "prs_checked": 0,
+          "prs_affected": 0,
+          "violations": [],
+          "detail": "Cache layout change; no history replay applies. Verified after merge by re-reading cache usage."
+        }
+      },
+      "rollback": "Restore the per-branch save step.",
+      "size": "S",
+      "labels": [
+        "buzzsaw",
+        "ci-cost",
+        "cache-duplicate-keys"
       ]
     }
   ]
