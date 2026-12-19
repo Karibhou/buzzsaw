@@ -202,6 +202,9 @@
           "heads": {
             "type": "integer"
           },
+          "heads_attribution": {
+            "$ref": "#/components/schemas/HeadsAttribution"
+          },
           "minutes_per_head_mean": {
             "type": "number"
           },
@@ -255,6 +258,138 @@
           "repo",
           "sinks",
           "recommendations"
+        ],
+        "type": "object"
+      },
+      "HeadsAttribution": {
+        "description": "Heads per merged PR decomposed by cause (measured), with a batching window simulation and a native versus buzzsaw queue comparison (estimate). Absent when no PR in the window merged.",
+        "properties": {
+          "batching": {
+            "properties": {
+              "heads_skipped": {
+                "type": "integer"
+              },
+              "label": {
+                "const": "estimate",
+                "type": "string"
+              },
+              "latency_added_minutes_p90": {
+                "type": "number"
+              },
+              "latency_added_minutes_per_pr": {
+                "type": "number"
+              },
+              "minutes_saved": {
+                "type": "number"
+              },
+              "minutes_saved_per_pr": {
+                "type": "number"
+              },
+              "window_minutes": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "causes": {
+            "items": {
+              "properties": {
+                "cause": {
+                  "enum": [
+                    "stale_base",
+                    "new_commits",
+                    "push_battery",
+                    "merge_group",
+                    "event_duplicate",
+                    "rerun"
+                  ],
+                  "type": "string"
+                },
+                "heads": {
+                  "type": "integer"
+                },
+                "minutes": {
+                  "type": "number"
+                },
+                "runs": {
+                  "type": "integer"
+                },
+                "share_of_extra_minutes": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "extra_heads": {
+            "type": "integer"
+          },
+          "extra_runs": {
+            "type": "integer"
+          },
+          "heads": {
+            "type": "integer"
+          },
+          "heads_per_pr": {
+            "type": "number"
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "merged_prs": {
+            "type": "integer"
+          },
+          "queue": {
+            "properties": {
+              "buzzsaw_queue_minutes_per_pr": {
+                "type": "number"
+              },
+              "label": {
+                "const": "estimate",
+                "type": "string"
+              },
+              "landings_per_ci_wall": {
+                "type": "number"
+              },
+              "merges_per_day": {
+                "type": "number"
+              },
+              "native_queue_minutes_per_pr": {
+                "type": "number"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "stale_base_share_of_extra_minutes": {
+                "type": "number"
+              },
+              "today_minutes_per_pr": {
+                "type": "number"
+              },
+              "verdict": {
+                "enum": [
+                  "no_queue_needed",
+                  "native_queue_suffices",
+                  "buzzsaw_queue"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "label",
+          "merged_prs",
+          "heads",
+          "extra_heads",
+          "extra_runs",
+          "heads_per_pr",
+          "causes",
+          "batching",
+          "queue"
         ],
         "type": "object"
       },

@@ -74,7 +74,18 @@ type Run struct {
 	CreatedAt  time.Time `json:"created_at"`
 	PRs        []PRRef   `json:"prs"`
 	Jobs       []Job     `json:"jobs"`
+	// Event is the native trigger (pull_request, merge_group); empty when unknown.
+	Event string `json:"event,omitempty"`
+	// HeadMessage is the first line of the head commit message; empty when unknown.
+	// Heads attribution uses it to tell a merge-from-base or rebase from new work.
+	HeadMessage string `json:"head_message,omitempty"`
 }
+
+// Run events reported in Run.Event.
+const (
+	EventPullRequest = "pull_request"
+	EventMergeGroup  = "merge_group"
+)
 
 // Query bounds a ListRuns call.
 type Query struct {

@@ -8,6 +8,13 @@ Top minute sinks:
     2.4 min/head   10.1%  [job] docker / build
     2.4 min/head   10.1%  [job] tests / lint
 
+Heads per merged PR (measured): 1.33 over 3 merged PRs, 1 extra heads, 2 extra runs
+  push_battery       1 heads     20.0 min   52.6% of extra minutes
+  rerun              2 runs      18.0 min   47.4% of extra minutes
+  batching window 180 min (estimate): skips 0 heads, saves 0.0 min per PR, adds 60.0 min latency per PR (p90 180.0)
+  queue (estimate): 72.0 merges/day, 0.50 landings per CI wall; min per PR today 32.3, native queue 56.1, buzzsaw queue 56.1
+  verdict: no_queue_needed. Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Batch pushes first.
+
 Recommendations (1), by estimated minutes saved per head:
 
 1. Skip "unit" (tests) on docs-only changes  [docs-only-skip, size S]

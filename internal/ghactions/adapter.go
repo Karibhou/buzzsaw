@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,7 +75,11 @@ type apiRun struct {
 	StartedAt  time.Time `json:"run_started_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	HeadBranch string    `json:"head_branch"`
-	HeadRepo   struct {
+	Event      string    `json:"event"`
+	HeadCommit struct {
+		Message string `json:"message"`
+	} `json:"head_commit"`
+	HeadRepo struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
 	PullRequests []struct {
@@ -229,7 +234,7 @@ func dedupeRuns(runs []apiRun) []apiRun {
 }
 
 func toRun(r apiRun, jobs []apiJob) ci.Run {
-	run := ci.Run{ID: r.ID, Workflow: r.Name, Conclusion: r.Conclusion, HeadSHA: r.HeadSHA, Attempt: max(r.RunAttempt, 1), CreatedAt: r.CreatedAt}
+	run := ci.Run{ID: r.ID, Workflow: r.Name, Conclusion: r.Conclusion, HeadSHA: r.HeadSHA, Attempt: max(r.RunAttempt, 1), CreatedAt: r.CreatedAt, Event: r.Event, HeadMessage: firstLine(r.HeadCommit.Message)}
 	for _, p := range r.PullRequests {
 		run.PRs = append(run.PRs, ci.PRRef{Number: p.Number, BaseRef: p.Base.Ref})
 	}
@@ -237,6 +242,14 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Status: j.Status, Labels: j.Labels})
 	}
 	return run
+}
+
+// firstLine returns the subject line of a commit message.
+func firstLine(msg string) string {
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = msg[:i]
+	}
+	return strings.TrimSpace(msg)
 }
 
 // runLevelJobs approximates a run as one job spanning its own start and last update.

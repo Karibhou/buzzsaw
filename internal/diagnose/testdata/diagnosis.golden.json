@@ -44,6 +44,50 @@
       "share_of_total": 0.1008
     }
   ],
+  "heads_attribution": {
+    "label": "measured",
+    "merged_prs": 3,
+    "heads": 4,
+    "extra_heads": 1,
+    "extra_runs": 2,
+    "heads_per_pr": 1.33,
+    "causes": [
+      {
+        "cause": "push_battery",
+        "heads": 1,
+        "runs": 0,
+        "minutes": 20,
+        "share_of_extra_minutes": 0.5263
+      },
+      {
+        "cause": "rerun",
+        "heads": 0,
+        "runs": 2,
+        "minutes": 18,
+        "share_of_extra_minutes": 0.4737
+      }
+    ],
+    "batching": {
+      "label": "estimate",
+      "window_minutes": 180,
+      "heads_skipped": 0,
+      "minutes_saved": 0,
+      "minutes_saved_per_pr": 0,
+      "latency_added_minutes_per_pr": 60,
+      "latency_added_minutes_p90": 180
+    },
+    "queue": {
+      "label": "estimate",
+      "merges_per_day": 72,
+      "landings_per_ci_wall": 0.5,
+      "stale_base_share_of_extra_minutes": 0,
+      "today_minutes_per_pr": 32.33,
+      "native_queue_minutes_per_pr": 56.13,
+      "buzzsaw_queue_minutes_per_pr": 56.13,
+      "verdict": "no_queue_needed",
+      "reason": "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Batch pushes first."
+    }
+  },
   "recommendations": [
     {
       "id": "bz-60a7a2314159",

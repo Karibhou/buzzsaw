@@ -13,6 +13,19 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	for _, s := range d.Sinks {
 		fmt.Fprintf(w, "  %5.1f min/head  %5.1f%%  [%s] %s\n", s.MinutesPerHead, s.Share*100, s.Kind, s.Name)
 	}
+	if h := d.HeadsByCause; h != nil {
+		fmt.Fprintf(w, "\nHeads per merged PR (%s): %.2f over %d merged PRs, %d extra heads, %d extra runs\n", h.Label, h.HeadsPerPR, h.MergedPRs, h.ExtraHeads, h.ExtraRuns)
+		for _, c := range h.Causes {
+			if c.Heads > 0 {
+				fmt.Fprintf(w, "  %-16s %3d heads  %7.1f min  %5.1f%% of extra minutes\n", c.Cause, c.Heads, c.Minutes, c.Share*100)
+			} else {
+				fmt.Fprintf(w, "  %-16s %3d runs   %7.1f min  %5.1f%% of extra minutes\n", c.Cause, c.Runs, c.Minutes, c.Share*100)
+			}
+		}
+		b, q := h.Batching, h.Queue
+		fmt.Fprintf(w, "  batching window %.0f min (%s): skips %d heads, saves %.1f min per PR, adds %.1f min latency per PR (p90 %.1f)\n", b.WindowMinutes, b.Label, b.HeadsSkipped, b.MinutesSavedPerPR, b.LatencyAddedPerPR, b.LatencyAddedP90)
+		fmt.Fprintf(w, "  queue (%s): %.1f merges/day, %.2f landings per CI wall; min per PR today %.1f, native queue %.1f, buzzsaw queue %.1f\n  verdict: %s. %s\n", q.Label, q.MergesPerDay, q.LandingsPerCIWall, q.TodayMinutesPerPR, q.NativeQueuePerPR, q.BuzzsawQueuePerPR, q.Verdict, q.Reason)
+	}
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
 		return

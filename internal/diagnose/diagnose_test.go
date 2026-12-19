@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/heads"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
@@ -157,6 +159,56 @@ func TestOtherRules(t *testing.T) {
 	for _, rule := range []string{recommend.RuleShardImbalance, recommend.RuleDuplicateLanes, recommend.RuleCancelledWaste, recommend.RuleHighRerunRate} {
 		if !seen[rule] {
 			t.Errorf("rule %s did not fire; got %v", rule, seen)
+		}
+	}
+}
+
+func TestRetryInflatedCarriesHeadsAttribution(t *testing.T) {
+	fx := testutil.Fixture()
+	// Two more heads on PR 3 after its rerun, each a merge from base an hour apart.
+	last := fx.Runs[6]
+	for i, sha := range []string{"c2", "c3"} {
+		r := last
+		r.ID, r.Attempt, r.HeadSHA = int64(100+i), 1, sha
+		r.CreatedAt = testutil.Epoch.Add(time.Duration(i+1) * time.Hour)
+		r.HeadMessage = "Merge branch 'main' into feature"
+		r.Jobs = []ci.Job{testutil.Job("unit (1)", "success", 60*float64(i+1), 10, 5)}
+		fx.Runs = append(fx.Runs, r)
+	}
+	rep, err := measure.Compute(context.Background(), fx.Runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Diagnose(context.Background(), fx, fx.Runs, rep, Options{MinSamples: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HeadsByCause == nil || d.HeadsByCause.ByCause(heads.CauseStaleBase).Heads != 2 {
+		t.Fatalf("heads attribution missing stale base heads: %+v", d.HeadsByCause)
+	}
+	var rec *recommend.Recommendation
+	for i := range d.Recommendations {
+		if d.Recommendations[i].Rule == recommend.RuleRetryInflatedHds {
+			rec = &d.Recommendations[i]
+		}
+	}
+	if rec == nil {
+		t.Fatalf("retry rule did not fire: %+v", d.Recommendations)
+	}
+	if !strings.Contains(rec.Evidence.Summary, "stale_base 2 heads") || !strings.Contains(rec.Outcome, "Queue verdict (estimate): "+d.HeadsByCause.Queue.Verdict) {
+		t.Errorf("recommendation lacks attribution: %q / %q", rec.Evidence.Summary, rec.Outcome)
+	}
+	want := map[string]string{heads.VerdictNative: "native_merge_queue", heads.VerdictBuzzsaw: "buzzsaw_queue", heads.VerdictNoQueue: "batch_pushes"}[d.HeadsByCause.Queue.Verdict]
+	if rec.ProposedChange.Kind != want {
+		t.Errorf("kind %q, want %q for verdict %s", rec.ProposedChange.Kind, want, d.HeadsByCause.Queue.Verdict)
+	}
+	names := map[string]bool{}
+	for _, m := range rec.Evidence.Metrics {
+		names[m.Name] = true
+	}
+	for _, n := range []string{"extra heads: stale_base", "native queue minutes per PR (estimate)", "buzzsaw queue minutes per PR (estimate)", "batching minutes saved per PR (estimate)"} {
+		if !names[n] {
+			t.Errorf("metric %q missing from %v", n, keys(names))
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/heads"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
@@ -47,7 +48,7 @@ func (a *analysis) docsOnlySkip() []recommend.Recommendation {
 	}
 	var out []recommend.Recommendation
 	for _, g := range groups {
-		perHead := g.mins / a.heads()
+		perHead := g.mins / a.headCount()
 		if g.passes < a.opts.MinSamples || len(g.fails) > 0 || perHead < minSavingPerHead {
 			continue
 		}
@@ -55,7 +56,7 @@ func (a *analysis) docsOnlySkip() []recommend.Recommendation {
 		r := a.base(recommend.RuleDocsOnlySkip, fmt.Sprintf("Skip %q (%s) on docs-only changes", g.job, g.workflow), t)
 		r.Evidence = recommend.Evidence{
 			Summary: fmt.Sprintf("Across the last %d merged PRs, %q passed on %d heads of PRs whose final diff touched only documentation and never failed there. Heads are attributed using each PR's final diff, so early heads of a PR that later became docs-only can be overcounted.", a.docs.prsChecked, g.job, g.passes),
-			Metrics: []recommend.Metric{metric("passes on docs-only heads", float64(g.passes), "jobs"), metric("docs-only PRs", float64(len(g.prs)), "PRs"), metric("minutes spent on docs-only heads", g.mins, "min"), metric("heads in window", a.heads(), "heads")},
+			Metrics: []recommend.Metric{metric("passes on docs-only heads", float64(g.passes), "jobs"), metric("docs-only PRs", float64(len(g.prs)), "PRs"), metric("minutes spent on docs-only heads", g.mins, "min"), metric("heads in window", a.headCount(), "heads")},
 		}
 		r.ProposedChange.Kind = "path_filter"
 		r.ProposedChange.Description = fmt.Sprintf("Add a paths-ignore (or a changes-detection gate) so job %q in workflow %q does not run when every changed file is documentation (docs/, *.md, *.rst, *.txt, LICENSE).", g.job, g.workflow)
@@ -135,7 +136,7 @@ func (a *analysis) duplicateLanes() []recommend.Recommendation {
 				cheapest = l.mins[wf]
 			}
 		}
-		perHead := cheapest / a.heads()
+		perHead := cheapest / a.headCount()
 		if perHead < minSavingPerHead {
 			continue
 		}
@@ -199,7 +200,7 @@ func (a *analysis) shardImbalance() []recommend.Recommendation {
 		if len(o.ratios) < a.opts.MinSamples || ratio < imbalanceRatio {
 			continue
 		}
-		wallPerHead := stats.Sum(o.gaps) / a.heads()
+		wallPerHead := stats.Sum(o.gaps) / a.headCount()
 		if wallPerHead < minSavingPerHead {
 			continue
 		}
@@ -232,7 +233,7 @@ func (a *analysis) cancelledWaste() []recommend.Recommendation {
 		if w.TotalMinutes <= 0 || w.CancelMinutes/w.TotalMinutes < cancelShareThresh {
 			continue
 		}
-		perHead := w.CancelMinutes / a.heads()
+		perHead := w.CancelMinutes / a.headCount()
 		if perHead < minCancelPerHead {
 			continue
 		}
@@ -281,7 +282,7 @@ func (a *analysis) highRerunRate() []recommend.Recommendation {
 	var out []recommend.Recommendation
 	for wf, x := range g {
 		share := float64(x.reruns) / float64(x.runs)
-		perHead := x.rerunMins / a.heads()
+		perHead := x.rerunMins / a.headCount()
 		if x.reruns < a.opts.MinSamples || share < rerunShareThresh || perHead < minSavingPerHead {
 			continue
 		}
@@ -325,6 +326,7 @@ func (a *analysis) retryInflated() []recommend.Recommendation {
 	r.ProposedChange.Kind = "merge_queue"
 	r.ProposedChange.Description = "Run authoritative checks once per batch in a merge queue (or Tide batching) and run only fast checks per PR push, so a moving base no longer forces full-suite reruns."
 	r.Outcome = fmt.Sprintf("Heads per merged PR approach %.2f, saving about %s runner minutes per head.", targetHeadsPerPR, fmtF(perHead))
+	a.attributeHeads(&r)
 	r.AcceptanceCriteria = []string{fmt.Sprintf("Heads per merged PR is at most %.2f over 20 or more merged PRs.", targetHeadsPerPR), "Minutes per merged PR falls, measured by buzzsaw measure."}
 	r.EstMinutesSaved = recommend.Saving{Value: round(perHead), Label: recommend.LabelEstimate, Basis: fmt.Sprintf("Minutes per head times (heads per PR minus an assumed target of %.2f) divided by heads per PR.", targetHeadsPerPR)}
 	r.SafetyCheck.Description = "A queue changes when the full suite runs, not whether it runs; confirm the queue's merge method and required checks match current branch rules."
@@ -332,6 +334,56 @@ func (a *analysis) retryInflated() []recommend.Recommendation {
 	r.Rollback = "Disable the merge queue and return to direct merges."
 	r.Size = recommend.SizeL
 	return []recommend.Recommendation{r}
+}
+
+// attributeHeads adds the heads-per-PR decomposition, the batching
+// simulation and the queue verdict to the retry-inflated recommendation.
+func (a *analysis) attributeHeads(r *recommend.Recommendation) {
+	h := a.heads
+	if h == nil {
+		return
+	}
+	for _, c := range h.Causes {
+		unit := "heads"
+		n := float64(c.Heads)
+		if c.Heads == 0 {
+			unit, n = "runs", float64(c.Runs)
+		}
+		r.Evidence.Metrics = append(r.Evidence.Metrics, metric("extra "+unit+": "+c.Cause, n, unit), metric("extra minutes: "+c.Cause, c.Minutes, "min"))
+	}
+	r.Evidence.Summary += fmt.Sprintf(" Extra heads by cause: %s.", causeList(h))
+	b := h.Batching
+	r.Evidence.Metrics = append(r.Evidence.Metrics,
+		metric("batching window", b.WindowMinutes, "min"), metric("batching minutes saved per PR (estimate)", b.MinutesSavedPerPR, "min"), metric("batching latency added per PR (estimate)", b.LatencyAddedPerPR, "min"),
+		metric("merges per day", h.Queue.MergesPerDay, "PRs"), metric("landings per CI wall", h.Queue.LandingsPerCIWall, "PRs"),
+		metric("native queue minutes per PR (estimate)", h.Queue.NativeQueuePerPR, "min"), metric("buzzsaw queue minutes per PR (estimate)", h.Queue.BuzzsawQueuePerPR, "min"))
+	switch h.Queue.Verdict {
+	case heads.VerdictNative:
+		r.ProposedChange.Kind = "native_merge_queue"
+		r.ProposedChange.Description = fmt.Sprintf("Enable the forge's native merge queue. %s At %.1f merges per day a buzzsaw queue would batch about %.1f PRs per authoritative run, too few to beat it.", h.Queue.Reason, h.Queue.MergesPerDay, max(1, h.Queue.LandingsPerCIWall))
+	case heads.VerdictBuzzsaw:
+		r.ProposedChange.Kind = "buzzsaw_queue"
+		r.ProposedChange.Description = fmt.Sprintf("Run a buzzsaw queue with a %.0f minute batching window on PR pushes. %s", b.WindowMinutes, h.Queue.Reason)
+	default:
+		r.ProposedChange.Kind = "batch_pushes"
+		r.ProposedChange.Description = fmt.Sprintf("Do not add a queue yet. %s Running the full suite at most once per %.0f minutes per PR skips %d heads and saves about %s runner minutes per merged PR at a cost of %s minutes of feedback latency per PR.", h.Queue.Reason, b.WindowMinutes, b.HeadsSkipped, fmtF(b.MinutesSavedPerPR), fmtF(b.LatencyAddedPerPR))
+	}
+	r.Outcome += fmt.Sprintf(" Queue verdict (estimate): %s; %s runner minutes per merged PR today, %s with a native queue, %s with a buzzsaw queue.", h.Queue.Verdict, fmtF(h.Queue.TodayMinutesPerPR), fmtF(h.Queue.NativeQueuePerPR), fmtF(h.Queue.BuzzsawQueuePerPR))
+}
+
+func causeList(h *heads.Report) string {
+	if len(h.Causes) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(h.Causes))
+	for _, c := range h.Causes {
+		if c.Heads > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d heads (%.0f min)", c.Cause, c.Heads, c.Minutes))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %d runs (%.0f min)", c.Cause, c.Runs, c.Minutes))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func fmtF(v float64) string { return fmt.Sprintf("%.1f", v) }

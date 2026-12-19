@@ -218,7 +218,27 @@
           "since": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"},
           "heads": {"type": "integer"}, "minutes_per_head_mean": {"type": "number"},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
+          "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
+        }
+      },
+      "HeadsAttribution": {
+        "type": "object",
+        "description": "Heads per merged PR decomposed by cause (measured), with a batching window simulation and a native versus buzzsaw queue comparison (estimate). Absent when no PR in the window merged.",
+        "required": ["label", "merged_prs", "heads", "extra_heads", "extra_runs", "heads_per_pr", "causes", "batching", "queue"],
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "merged_prs": {"type": "integer"}, "heads": {"type": "integer"}, "extra_heads": {"type": "integer"}, "extra_runs": {"type": "integer"}, "heads_per_pr": {"type": "number"},
+          "causes": {"type": "array", "items": {"type": "object", "properties": {
+            "cause": {"type": "string", "enum": ["stale_base", "new_commits", "push_battery", "merge_group", "event_duplicate", "rerun"]},
+            "heads": {"type": "integer"}, "runs": {"type": "integer"}, "minutes": {"type": "number"}, "share_of_extra_minutes": {"type": "number"}}}},
+          "batching": {"type": "object", "properties": {
+            "label": {"type": "string", "const": "estimate"}, "window_minutes": {"type": "number"}, "heads_skipped": {"type": "integer"}, "minutes_saved": {"type": "number"},
+            "minutes_saved_per_pr": {"type": "number"}, "latency_added_minutes_per_pr": {"type": "number"}, "latency_added_minutes_p90": {"type": "number"}}},
+          "queue": {"type": "object", "properties": {
+            "label": {"type": "string", "const": "estimate"}, "merges_per_day": {"type": "number"}, "landings_per_ci_wall": {"type": "number"}, "stale_base_share_of_extra_minutes": {"type": "number"},
+            "today_minutes_per_pr": {"type": "number"}, "native_queue_minutes_per_pr": {"type": "number"}, "buzzsaw_queue_minutes_per_pr": {"type": "number"},
+            "verdict": {"type": "string", "enum": ["no_queue_needed", "native_queue_suffices", "buzzsaw_queue"]}, "reason": {"type": "string"}}}
         }
       },
       "ReviewCapacity": {

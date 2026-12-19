@@ -48,6 +48,40 @@ recommendation fired in this window.
 `buzzsaw diagnose --format issues` renders each recommendation as an issue (title,
 body, `buzzsaw` label, hidden id marker) without creating anything.
 
+## Heads per PR by cause, batching and the queue verdict
+
+When any PR in the window merged, `diagnose` adds a `heads_attribution` section
+(table and JSON) that decomposes the extra heads a merged PR needed:
+
+| cause | what it means | how it is told apart |
+| --- | --- | --- |
+| `stale_base` | merge from base or rebase with no new work | head commit subject starts with `Merge branch`/`Merge remote-tracking branch`, or equals the previous head's subject |
+| `push_battery` | a new head within `BUZZSAW_PUSH_BATTERY_MINUTES` (default 15) of the previous one | creation gap |
+| `new_commits` | genuinely new work | everything else |
+| `merge_group` | a merge queue temp head | run event `merge_group` |
+| `event_duplicate` | the same workflow ran twice on one head at attempt 1 (labeled, synchronize, pull_request_target) | run level, counted in runs not heads |
+| `rerun` | attempt 2 or later on the same head | run level |
+
+Every cause carries measured minutes and its share of all extra minutes. Two
+estimates follow. The batching simulation runs the full suite at most once per
+`BUZZSAW_BATCH_WINDOW_MINUTES` (default 180) per PR: the first head in a window
+runs at once, later heads wait for the window to close and only the last one
+runs; it reports heads skipped, minutes saved per PR and the feedback latency
+that costs. The queue comparison turns the merge rate and p50 CI wall into
+landings per CI wall and estimates runner minutes per merged PR today, with a
+native merge queue (stale-base heads vanish, one authoritative run per PR is
+added) and with a buzzsaw queue (the authoritative run is shared by the PRs that
+land within one CI wall). Both queue estimates include the batching window
+saving, since batching pushes needs no queue, and the verdict compares them with
+today plus that same saving, so batching alone never selects a queue. The
+verdict is `buzzsaw_queue` when more than one PR lands per CI wall and sharing
+the authoritative run beats both today and the native queue by at least 5%,
+`native_queue_suffices` when stale-base heads cost more than the added run, and
+`no_queue_needed` when the extra heads are new commits, push batteries or
+reruns rather than a moving base. The
+`retry-inflated-heads` recommendation carries the same breakdown as metrics and
+states the verdict in its proposed change.
+
 ## Feeding a Hive dashboard panel (v0.3)
 
 `buzzsaw serve` (default 127.0.0.1:8088) exposes `GET /v1/measure`, `/v1/diagnose`,

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/heads"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/stats"
@@ -66,14 +67,16 @@ type SinkShare struct {
 
 // Diagnosis is the diagnose output and HTTP/JSON contract.
 type Diagnosis struct {
-	SchemaVersion   string                     `json:"schema_version"`
-	Backend         string                     `json:"backend"`
-	Repo            string                     `json:"repo"`
-	Since           time.Time                  `json:"since,omitempty"`
-	Until           time.Time                  `json:"until,omitempty"`
-	Heads           int                        `json:"heads"`
-	MinutesPerHead  float64                    `json:"minutes_per_head_mean"`
-	Sinks           []SinkShare                `json:"sinks"`
+	SchemaVersion  string      `json:"schema_version"`
+	Backend        string      `json:"backend"`
+	Repo           string      `json:"repo"`
+	Since          time.Time   `json:"since,omitempty"`
+	Until          time.Time   `json:"until,omitempty"`
+	Heads          int         `json:"heads"`
+	MinutesPerHead float64     `json:"minutes_per_head_mean"`
+	Sinks          []SinkShare `json:"sinks"`
+	// HeadsByCause decomposes heads per merged PR by cause; nil when no PR merged.
+	HeadsByCause    *heads.Report              `json:"heads_attribution,omitempty"`
 	Recommendations []recommend.Recommendation `json:"recommendations"`
 }
 
@@ -126,6 +129,10 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
 	}
+	if len(a.docs.merged) > 0 {
+		h := heads.Attribute(runs, a.docs.merged, heads.Options{MinutesPerHead: rep.MinutesPerHead, WallMinutes: rep.WallMinutesP50, Since: rep.Since, Until: rep.Until})
+		d.HeadsByCause, a.heads = &h, &h
+	}
 	var recs []recommend.Recommendation
 	recs = append(recs, a.docsOnlySkip()...)
 	recs = append(recs, a.duplicateLanes()...)
@@ -175,6 +182,8 @@ type docInfo struct {
 	prsChecked int
 	docPRs     map[int]bool
 	headPR     map[string]int
+	// merged holds the PRs that merged, for heads attribution.
+	merged map[int]bool
 }
 
 // docOnlyHeads classifies the last N merged PRs as docs-only or not.
@@ -201,9 +210,11 @@ func docOnlyHeads(ctx context.Context, ad ci.Adapter, runs []ci.Run, opts Option
 		return info, err
 	}
 	var mergedNums []int
+	info.merged = map[int]bool{}
 	for _, n := range nums {
 		if merged[n] {
 			mergedNums = append(mergedNums, n)
+			info.merged[n] = true
 		}
 	}
 	sort.Slice(mergedNums, func(i, j int) bool {
@@ -262,14 +273,15 @@ func docOnlyHeads(ctx context.Context, ad ci.Adapter, runs []ci.Run, opts Option
 }
 
 type analysis struct {
-	repo string
-	runs []ci.Run
-	rep  measure.Report
-	opts Options
-	docs docInfo
+	repo  string
+	runs  []ci.Run
+	rep   measure.Report
+	opts  Options
+	docs  docInfo
+	heads *heads.Report
 }
 
-func (a *analysis) heads() float64 { return float64(a.rep.Heads) }
+func (a *analysis) headCount() float64 { return float64(a.rep.Heads) }
 
 func (a *analysis) base(rule, title string, t recommend.Target) recommend.Recommendation {
 	return recommend.Recommendation{
