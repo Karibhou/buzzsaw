@@ -73,6 +73,25 @@ Forgejo Actions host-mode runners (4 pods, capacity 30, manifest `test/load/forg
 
 Caveats: one seed and not a paired run (different day, binary and forge deployment; the Forgejo image is the same 11.0.16), so the two flags are not separated from each other or from the PVC. Batches stayed small (the 120 s build lets lanes land every few minutes), so this does not show the 12 minute build case; creation latency stayed high (p90 12 to 15 s). The result sits 16% below the 1,712 peak target during load, so the tier is still not proven. Raw result: `test/load/results/real1712-forgejo-actions-gitmerge-s70.json`.
 
+## Real CI with a real 12 minute build (measured, real CI, 1 seed)
+
+Same setup as above but `-ci-wall 720s` (a 12 minute job per build), 6 runner pods (capacity 30, 180 job slots; one sample mid-load showed 95 running, 2 waiting), 30 min load and a 40 min drain (70 min total, long enough for the queue to finish), seed 70, `-list-cache 2s -git-merge`.
+
+| Metric | 120 s build | 720 s build |
+|---|---|---|
+| Landed/hr during load | 1,433 | 675 |
+| Landed/hr steady (after warm-up) | 1,570 | 844 |
+| Landed/hr whole run | 1,040 | 739 |
+| Good PRs landed | 875 of 877 | 866 of 877 |
+| Bad PRs landed, API errors | 0, 1 | 0, 0 |
+| Admit to land p50 / p90 | 175 s / 280 s | 20 min / 36 min |
+| Avg batch, builds per merge | 1.4, 0.86 | 2.8, 0.62 |
+| Driver create p90, forge POST /pulls p90 | 15.0 s, 11.9 s | 8.7 s, 4.8 s |
+
+Reading: with a real 12 minute build the single forge landed 99 percent of the good PRs offered at 1,816/hr, but only after the load stopped: nothing can land in the first 12 minutes, and the load window is 30 minutes, so the during-load rate (675) is far below the offered rate and a drain was needed. The whole-run rate (739/hr over 70 min) and the steady figure (844/hr) are the honest capacity indications; neither reaches the 1,712 peak target, and a longer load would be needed to measure a sustained peak. One seed, so differences of 10 to 20 percent are noise. Forge-side creation latency was much lower than in the emulated baselines (p90 4.8 s vs 12 to 36 s). Raw result: `test/load/results/real1712-forgejo-actions-gitmerge-720s-s70.json`.
+
+Runner cost (estimate): 6 pods requesting 2 CPU each (12 CPU requested, 24 CPU limit) on the shared `hive-ci` nodes, with no node added; about 95 jobs were running at the sample, under the 20 lanes x depth 5 = 100 build bound plus isolation builds, so 6 pods of 30 slots were enough and not saturated. At a real 12 minute build the jobs here are sleeps, so real compile CPU would need far more runner capacity (estimate, not measured).
+
 ## Reproduce
 
 ```
