@@ -42,6 +42,7 @@ const (
 	RuleCancelledWaste   = "cancelled-waste"
 	RuleHighRerunRate    = "high-rerun-rate"
 	RuleRetryInflatedHds = "retry-inflated-heads"
+	RuleJobCapSaturated  = "job-cap-saturated"
 )
 
 // Waste class rules, one per class of the waste table that is not already

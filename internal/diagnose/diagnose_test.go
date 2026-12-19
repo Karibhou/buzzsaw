@@ -262,13 +262,19 @@ func TestWasteClassRulesCiteEvidence(t *testing.T) {
 // diagnoseRuns measures and diagnoses synthetic runs for repo o/r with PR 1 merged.
 func diagnoseRuns(t *testing.T, runs []ci.Run) Diagnosis {
 	t.Helper()
+	return diagnoseWith(t, runs, Options{MinSamples: 3})
+}
+
+// diagnoseWith is diagnoseRuns with explicit options.
+func diagnoseWith(t *testing.T, runs []ci.Run, opts Options) Diagnosis {
+	t.Helper()
 	fx := &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
 	rep, err := measure.Compute(context.Background(), runs, fx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rep.Repo = "o/r"
-	d, err := Diagnose(context.Background(), fx, runs, rep, Options{MinSamples: 3})
+	d, err := Diagnose(context.Background(), fx, runs, rep, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

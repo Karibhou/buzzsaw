@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
@@ -19,9 +20,16 @@ func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	var opts diagnose.Options
 	fs.IntVar(&opts.ReplayPRs, "replay-prs", diagnose.DefaultReplayPRs, "last N merged PRs used for docs-only analysis and the replay safety check")
 	fs.IntVar(&opts.MinSamples, "min-samples", diagnose.DefaultMinSamples, "minimum observations before a rule fires")
+	fs.IntVar(&opts.JobCap, "job-cap", 0, "hosted plan concurrent job-count limit (for example 60 on Team, 180 on Enterprise); 0 skips the job-cap verdict")
+	selfHosted := fs.String("self-hosted-labels", diagnose.DefaultSelfHostedLabel, "comma-separated runs-on labels that mark a job as self-hosted; its minutes are reported apart from hosted minutes")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if opts.JobCap < 0 {
+		fmt.Fprintf(stderr, "diagnose: invalid --job-cap %d\n", opts.JobCap)
+		return 2
+	}
+	opts.SelfHostedLabels = strings.Split(*selfHosted, ",")
 	if *asJSON {
 		*format = "json"
 	}

@@ -26,6 +26,7 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 		fmt.Fprintf(w, "  batching window %.0f min (%s): skips %d heads, saves %.1f min per PR, adds %.1f min latency per PR (p90 %.1f)\n", b.WindowMinutes, b.Label, b.HeadsSkipped, b.MinutesSavedPerPR, b.LatencyAddedPerPR, b.LatencyAddedP90)
 		fmt.Fprintf(w, "  queue (%s): %.1f merges/day, %.2f landings per CI wall; min per PR today %.1f, native queue %.1f, buzzsaw queue %.1f\n  verdict: %s. %s\n", q.Label, q.MergesPerDay, q.LandingsPerCIWall, q.TodayMinutesPerPR, q.NativeQueuePerPR, q.BuzzsawQueuePerPR, q.Verdict, q.Reason)
 	}
+	d.Concurrency.writeTable(w)
 	d.Waste.WriteTable(w)
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
@@ -38,6 +39,22 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 			fmt.Fprintf(w, " | wall %.2f min/head (%s)", r.EstWallSaved.Value, r.EstWallSaved.Label)
 		}
 		fmt.Fprintf(w, "\n   %s\n   safety replay: %s (%d PRs checked, %d affected)\n", r.Evidence.Summary, r.SafetyCheck.Replay.Status, r.SafetyCheck.Replay.PRsChecked, r.SafetyCheck.Replay.PRsAffected)
+	}
+}
+
+// writeTable renders the hosted/self-hosted split and the job-cap verdict.
+func (c Concurrency) writeTable(w io.Writer) {
+	fmt.Fprintf(w, "\nJob concurrency (%s), self-hosted labels %v:\n", c.Label, c.SelfHostedLabels)
+	for _, p := range []struct {
+		name string
+		l    PoolLoad
+	}{{"hosted", c.Hosted}, {"self-hosted", c.SelfHosted}} {
+		fmt.Fprintf(w, "  %-11s %4d jobs  %8.1f min  %5.1f min/head  peak %3d concurrent  queue p50 %.0f s p90 %.0f s (n %d)\n", p.name, p.l.Jobs, p.l.Minutes, p.l.MinutesPerHead, p.l.PeakConcurrentJobs, p.l.QueueSecondsP50, p.l.QueueSecondsP90, p.l.QueueN)
+	}
+	if c.JobCap > 0 {
+		fmt.Fprintf(w, "  job cap %d: %s\n", c.JobCap, c.Verdict)
+	} else {
+		fmt.Fprintln(w, "  job cap not given (--job-cap); no saturation verdict.")
 	}
 }
 

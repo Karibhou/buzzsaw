@@ -49,6 +49,32 @@ that, it reports the job-count headroom and says fan-out is fine; a lane that
 needs isolation (for example a GUI lane) may still keep a dedicated runner,
 funded by the slots freed elsewhere.
 
+### The same check on real history: `buzzsaw diagnose`
+
+`size` estimates the cap from a model; `diagnose` measures it from job
+history. Every diagnosis carries a `concurrency` section (measured) that splits
+jobs into hosted and self-hosted by their `runs-on` labels and reports, for
+each side, jobs, runner minutes, minutes per head, the peak of concurrent jobs
+and queue wait p50/p90. Self-hosted minutes are never added to the hosted
+figures, so hosted queue waits can be told apart from waits on a self-hosted
+pool.
+
+- `--self-hosted-labels` (default `self-hosted`, the label GitHub gives every
+  self-hosted runner) is a comma-separated list of labels that mark a job as
+  self-hosted, for example `--self-hosted-labels bihar,karnataka` for ARC
+  scale sets named only by their set name. Matching ignores case; a job with
+  no labels counts as hosted.
+- `--job-cap` (0 skips the verdict) compares the measured hosted peak against
+  the plan's cap and gives the same verdict as `size`: saturated at or above
+  90% of the cap, headroom below it.
+
+When saturated, the `job-cap-saturated` recommendation fires. It cites the
+hosted lanes that fan out into the most jobs per run and proposes internal
+parallelism, consolidating thin shards and moving heavy lanes to self-hosted
+runners before more fan-out. Its runner-minutes saving is 0 (estimate): the cap
+limits concurrency, not minutes. Its wall saving is the median measured hosted
+queue wait, an upper bound for when the cap stops binding.
+
 ## Reconciliation with the plan
 
 | Tier | Plan | Implementation | Why |

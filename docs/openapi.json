@@ -194,10 +194,54 @@
         },
         "type": "object"
       },
+      "Concurrency": {
+        "description": "Measured hosted versus self-hosted split of job history, by runs-on labels. Self-hosted minutes are never counted as hosted. With job_cap set, compares the measured hosted peak of concurrent jobs against the plan's job-count cap, which limits jobs at once rather than runner minutes.",
+        "properties": {
+          "headroom_jobs": {
+            "type": "integer"
+          },
+          "hosted": {
+            "$ref": "#/components/schemas/PoolLoad"
+          },
+          "job_cap": {
+            "type": "integer"
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "saturated": {
+            "type": "boolean"
+          },
+          "self_hosted": {
+            "$ref": "#/components/schemas/PoolLoad"
+          },
+          "self_hosted_labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "verdict": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "self_hosted_labels",
+          "hosted",
+          "self_hosted",
+          "saturated"
+        ],
+        "type": "object"
+      },
       "Diagnosis": {
         "properties": {
           "backend": {
             "type": "string"
+          },
+          "concurrency": {
+            "$ref": "#/components/schemas/Concurrency"
           },
           "heads": {
             "type": "integer"
@@ -1056,6 +1100,32 @@
         ],
         "type": "object"
       },
+      "PoolLoad": {
+        "properties": {
+          "jobs": {
+            "type": "integer"
+          },
+          "minutes": {
+            "type": "number"
+          },
+          "minutes_per_head": {
+            "type": "number"
+          },
+          "peak_concurrent_jobs": {
+            "type": "integer"
+          },
+          "queue_n": {
+            "type": "integer"
+          },
+          "queue_seconds_p50": {
+            "type": "number"
+          },
+          "queue_seconds_p90": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "Recommendation": {
         "additionalProperties": false,
         "description": "The contract between Buzzsaw core and any consumer (human, issue tracker, dashboard, optional agent). Produced by deterministic code. Safety is decided by safety_check.replay, never by an agent.",
@@ -1149,6 +1219,7 @@
               "cancelled-waste",
               "high-rerun-rate",
               "retry-inflated-heads",
+              "job-cap-saturated",
               "unchanged-schedule-waste",
               "duplicate-event-waste",
               "red-rerun-waste",
