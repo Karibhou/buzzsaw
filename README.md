@@ -67,6 +67,7 @@ Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `s
 - [`docs/results.md`](docs/results.md): measured results.
 - [`docs/reference-architecture.md`](docs/reference-architecture.md): reference architecture for 250k, 1M and 5M merges per year.
 - [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
+- [`docs/forgejo-tuning.md`](docs/forgejo-tuning.md): measured study of PR-creation throughput on a Postgres-backed Forgejo, with a proposed upstream patch.
 
 ## License
 
