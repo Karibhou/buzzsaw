@@ -79,6 +79,9 @@ type Report struct {
 	Merged            MergedPRs `json:"merged_prs"`
 	Workflows         []Sink    `json:"workflow_sinks"`
 	JobSinks          []Sink    `json:"job_sinks"`
+	// MinutesBasis explains minutes_per_head_mean when some runs in the
+	// window were timed by run-level estimate; nil when none were.
+	MinutesBasis *ci.MinutesBasis `json:"minutes_basis,omitempty"`
 }
 
 type head struct {
@@ -196,6 +199,12 @@ func Compute(ctx context.Context, runs []ci.Run, prs PRSource) (Report, error) {
 			return rep, err
 		}
 		rep.Merged = m
+	}
+	// Count from the runs themselves, not an adapter-wide counter: the counter
+	// is reset per ListRuns and says nothing about a filtered or overlapping
+	// slice, so the share could skew or exceed 100%.
+	if basis, hasBasis := ci.NewMinutesBasis(countEstimatedRuns(runs), len(runs)); hasBasis {
+		rep.MinutesBasis = &basis
 	}
 	round(&rep)
 	return rep, nil
@@ -350,4 +359,19 @@ func round(r *Report) {
 			s.FailureRate = stats.Round(s.FailureRate, rateDecimals)
 		}
 	}
+}
+
+// countEstimatedRuns counts runs timed by a run-level estimate: those holding
+// a ci.Job marked Estimated.
+func countEstimatedRuns(runs []ci.Run) int {
+	n := 0
+	for _, r := range runs {
+		for _, j := range r.Jobs {
+			if j.Estimated {
+				n++
+				break
+			}
+		}
+	}
+	return n
 }

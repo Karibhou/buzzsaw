@@ -249,6 +249,9 @@
           "heads_attribution": {
             "$ref": "#/components/schemas/HeadsAttribution"
           },
+          "minutes_basis": {
+            "$ref": "#/components/schemas/MinutesBasis"
+          },
           "minutes_per_head_mean": {
             "type": "number"
           },
@@ -717,6 +720,9 @@
             },
             "type": "object"
           },
+          "minutes_basis": {
+            "$ref": "#/components/schemas/MinutesBasis"
+          },
           "minutes_per_head_mean": {
             "type": "number"
           },
@@ -863,6 +869,28 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "MinutesBasis": {
+        "description": "Present only when some runs in the window were timed by a run-level estimate (one placeholder job for the whole run) because the job-fetch budget ran out. Explains why minutes_per_head_mean can differ between separate fetches of the same window.",
+        "properties": {
+          "estimated_runs": {
+            "description": "Runs in the window timed by run wall time instead of per-job timing.",
+            "type": "integer"
+          },
+          "estimated_share": {
+            "description": "estimated_runs divided by the runs in the window, 0 to 1.",
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "estimated_runs",
+          "estimated_share",
+          "note"
+        ],
         "type": "object"
       },
       "MinutesDist": {

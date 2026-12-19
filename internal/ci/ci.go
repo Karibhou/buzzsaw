@@ -5,6 +5,7 @@ package ci
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -38,6 +39,10 @@ type Job struct {
 	Status string `json:"status,omitempty"`
 	// Labels are the runs-on labels the job asked for; they name the runner pool.
 	Labels []string `json:"labels,omitempty"`
+	// Estimated marks a run-level approximation standing in for a whole run's
+	// jobs (see TimingEstimator). Its Name is a fixed placeholder, not a real
+	// job identity, so rules must not compare it by name across runs.
+	Estimated bool `json:"estimated,omitempty"`
 }
 
 // Job states reported in Job.Status.
@@ -155,6 +160,30 @@ func ListedEvents(ad Adapter) []string {
 // ListRuns were timed by run-level estimate instead of per job.
 type TimingEstimator interface {
 	EstimatedRuns() int
+}
+
+// MinutesBasis explains how many of a window's runs were timed by a
+// run-level estimate (one placeholder job standing in for the whole run)
+// instead of measured per job, because the adapter's per-refresh job-fetch
+// budget ran out. Measure and diagnose each fetch runs independently, so
+// this share can differ between two separate fetches of the same window,
+// which is enough to shift minutes_per_head without either number being
+// wrong; carrying this basis alongside both outputs makes that explainable.
+type MinutesBasis struct {
+	EstimatedRuns  int     `json:"estimated_runs"`
+	EstimatedShare float64 `json:"estimated_share"`
+	Note           string  `json:"note"`
+}
+
+// NewMinutesBasis reports ok=false when there is nothing to explain: no runs
+// in the window, or none of them were estimated.
+func NewMinutesBasis(estimated, runs int) (basis MinutesBasis, ok bool) {
+	if runs <= 0 || estimated <= 0 {
+		return MinutesBasis{}, false
+	}
+	share := float64(estimated) / float64(runs)
+	note := fmt.Sprintf("estimate: %d of %d runs (%.1f%%) were timed as one job (run wall time) because the job fetch budget ran out; minutes per head can shift between separate fetches of the same window as this share changes", estimated, runs, share*100)
+	return MinutesBasis{EstimatedRuns: estimated, EstimatedShare: share, Note: note}, true
 }
 
 // MergeCounter is an optional Adapter capability: the number of PRs merged in

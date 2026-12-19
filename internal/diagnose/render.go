@@ -28,6 +28,9 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	}
 	d.Concurrency.writeTable(w)
 	d.Waste.WriteTable(w)
+	if d.MinutesBasis != nil {
+		fmt.Fprintf(w, "\n%s\n", d.MinutesBasis.Note)
+	}
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
 		return

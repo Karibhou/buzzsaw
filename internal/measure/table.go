@@ -39,6 +39,9 @@ func (r Report) WriteTable(w io.Writer) {
 	fmt.Fprintln(w, "\nTop jobs by minutes per head:")
 	writeSinks(w, r.JobSinks, true)
 	fmt.Fprintln(w, "\nPercentiles (p50, p90) use index int(n*p) on sorted samples, so p50 of 4 samples is the 3rd value.")
+	if r.MinutesBasis != nil {
+		fmt.Fprintf(w, "\n%s\n", r.MinutesBasis.Note)
+	}
 }
 
 func writeSinks(w io.Writer, s []Sink, withWorkflow bool) {

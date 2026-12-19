@@ -50,3 +50,43 @@ func TestComputeEmpty(t *testing.T) {
 		t.Fatalf("empty: %+v %v", rep, err)
 	}
 }
+
+// TestComputeMinutesBasis covers the measure/diagnose reconciliation from
+// https://github.com/hivecommons/buzzsaw/issues/134: minutes_per_head_mean
+// can differ between separate fetches when the job-fetch budget runs out for
+// a different share of runs each time. MinutesBasis exposes that share so
+// the delta is explainable instead of looking like an error.
+func TestComputeMinutesBasis(t *testing.T) {
+	fx := testutil.Fixture()
+	runs := testutil.EstimateRuns(fx.Runs, 2)
+	rep, err := Compute(context.Background(), runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.MinutesBasis == nil {
+		t.Fatal("expected a minutes basis, got nil")
+	}
+	if rep.MinutesBasis.EstimatedRuns != 2 {
+		t.Errorf("estimated runs = %d, want 2", rep.MinutesBasis.EstimatedRuns)
+	}
+	if want := 2 / float64(len(runs)); rep.MinutesBasis.EstimatedShare != want {
+		t.Errorf("estimated share = %v, want %v", rep.MinutesBasis.EstimatedShare, want)
+	}
+
+	// The share follows the slice handed to Compute: a filtered slice must
+	// not inherit an adapter-wide count, and can never exceed 100%.
+	sub, err := Compute(context.Background(), runs[:2], fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.MinutesBasis == nil || sub.MinutesBasis.EstimatedShare != 1 {
+		t.Errorf("all-estimated slice: want share 1, got %+v", sub.MinutesBasis)
+	}
+	tail, err := Compute(context.Background(), runs[2:], fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tail.MinutesBasis != nil {
+		t.Errorf("slice without estimated runs must leave MinutesBasis nil, got %+v", tail.MinutesBasis)
+	}
+}

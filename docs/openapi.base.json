@@ -209,7 +209,18 @@
           "cancelled_minutes_share": {"type": "number"},
           "merged_prs": {"type": "object", "properties": {"count": {"type": "integer"}, "heads_per_pr_mean": {"type": "number"}, "minutes_per_pr_mean": {"type": "number"}, "minutes_per_pr_p50": {"type": "number"}, "minutes_per_pr_p90": {"type": "number"}}},
           "workflow_sinks": {"type": "array", "items": {"$ref": "#/components/schemas/Sink"}},
-          "job_sinks": {"type": "array", "items": {"$ref": "#/components/schemas/Sink"}}
+          "job_sinks": {"type": "array", "items": {"$ref": "#/components/schemas/Sink"}},
+          "minutes_basis": {"$ref": "#/components/schemas/MinutesBasis"}
+        }
+      },
+      "MinutesBasis": {
+        "type": "object",
+        "description": "Present only when some runs in the window were timed by a run-level estimate (one placeholder job for the whole run) because the job-fetch budget ran out. Explains why minutes_per_head_mean can differ between separate fetches of the same window.",
+        "required": ["estimated_runs", "estimated_share", "note"],
+        "properties": {
+          "estimated_runs": {"type": "integer", "description": "Runs in the window timed by run wall time instead of per-job timing."},
+          "estimated_share": {"type": "number", "description": "estimated_runs divided by the runs in the window, 0 to 1."},
+          "note": {"type": "string"}
         }
       },
       "Diagnosis": {
@@ -219,6 +230,7 @@
           "schema_version": {"type": "string"}, "backend": {"type": "string"}, "repo": {"type": "string"},
           "since": {"type": "string", "format": "date-time"}, "until": {"type": "string", "format": "date-time"},
           "heads": {"type": "integer"}, "minutes_per_head_mean": {"type": "number"},
+          "minutes_basis": {"$ref": "#/components/schemas/MinutesBasis"},
           "sinks": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string", "enum": ["workflow", "job"]}, "minutes_per_head": {"type": "number"}, "share_of_total": {"type": "number"}}}},
           "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
           "waste": {"$ref": "#/components/schemas/WasteTable"},

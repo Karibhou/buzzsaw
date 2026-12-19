@@ -234,6 +234,17 @@ func TestListRunsJobBudget(t *testing.T) {
 	if len(runs) != 2500 || api.jobCalls.Load() != 50 || ad.Estimated.Load() != 2450 {
 		t.Fatalf("runs=%d jobCalls=%d estimated=%d", len(runs), api.jobCalls.Load(), ad.Estimated.Load())
 	}
+	var estimatedJobs int
+	for _, r := range runs {
+		for _, j := range r.Jobs {
+			if j.Estimated {
+				estimatedJobs++
+			}
+		}
+	}
+	if estimatedJobs != 2450 {
+		t.Fatalf("estimatedJobs=%d, want 2450 (one Estimated placeholder per over-budget run)", estimatedJobs)
+	}
 	// Fetched jobs are held in memory, so a second refresh spends the budget on new runs only.
 	if _, err := ad.ListRuns(context.Background(), q); err != nil {
 		t.Fatal(err)

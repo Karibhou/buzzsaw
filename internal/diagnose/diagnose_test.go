@@ -114,6 +114,134 @@ func TestDiagnoseDeterministicGolden(t *testing.T) {
 	testutil.Golden(t, "table.golden", tb.String())
 }
 
+// TestDuplicateLanesIgnoresEstimatedPlaceholder covers the false positive
+// from https://github.com/hivecommons/buzzsaw/issues/134: when the adapter
+// runs out of per-job fetch budget (common with many nested or reusable
+// workflow runs on one head), it approximates a whole run as a single job
+// named "(run)" (ci.Job.Estimated). That placeholder name is identical
+// across every budget-approximated run regardless of workflow, so without a
+// guard it reads as the same job duplicated in every workflow on the head.
+// A genuinely duplicated job name must still be flagged.
+func TestDuplicateLanesIgnoresEstimatedPlaceholder(t *testing.T) {
+	ctx := context.Background()
+	pr := []ci.PRRef{{Number: 1, BaseRef: "main"}}
+	start := testutil.Epoch
+	estimated := ci.Job{Name: "(run)", Conclusion: "success", StartedAt: start, CompletedAt: start.Add(5 * time.Minute), Estimated: true}
+	real := ci.Job{Name: "deploy", Conclusion: "success", StartedAt: start, CompletedAt: start.Add(3 * time.Minute)}
+	runs := []ci.Run{
+		{ID: 1, Workflow: "ci", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{estimated, real}},
+		{ID: 2, Workflow: "release", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{estimated, real}},
+	}
+	fx := fakeOneDoc(runs)
+	rep, err := measure.Compute(ctx, runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Repo = "o/r"
+	d, err := Diagnose(ctx, fx, runs, rep, Options{MinSamples: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawEstimated, sawReal bool
+	for _, r := range d.Recommendations {
+		if r.Rule != recommend.RuleDuplicateLanes {
+			continue
+		}
+		switch r.ProposedChange.Target.Job {
+		case "(run)":
+			sawEstimated = true
+		case "deploy":
+			sawReal = true
+		}
+	}
+	if sawEstimated {
+		t.Error("a run-level estimate placeholder must not be flagged as a duplicate lane")
+	}
+	if !sawReal {
+		t.Error("a genuinely duplicated job name across workflows must still be flagged")
+	}
+}
+
+// TestDuplicateLanesNestedReusableWorkflows pins the intended behavior for
+// reusable workflows (issue #134). GitHub names their jobs "caller / called".
+// Normalize deliberately keeps that full name: the caller job id is part of
+// the identity, so the same "build / test" in two workflows is a real
+// duplicate, while "a / test" and "b / test" (different callers of one
+// reusable workflow) are distinct lanes and must not be merged.
+func TestDuplicateLanesNestedReusableWorkflows(t *testing.T) {
+	ctx := context.Background()
+	pr := []ci.PRRef{{Number: 1, BaseRef: "main"}}
+	start := testutil.Epoch
+	job := func(name string) ci.Job {
+		return ci.Job{Name: name, Conclusion: "success", StartedAt: start, CompletedAt: start.Add(4 * time.Minute)}
+	}
+	run := func(id int64, wf string, jobs ...ci.Job) ci.Run {
+		return ci.Run{ID: id, Workflow: wf, Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: jobs}
+	}
+	runs := []ci.Run{
+		run(1, "ci", job("build / test"), job("a / lint")),
+		run(2, "release", job("build / test"), job("b / lint")),
+	}
+	fx := fakeOneDoc(runs)
+	rep, err := measure.Compute(ctx, runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Repo = "o/r"
+	d, err := Diagnose(ctx, fx, runs, rep, Options{MinSamples: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawBuild, sawLint bool
+	for _, r := range d.Recommendations {
+		if r.Rule != recommend.RuleDuplicateLanes {
+			continue
+		}
+		switch strings.ToLower(r.ProposedChange.Target.Job) {
+		case "build / test":
+			sawBuild = true
+		case "a / lint", "b / lint":
+			sawLint = true
+		}
+	}
+	if !sawBuild {
+		t.Error("the same caller / called job in two workflows must be flagged as a duplicate lane")
+	}
+	if sawLint {
+		t.Error("jobs with different caller ids must not be merged into one lane")
+	}
+}
+
+// TestDiagnoseCarriesMinutesBasis checks that diagnose reports the same
+// estimated-run basis measure computed, so a measure and a diagnose run
+// over one fetch explain minutes_per_head the same way; a separate fetch
+// can still report a different basis, since the job-fetch budget is spent
+// independently each time.
+func TestDiagnoseCarriesMinutesBasis(t *testing.T) {
+	ctx := context.Background()
+	fx := testutil.Fixture()
+	runs := testutil.EstimateRuns(fx.Runs, 1)
+	rep, err := measure.Compute(ctx, runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Repo, rep.Backend = fx.Repo(), fx.Name()
+	d, err := Diagnose(ctx, fx, runs, rep, Options{MinSamples: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.MinutesBasis == nil || d.MinutesBasis.EstimatedRuns != 1 {
+		t.Fatalf("diagnose must carry the measure basis through unchanged, got %+v", d.MinutesBasis)
+	}
+}
+
+// fakeOneDoc builds a FakeAdapter for repo "o/r" with PR 1 merged and its
+// only changed file a non-doc Go source, shared by tests that only need
+// Diagnose to see merged PR 1 as not docs-only.
+func fakeOneDoc(runs []ci.Run) *testutil.FakeAdapter {
+	return &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
+}
+
 func keys[V any](m map[string]V) []string {
 	var k []string
 	for x := range m {
@@ -268,7 +396,7 @@ func diagnoseRuns(t *testing.T, runs []ci.Run) Diagnosis {
 // diagnoseWith is diagnoseRuns with explicit options.
 func diagnoseWith(t *testing.T, runs []ci.Run, opts Options) Diagnosis {
 	t.Helper()
-	fx := &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
+	fx := fakeOneDoc(runs)
 	rep, err := measure.Compute(context.Background(), runs, fx)
 	if err != nil {
 		t.Fatal(err)

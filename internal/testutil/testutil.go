@@ -25,6 +25,17 @@ func Job(name, conclusion string, startMin, mins float64, queueSec float64) ci.J
 		CompletedAt: start.Add(time.Duration(mins * float64(time.Minute)))}
 }
 
+// EstimateRuns returns a copy of runs in which the first n runs carry one
+// Estimated "(run)" placeholder job instead of their per-job timings, as an
+// adapter does once its job-fetch budget runs out.
+func EstimateRuns(runs []ci.Run, n int) []ci.Run {
+	out := append([]ci.Run(nil), runs...)
+	for i := 0; i < n && i < len(out); i++ {
+		out[i].Jobs = []ci.Job{{Name: "(run)", Conclusion: out[i].Conclusion, StartedAt: Epoch, CompletedAt: Epoch.Add(5 * time.Minute), Estimated: true}}
+	}
+	return out
+}
+
 // FakeAdapter is an in-memory ci.Adapter.
 type FakeAdapter struct {
 	RepoName string

@@ -91,7 +91,11 @@ func (a *analysis) duplicateLanes() []recommend.Recommendation {
 	byHead := map[string]map[string]map[string]float64{}
 	for _, r := range a.runs {
 		for _, j := range r.Jobs {
-			if !j.Ran() {
+			// Estimated jobs are a run-level placeholder (see ci.Job.Estimated),
+			// not a real job identity; comparing their fixed name across
+			// workflows would flag every budget-approximated run as a
+			// duplicate of every other, regardless of what actually ran.
+			if !j.Ran() || j.Estimated {
 				continue
 			}
 			n := strings.ToLower(Normalize(j.Name))

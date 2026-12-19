@@ -101,6 +101,9 @@ type apiJob struct {
 	CreatedAt   time.Time `json:"created_at"`
 	Conclusion  string    `json:"conclusion"`
 	Name        string    `json:"name"`
+	// Estimated marks a run-level approximation; never set by the API, only
+	// by runLevelJobs. Not part of the cached JSON shape of a real job.
+	Estimated bool `json:"-"`
 }
 
 // ListRuns implements ci.Adapter.
@@ -242,7 +245,7 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 		run.PRs = append(run.PRs, ci.PRRef{Number: p.Number, BaseRef: p.Base.Ref})
 	}
 	for _, j := range jobs {
-		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Status: j.Status, Labels: j.Labels})
+		run.Jobs = append(run.Jobs, ci.Job{Name: j.Name, Conclusion: j.Conclusion, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Status: j.Status, Labels: j.Labels, Estimated: j.Estimated})
 	}
 	return run
 }
@@ -266,7 +269,7 @@ func runLevelJobs(r apiRun) []apiJob {
 	if r.UpdatedAt.IsZero() || r.UpdatedAt.Before(start) {
 		return nil
 	}
-	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, StartedAt: start, CompletedAt: r.UpdatedAt}}
+	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, StartedAt: start, CompletedAt: r.UpdatedAt, Estimated: true}}
 }
 
 // cachedJobs returns jobs for a completed run from memory or the disk cache.
