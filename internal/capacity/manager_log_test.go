@@ -35,7 +35,7 @@ type logStep struct {
 	err error
 }
 
-func TestManagerLogsActionsAndFailures(t *testing.T) {
+func TestManagerLogsActionsAndFailuresByCase(t *testing.T) {
 	breach := func(min int) Observation { return obs(at(min), 13, 0, 0) }
 	calm := func(min int) Observation { return obs(at(min), 1, 0, 0) }
 	sustained := []logStep{{0, breach(0), nil}, {15, breach(15), nil}}

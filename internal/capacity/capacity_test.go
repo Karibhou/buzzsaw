@@ -2,6 +2,7 @@ package capacity
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -262,5 +263,39 @@ func TestObserve(t *testing.T) {
 	empty := Observe(nil, nil, nil, at(-1440), t0, cfg)
 	if empty.Overall != nil || empty.Recent != nil || empty.PerHead != nil || empty.PendingKnown {
 		t.Fatalf("no data must be nil, got %+v", empty)
+	}
+}
+
+func TestManagerLogsActionsAndFailures(t *testing.T) {
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	ctx := context.Background()
+
+	f := &Fake{}
+	m := manager(t, f, true, "")
+	m.Log = logf
+	m.Tick(ctx, obs(at(0), 13, 0, 0), at(0))
+	m.Tick(ctx, obs(at(15), 13, 0, 0), at(15))
+	if got := strings.Join(lines, "\n"); !strings.Contains(got, "org/app: opened ") {
+		t.Fatalf("no log for opened issue: %q", got)
+	}
+
+	lines = nil
+	f2 := &Fake{Err: context.DeadlineExceeded}
+	m2 := manager(t, f2, true, "")
+	m2.Log = logf
+	m2.Tick(ctx, obs(at(0), 13, 0, 0), at(0))
+	m2.Tick(ctx, obs(at(15), 13, 0, 0), at(15))
+	if got := strings.Join(lines, "\n"); !strings.Contains(got, "org/app: capacity open failed: context deadline exceeded") {
+		t.Fatalf("no log for failed action: %q", got)
+	}
+
+	lines = nil
+	m3 := manager(t, nil, true, "")
+	m3.Log = logf
+	m3.Tick(ctx, obs(at(0), 13, 0, 0), at(0))
+	m3.Tick(ctx, obs(at(15), 13, 0, 0), at(15))
+	if got := strings.Join(lines, "\n"); !strings.Contains(got, "no token is available") {
+		t.Fatalf("no log for missing token: %q", got)
 	}
 }

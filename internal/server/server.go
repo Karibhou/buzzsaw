@@ -73,6 +73,7 @@ func New(b Backend, opts ...Option) http.Handler {
 	uc := &memo[UnstickQuery, unstick.Report]{ttl: unstick.TTL()}
 	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL()}
 	mux := http.NewServeMux()
+	st := &reqStats{}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	// /readyz fails when every cached panel is stale, for example after the
 	// token is revoked or the rate limit is spent. It reads the panel cache
@@ -89,9 +90,11 @@ func New(b Backend, opts ...Option) http.Handler {
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		st.write(w)
 		if pc == nil {
 			return
 		}
+		pc.writeHealth(w)
 		mw := panel.NewMetricsWriter(w)
 		for _, p := range pc.panels() {
 			mw.WritePanel(p)
@@ -216,7 +219,7 @@ func New(b Backend, opts ...Option) http.Handler {
 		res.Tier = tier
 		respond(w, res, nil)
 	})
-	return mux
+	return instrument(mux, st)
 }
 
 // Serve runs the server until ctx is cancelled.
@@ -226,11 +229,16 @@ func Serve(ctx context.Context, addr string, h http.Handler) error {
 	go func() { errc <- srv.ListenAndServe() }()
 	select {
 	case err := <-errc:
+		logger.Printf("listen failed: %v", err)
 		return err
 	case <-ctx.Done():
 		sctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		return srv.Shutdown(sctx)
+		err := srv.Shutdown(sctx)
+		if err != nil {
+			logger.Printf("shutdown failed: %v", err)
+		}
+		return err
 	}
 }
 

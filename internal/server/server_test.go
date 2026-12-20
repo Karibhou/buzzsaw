@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -542,5 +543,126 @@ func wantBadRequests(t *testing.T, base, path string) {
 			t.Errorf("%s: status %d, want 400", u, resp.StatusCode)
 		}
 		resp.Body.Close()
+	}
+}
+
+func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	logger.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	defer logger.SetOutput(os.Stderr)
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		return panel.Panel{}, os.ErrDeadlineExceeded
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/measure", nil))
+	var body string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		body = rec.Body.String()
+		if strings.Contains(body, `buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, want := range []string{
+		`buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`,
+		`buzzsaw_panel_state{repo="o/r"} 0`,
+		`buzzsaw_http_requests_total{code="400"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q:\n%s", want, body)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" status=400`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log missing %q:\n%s", want, buf.String())
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func getFrom(h http.Handler, path string) string {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	return rec.Body.String()
+}
+
+func TestMetricsAggregatesEntriesPerRepoAndReadyzTracksStaleness(t *testing.T) {
+	var fail atomic.Bool
+	b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+		if fail.Load() {
+			return panel.Panel{}, os.ErrDeadlineExceeded
+		}
+		return panel.Panel{Repo: s.Repo}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+	if rec := get("/readyz"); rec.Code != 200 {
+		t.Fatalf("readyz with no panels = %d, want 200", rec.Code)
+	}
+	// Two cache entries (different queries) for the same repo.
+	get("/v1/panel?repo=o/r")
+	get("/v1/panel?repo=o/r&branch=x")
+	var body string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		body = get("/metrics").Body.String()
+		if strings.Count(body, `buzzsaw_panel_state{repo="o/r"} 1`) == 1 && strings.Contains(body, "buzzsaw_panel_last_success_seconds{repo=\"o/r\"}") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, series := range []string{"buzzsaw_panel_state", "buzzsaw_panel_refresh_errors_total", "buzzsaw_panel_last_success_seconds"} {
+		if n := strings.Count(body, series+`{repo="o/r"}`); n != 1 {
+			t.Errorf("%s emitted %d times for one repo, want 1:\n%s", series, n, body)
+		}
+	}
+	if rec := get("/readyz"); rec.Code != 200 {
+		t.Fatalf("readyz with fresh panels = %d, want 200", rec.Code)
+	}
+
+	// A failing refresh on every entry makes the server unready.
+	// Only an entry that computed once and then fails flips readiness, so
+	// let a panel succeed before the backend starts failing.
+	fail.Store(false)
+	h2 := New(b, WithPanelCache(ctx, 20*time.Millisecond))
+	h2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=a/b", nil))
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(getFrom(h2, "/metrics"), `buzzsaw_panel_last_success_seconds{repo="a/b"}`) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	fail.Store(true)
+	deadline = time.Now().Add(5 * time.Second)
+	code := 200
+	for time.Now().Before(deadline) && code == 200 {
+		rec := httptest.NewRecorder()
+		h2.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		code = rec.Code
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz with all panels failing = %d, want 503", code)
+	}
+	rec := httptest.NewRecorder()
+	h2.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != 200 {
+		t.Fatalf("healthz must stay 200 (liveness), got %d", rec.Code)
 	}
 }

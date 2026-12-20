@@ -47,15 +47,16 @@ func WithPanelCache(ctx context.Context, interval time.Duration) Option {
 }
 
 type panelEntry struct {
-	src        app.Source
-	opts       diagnose.Options
-	p          *panel.Panel
-	phase      string
-	computedAt time.Time
-	lastErr    string
-	lastReq    time.Time
-	lastTry    time.Time
-	refreshing bool
+	src         app.Source
+	opts        diagnose.Options
+	p           *panel.Panel
+	phase       string
+	computedAt  time.Time
+	lastErr     string
+	refreshErrs uint64
+	lastReq     time.Time
+	lastTry     time.Time
+	refreshing  bool
 }
 
 type panelCache struct {
@@ -196,6 +197,8 @@ func (c *panelCache) publish(e *panelEntry, p panel.Panel, phase string, err err
 	defer c.mu.Unlock()
 	if err != nil {
 		e.lastErr = err.Error()
+		e.refreshErrs++
+		logger.Printf("panel refresh failed repo=%s phase=%s: %q", e.src.Repo, phase, err.Error())
 	} else {
 		e.p, e.phase, e.computedAt, e.lastErr = &p, phase, time.Now(), ""
 	}
