@@ -1,10 +1,13 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +29,9 @@ type fakeHost struct {
 	checks map[string][]unstick.Check // by head SHA
 	base   []unstick.Check
 	writes []string
+	// fail makes a write kind return an error instead of recording it,
+	// keyed by "comment" or "remove:<label>".
+	fail map[string]error
 }
 
 func (f *fakeHost) Kind() string                                    { return "fake" }
@@ -55,7 +61,12 @@ func (f *fakeHost) UpdateBranch(_ context.Context, n int, head string) error {
 }
 func (f *fakeHost) RerunFailed(_ context.Context, id int64) error     { return f.rec("rerun %d", id) }
 func (f *fakeHost) Merge(_ context.Context, n int, _, _ string) error { return f.rec("merge %d", n) }
-func (f *fakeHost) Comment(_ context.Context, n int, _ string) error  { return f.rec("comment %d", n) }
+func (f *fakeHost) Comment(_ context.Context, n int, _ string) error {
+	if err := f.fail["comment"]; err != nil {
+		return err
+	}
+	return f.rec("comment %d", n)
+}
 func (f *fakeHost) AddLabel(_ context.Context, n int, l string) error {
 	p := f.prs[n]
 	p.Labels = append(append([]string{}, p.Labels...), l)
@@ -63,6 +74,9 @@ func (f *fakeHost) AddLabel(_ context.Context, n int, l string) error {
 	return f.rec("+%s %d", l, n)
 }
 func (f *fakeHost) RemoveLabel(_ context.Context, n int, l string) error {
+	if err := f.fail["remove:"+l]; err != nil {
+		return err
+	}
 	p := f.prs[n]
 	p.Labels = slices.DeleteFunc(slices.Clone(p.Labels), func(x string) bool { return x == l })
 	f.prs[n] = p
@@ -310,6 +324,56 @@ func TestReadmitGuards(t *testing.T) {
 			}
 			if tc.action == ActReadmit && fmt.Sprint(h.writes) != fmt.Sprint(readmitWrites) || tc.action == ActWait && len(h.writes) != 0 {
 				t.Fatalf("writes = %v", h.writes)
+			}
+		})
+	}
+}
+
+// TestReadmitSideEffectFailures checks that a failed needs-author removal or
+// re-admit comment is recorded as a warning and logged instead of discarded,
+// while the primary re-admission still reports applied.
+func TestReadmitSideEffectFailures(t *testing.T) {
+	tests := []struct {
+		name         string
+		fail         map[string]error
+		wantWarnings []string
+		wantWrites   []string
+	}{
+		{"needs-author removal fails",
+			map[string]error{"remove:" + NeedsAuthorLabel: errors.New("label forbidden")},
+			[]string{"removing " + NeedsAuthorLabel + " label: label forbidden"},
+			[]string{"+queue 1", "-" + failedLabel + " 1", "comment 1"}},
+		{"re-admit comment fails",
+			map[string]error{"comment": errors.New("rate limited")},
+			[]string{"posting re-admit comment: rate limited"},
+			[]string{"+queue 1", "-" + failedLabel + " 1", "-" + NeedsAuthorLabel + " 1"}},
+		{"both side effects fail",
+			map[string]error{"remove:" + NeedsAuthorLabel: errors.New("label forbidden"), "comment": errors.New("rate limited")},
+			[]string{"removing " + NeedsAuthorLabel + " label: label forbidden", "posting re-admit comment: rate limited"},
+			[]string{"+queue 1", "-" + failedLabel + " 1"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now, h, st := t0, newHost(), NewState()
+			h.fail = tc.fail
+			ejected(h, st, "h1", "h1", -time.Hour) // green again, past the cool-down
+			var logbuf bytes.Buffer
+			cfg := testCfg(t, &now)
+			cfg.Log = log.New(&logbuf, "", 0)
+			res := step(t, h, cfg, st).Applied[0]
+			if res.Action != ActReadmit || res.Status != unstick.StatusApplied {
+				t.Fatalf("result = %s/%s, want readmit/applied (%+v)", res.Action, res.Status, res)
+			}
+			if fmt.Sprint(res.Warnings) != fmt.Sprint(tc.wantWarnings) {
+				t.Fatalf("warnings = %v, want %v", res.Warnings, tc.wantWarnings)
+			}
+			if fmt.Sprint(h.writes) != fmt.Sprint(tc.wantWrites) {
+				t.Fatalf("writes = %v, want %v", h.writes, tc.wantWrites)
+			}
+			for _, w := range tc.wantWarnings {
+				if line := "pr 1 readmit: " + w; !strings.Contains(logbuf.String(), line) {
+					t.Fatalf("log %q does not contain %q", logbuf.String(), line)
+				}
 			}
 		})
 	}

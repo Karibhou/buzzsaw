@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"sort"
@@ -117,6 +118,10 @@ type Config struct {
 	// Allow lists the actions apply may execute; empty means DefaultAllow.
 	Allow []string
 	Now   func() time.Time
+	// Log receives one timestamped line per apply side effect that fails
+	// without undoing the primary action; nil means stderr, matching the
+	// queue's logger.
+	Log *log.Logger
 	// Review, when set, tells the loop which heads have reviews done or in
 	// flight, so it does not push a branch update that would supersede them.
 	// A read failure fails open, as without a gate, but is recorded in the
@@ -139,6 +144,9 @@ func (c *Config) fill() {
 	}
 	if c.Now == nil {
 		c.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if c.Log == nil {
+		c.Log = log.New(os.Stderr, "", log.LstdFlags)
 	}
 	c.Labels = c.Labels.WithDefaults()
 	c.Unstick.Repo, c.Unstick.Base, c.Unstick.Rules = c.Repo, c.Base, c.Rules

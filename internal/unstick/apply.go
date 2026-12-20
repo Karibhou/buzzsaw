@@ -22,6 +22,10 @@ type ApplyResult struct {
 	Action string `json:"action"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
+	// Warnings lists side effects that failed after the primary action
+	// succeeded: the status stays applied, but the failure is surfaced here
+	// instead of being discarded.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ErrKilled means the kill switch is engaged.

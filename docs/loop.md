@@ -40,6 +40,8 @@ The queue label is `queue`, the ejection label is `queue/failed` (from the queue
 
 Re-admission adds the queue label first and then removes the failed label. If the second call fails the PR still carries the failed label, so it is never admitted by accident.
 
+Removing the `buzzsaw/needs-author` label and posting the re-admit comment are side effects of a re-admission: if one fails, the re-admission still reports `applied`, and the failure is recorded in that action's `warnings` list in the round report and logged as one timestamped stderr line instead of being discarded.
+
 ## Guards
 
 | Guard | Default | Env |

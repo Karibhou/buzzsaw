@@ -38,6 +38,14 @@ func applyOne(ctx context.Context, h Host, cfg Config, rep *Report, st *State, a
 		res.Status, res.Detail = unstick.StatusError, err.Error()
 		return res
 	}
+	// warn records a side-effect failure that does not undo the primary
+	// action: the action still reports applied, but the failure is surfaced
+	// in the round report and logged on stderr instead of being discarded.
+	warn := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		res.Warnings = append(res.Warnings, msg)
+		cfg.Log.Printf("loop: pr %d %s: %s", a.PR, a.Action, msg)
+	}
 	if !cfg.allowed(a.Action) {
 		res.Status, res.Detail = unstick.StatusSkipped, "action is not in the loop allowlist"
 		return res
@@ -58,10 +66,17 @@ func applyOne(ctx context.Context, h Host, cfg Config, rep *Report, st *State, a
 			if err := h.RemoveLabel(ctx, a.PR, cfg.Labels.Failed); err != nil {
 				return fail(err)
 			}
-			_ = h.RemoveLabel(ctx, a.PR, NeedsAuthorLabel)
+			// The needs-author removal and the re-admit comment are side
+			// effects: their failure does not undo the re-admission, so it is
+			// recorded as a warning rather than failing the action.
+			if err := h.RemoveLabel(ctx, a.PR, NeedsAuthorLabel); err != nil {
+				warn("removing %s label: %v", NeedsAuthorLabel, err)
+			}
 			ps.Readmits++
 			ps.EjectHead, ps.EjectAt = "", time.Time{}
-			_ = h.Comment(ctx, a.PR, readmitComment(ps.Readmits, cfg.MaxReadmits))
+			if err := h.Comment(ctx, a.PR, readmitComment(ps.Readmits, cfg.MaxReadmits)); err != nil {
+				warn("posting re-admit comment: %v", err)
+			}
 		}
 		ps.AdmitAt, ps.Touched, ps.TouchedHead = now, "", ""
 	case ActRerunFailed, ActUpdateBranch:
