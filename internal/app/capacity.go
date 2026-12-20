@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -43,7 +44,7 @@ func (s Source) capacityManager() *capacity.Manager {
 	if m, ok := capacityManagers[key]; ok {
 		return m
 	}
-	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path}
+	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: log.Printf}
 	if cfg.FileIssues {
 		m.Forge = capacityForge(cfg)
 	}
@@ -67,7 +68,8 @@ func capacityForge(cfg capacity.Config) capacity.IssueForge {
 
 // withCapacity measures runner queue wait including jobs still queued, runs
 // the detector and attaches the result. Best effort: a failed live queue read
-// leaves the queue counts unknown, never zero.
+// leaves the queue counts unknown, never zero, and is logged so the unknown
+// state has a recorded cause.
 func (s Source) withCapacity(ctx context.Context, pn *panel.Panel, ad ci.Adapter, runs []ci.Run, since, now time.Time) {
 	m := s.capacityManager()
 	if m == nil {
@@ -78,6 +80,8 @@ func (s Source) withCapacity(ctx context.Context, pn *panel.Panel, ad ci.Adapter
 	if ps, ok := ad.(ci.PendingSource); ok {
 		if r, i, err := ps.PendingRuns(ctx, m.Cfg.JobBudget); err == nil {
 			pending, info = r, &i
+		} else {
+			m.Logf("live queue read failed, queue counts unknown: %v", err)
 		}
 	}
 	o := capacity.Observe(runs, pending, info, since, now, m.Cfg)

@@ -10,6 +10,29 @@ import (
 // RuleRunnerCapacity is the recommendation id of the runner capacity card.
 const RuleRunnerCapacity = "runner-capacity"
 
+// Capacity state values of the capacity_state metric, one per panel state.
+const (
+	capacityStateOK        = 0
+	capacityStateWatching  = 1
+	capacityStateShortfall = 2
+	capacityStateUnknown   = 3
+)
+
+// capacityStateValue maps a panel capacity state to its capacity_state metric
+// value. An unrecognized state reports unknown.
+func capacityStateValue(state string) float64 {
+	switch state {
+	case capacity.StateOK:
+		return capacityStateOK
+	case capacity.StateWatching:
+		return capacityStateWatching
+	case capacity.StateShortfall:
+		return capacityStateShortfall
+	default:
+		return capacityStateUnknown
+	}
+}
+
 // WithCapacity attaches the capacity status. When the observation has queue
 // samples they replace the queue card, so jobs still waiting for a runner are
 // counted (a starved queue would otherwise show only the jobs that got one).

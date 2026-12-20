@@ -50,10 +50,22 @@ type Manager struct {
 	Forge IssueForge
 	// StatePath persists State; empty keeps it in memory only.
 	StatePath string
+	// Log receives one line per capacity action and per failure, prefixed
+	// with the watched repo; nil logs nothing.
+	Log func(format string, args ...any)
 
 	mu     sync.Mutex
 	loaded bool
 	state  State
+}
+
+// Logf writes one capacity log line through Log, prefixed with the watched
+// repo, so an operator sees actions and failures without reading the panel
+// JSON. It drops the line when Log is nil.
+func (m *Manager) Logf(format string, args ...any) {
+	if m.Log != nil {
+		m.Log(m.Repo+": "+format, args...)
+	}
 }
 
 // Tick feeds one observation and performs any resulting action.
@@ -64,6 +76,8 @@ func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status
 		if m.StatePath != "" {
 			if st, err := LoadState(m.StatePath); err == nil {
 				m.state = st
+			} else {
+				m.Logf("capacity state not loaded, starting empty: %v", err)
 			}
 		}
 		m.loaded = true
@@ -75,6 +89,7 @@ func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status
 	if m.StatePath != "" {
 		if err := SaveState(m.StatePath, m.state); err != nil {
 			m.state.LastError = "state not saved: " + err.Error()
+			m.Logf("capacity state not saved: %v", err)
 		}
 	}
 	return m.status(o)
@@ -85,6 +100,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 	st.LastError = ""
 	if !m.Cfg.FileIssues {
 		st.LastAction = fmt.Sprintf("dry run: would %s issue in %s (%s)", d.Action, m.Cfg.IssueRepo, d.Reason)
+		m.Logf("%s", st.LastAction)
 		if d.Action == ActionRecover {
 			m.clearActive()
 		}
@@ -92,6 +108,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 	}
 	if m.Forge == nil {
 		st.LastError = "filing is enabled but no token is available (set " + EnvToken + " or GH_TOKEN)"
+		m.Logf("%s", st.LastError)
 		return
 	}
 	var err error
@@ -108,6 +125,9 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 	}
 	if err != nil {
 		st.LastError = err.Error()
+		m.Logf("capacity %s failed: %v", d.Action, err)
+	} else {
+		m.Logf("%s", st.LastAction)
 	}
 }
 
@@ -154,6 +174,8 @@ func (m *Manager) recover(ctx context.Context, o Observation) error {
 			return err
 		}
 		st.LastAction = fmt.Sprintf("recovered, closed %s#%d", ref.Repo, ref.Number)
+	} else {
+		st.LastAction = "recovered with no open issue"
 	}
 	m.clearActive()
 	return nil

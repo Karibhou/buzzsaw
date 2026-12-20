@@ -117,7 +117,9 @@ func (p *Panel) HistoryValues() map[string]float64 {
 func (p *Panel) WithHistory(v history.View) { p.History = &v }
 
 // WriteMetrics writes the panel as Prometheus text. Review series appear only
-// when review time is known; nothing is written as 0 for unknown data.
+// when review time is known; nothing is written as 0 for unknown data. The
+// capacity state gauge appears when the detector is enabled and reports
+// unknown as a real value, not as missing data.
 func (p Panel) WriteMetrics(w io.Writer) {
 	repo := fmt.Sprintf("repo=%q", p.Repo)
 	seen := map[string]bool{}
@@ -132,6 +134,9 @@ func (p Panel) WriteMetrics(w io.Writer) {
 	if p.QueueSeconds != nil {
 		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.5"`, p.QueueSeconds.P50)
 		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.9"`, p.QueueSeconds.P90)
+	}
+	if c := p.Capacity; c != nil {
+		gauge("capacity_state", "Runner capacity detector state (0 ok, 1 watching, 2 shortfall, 3 unknown).", "", capacityStateValue(c.State))
 	}
 	r := p.ReviewTime
 	if r == nil {

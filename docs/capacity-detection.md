@@ -42,6 +42,18 @@ Filing is off by default. The detector still runs, the panel reports `dry_run: t
 
 `capacity` in `/v1/panel`: `state` (`ok`, `watching`, `shortfall`, `unknown`), `severity`, `summary` (for example `Runner capacity: shortfall detected, issue #123`), `issue_number`, `issue_url`, `recent_queue_p90_seconds`, `queued_checks`, `running_checks` (null when unknown) and `evidence`. A shortfall also adds a `runner-capacity` recommendation card.
 
+## Logging and metrics
+
+Every capacity action and failure logs one line to the server's stderr (the standard library logger), prefixed with the watched repo, so an operator watching the container sees them without fetching the panel JSON:
+
+- each action outcome (`dry run: would ...`, `opened`, `adopted existing issue`, `commented on`, `recovered, closed ...`, `recovered with no open issue`)
+- each failed write (`capacity open failed: ...` and the same for comment and recover)
+- filing that is enabled but has no token, each time an action is wanted
+- detector state that cannot be loaded or saved (guard state not persisting)
+- a failed live queue read (`live queue read failed, queue counts unknown: ...`), so `state: unknown` has a recorded cause
+
+`/metrics` exposes one bounded series per requested panel: `buzzsaw_capacity_state{repo}` with the panel `capacity.state` as a number: 0 `ok`, 1 `watching`, 2 `shortfall`, 3 `unknown`. The series is absent when the detector is disabled; `unknown` is a real value, not missing data.
+
 ## Enable filing
 
 ```

@@ -246,7 +246,6 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	}
 	gate := s.withReview(ctx, &pn, until)
 	s.withCapacity(ctx, &pn, ad, runs, since, now)
-	s.withCapacity(ctx, &pn, ad, runs, since, now)
 	s.withReviewTimeAndHistory(ctx, &pn, ad, runs, mergedList, gate, until)
 	return pn, nil
 }
