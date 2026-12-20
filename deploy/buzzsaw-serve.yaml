@@ -3,6 +3,8 @@
 # Create the token secret first (read access to Actions on the target repo):
 #   kubectl -n <hive-namespace> create secret generic buzzsaw-github \
 #     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+# Add "--repo", "<owner>/<repo>" to args so /readyz also fails when the first
+# panel refresh of that repo fails (for example a token revoked from the start).
 # Then set HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088 on the hive.
 # Image tags are published by the image workflow as sha-<short>.
 apiVersion: apps/v1

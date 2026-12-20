@@ -2076,10 +2076,10 @@
             "description": "ok"
           },
           "503": {
-            "description": "Every panel that has computed at least once is stale or failing to refresh; never-computed panels do not count. The body carries no upstream error text"
+            "description": "With serve --repo, every configured repo's panel is stale or failing to refresh, including a first refresh that failed; other repos do not count. Without --repo, every panel that has computed at least once is stale or failing to refresh; never-computed panels do not count. The body carries no upstream error text"
           }
         },
-        "summary": "Readiness: 503 when every panel that has computed is stale"
+        "summary": "Readiness: 503 when every counted panel is stale"
       }
     },
     "/v1/diagnose": {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -387,28 +388,125 @@ func TestPanelCacheReady(t *testing.T) {
 	failing := &panelEntry{p: &panel.Panel{}, computedAt: now, lastErr: "401 bad credentials", lastTry: now}
 	warming := &panelEntry{}
 	warmFail := &panelEntry{lastErr: "403 rate limit exceeded", lastTry: now.Add(-time.Second)}
+	pin := func(e panelEntry) *panelEntry { e.configured = true; return &e }
+	configured := []string{"o/r"}
 	tests := []struct {
 		name    string
+		repos   []string
 		entries map[string]*panelEntry
 		ready   bool
 	}{
-		{"no panels requested", nil, true},
-		{"one fresh", map[string]*panelEntry{"a": fresh}, true},
-		{"warming", map[string]*panelEntry{"a": warming}, true},
-		{"fresh beside stale", map[string]*panelEntry{"a": fresh, "b": old, "c": failing}, true},
-		{"too old", map[string]*panelEntry{"a": old}, false},
-		{"last refresh failed", map[string]*panelEntry{"a": failing}, false},
-		{"first refresh failed only", map[string]*panelEntry{"a": warmFail}, true},
-		{"bogus repos only", map[string]*panelEntry{"a": warmFail, "b": warmFail}, true},
-		{"bogus repo beside stale", map[string]*panelEntry{"a": warmFail, "b": failing, "c": old}, false},
+		{"no panels requested", nil, nil, true},
+		{"one fresh", nil, map[string]*panelEntry{"a": fresh}, true},
+		{"warming", nil, map[string]*panelEntry{"a": warming}, true},
+		{"fresh beside stale", nil, map[string]*panelEntry{"a": fresh, "b": old, "c": failing}, true},
+		{"too old", nil, map[string]*panelEntry{"a": old}, false},
+		{"last refresh failed", nil, map[string]*panelEntry{"a": failing}, false},
+		{"first refresh failed only", nil, map[string]*panelEntry{"a": warmFail}, true},
+		{"bogus repos only", nil, map[string]*panelEntry{"a": warmFail, "b": warmFail}, true},
+		{"bogus repo beside stale", nil, map[string]*panelEntry{"a": warmFail, "b": failing, "c": old}, false},
+		{"configured warming", configured, map[string]*panelEntry{"a": pin(*warming)}, true},
+		{"configured fresh", configured, map[string]*panelEntry{"a": pin(*fresh)}, true},
+		{"configured first refresh failed", configured, map[string]*panelEntry{"a": pin(*warmFail)}, false},
+		{"configured first refresh failed beside fresh caller entry", configured, map[string]*panelEntry{"a": pin(*warmFail), "b": fresh}, false},
+		{"configured last refresh failed", configured, map[string]*panelEntry{"a": pin(*failing)}, false},
+		{"configured too old", configured, map[string]*panelEntry{"a": pin(*old)}, false},
+		{"configured fresh beside bogus repos", configured, map[string]*panelEntry{"a": pin(*fresh), "b": warmFail, "c": failing, "d": old}, true},
+		{"configured warming beside bogus repos", configured, map[string]*panelEntry{"a": pin(*warming), "b": warmFail, "c": old}, true},
+		{"configured entry not yet seeded", configured, map[string]*panelEntry{"b": warmFail, "c": failing}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &panelCache{interval: interval, entries: tt.entries}
+			c := &panelCache{interval: interval, entries: tt.entries, repos: tt.repos}
 			if ok := c.ready(); ok != tt.ready {
 				t.Fatalf("ready() = %v; want %v", ok, tt.ready)
 			}
 		})
+	}
+}
+
+// TestReadyzConfiguredRepo drives the real cache: the configured repo is
+// refreshed from startup with no caller, and only it decides /readyz.
+func TestReadyzConfiguredRepo(t *testing.T) {
+	const refresh = time.Hour
+	tests := []struct {
+		name      string
+		goodRepo  string
+		wantCode  int
+		wantCalls string
+	}{
+		{"first refresh fails on configured repo", "", http.StatusServiceUnavailable, "o/r"},
+		{"bogus caller repo fails beside a good configured repo", "o/r", http.StatusOK, "bogus/repo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls sync.Map
+			b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+				calls.Store(s.Repo, true)
+				if s.Repo == tt.goodRepo {
+					return panel.Panel{Repo: s.Repo}, nil
+				}
+				return panel.Panel{}, os.ErrPermission
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := New(b, WithPanelCache(ctx, refresh, "o/r"))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=bogus/repo", nil))
+			deadline := time.Now().Add(5 * time.Second)
+			var rec *httptest.ResponseRecorder
+			for {
+				rec = httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+				_, called := calls.Load(tt.wantCalls)
+				if (rec.Code == tt.wantCode && called) || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("code=%d body=%q, want %d", rec.Code, rec.Body.String(), tt.wantCode)
+			}
+			// Ready must hold once every refresh has settled, not only early.
+			time.Sleep(20 * time.Millisecond)
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+			if rec.Code != tt.wantCode {
+				t.Fatalf("after settling: code=%d, want %d", rec.Code, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestParseRepos(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{"", nil, false},
+		{"o/r", []string{"o/r"}, false},
+		{" o/r , a/b,", []string{"o/r", "a/b"}, false},
+		{"o/r,nope", nil, true},
+		{"../x", nil, true},
+	}
+	for _, tt := range tests {
+		got, err := ParseRepos(tt.in)
+		if (err != nil) != tt.wantErr || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("ParseRepos(%q) = %v, %v; want %v, err %v", tt.in, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+// TestConfiguredKeyMatchesPlainRequest keeps the pinned entry's key equal to
+// the key a plain /v1/panel?repo=REPO request computes, so such a request
+// shares the pinned entry instead of adding a second one.
+func TestConfiguredKeyMatchesPlainRequest(t *testing.T) {
+	src, err := sourceFrom(url.Values{"repo": {"o/r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := configuredKey("o/r"), panelKey(src, diagnose.Options{}); got != want {
+		t.Fatalf("configuredKey = %q; want %q", got, want)
 	}
 }
 

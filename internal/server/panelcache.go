@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -18,7 +19,9 @@ const (
 	// PanelRefreshEnv sets the background refresh interval as a Go duration.
 	PanelRefreshEnv = "BUZZSAW_PANEL_REFRESH"
 	// PanelCacheMaxEnv sets the maximum number of cached panel entries.
-	PanelCacheMaxEnv      = "BUZZSAW_PANEL_CACHE_MAX"
+	PanelCacheMaxEnv = "BUZZSAW_PANEL_CACHE_MAX"
+	// ServeRepoEnv lists the configured repos for serve, comma separated.
+	ServeRepoEnv          = "BUZZSAW_SERVE_REPO"
 	defaultPanelRefresh   = 10 * time.Minute
 	defaultPanelCacheMax  = 256
 	panelIdleTTL          = time.Hour
@@ -54,11 +57,34 @@ func PanelCacheMax() int {
 type Option func(**panelCache)
 
 // WithPanelCache makes /v1/panel serve the last computed result and refresh it
-// in the background every interval until ctx is cancelled.
-func WithPanelCache(ctx context.Context, interval time.Duration) Option {
+// in the background every interval until ctx is cancelled. Each of repos (the
+// configured repos, as OWNER/REPO) gets a pinned entry that refreshes from
+// startup, is never evicted, and is the only kind of entry /readyz counts.
+func WithPanelCache(ctx context.Context, interval time.Duration, repos ...string) Option {
 	return func(pc **panelCache) {
-		*pc = &panelCache{ctx: ctx, interval: interval, max: PanelCacheMax(), entries: map[string]*panelEntry{}}
+		*pc = &panelCache{ctx: ctx, interval: interval, max: PanelCacheMax(), entries: map[string]*panelEntry{}, repos: repos}
 	}
+}
+
+// ParseRepos splits a comma separated list of OWNER/REPO and validates each.
+func ParseRepos(list string) ([]string, error) {
+	var out []string
+	for _, r := range strings.Split(list, ",") {
+		if r = strings.TrimSpace(r); r == "" {
+			continue
+		}
+		if err := validateRepo(r); err != nil {
+			return nil, fmt.Errorf("%q: %w", r, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// configuredKey is the cache key a plain /v1/panel?repo=REPO request uses, so
+// such a request shares the pinned entry instead of adding another.
+func configuredKey(repo string) string {
+	return panelKey(app.Source{Repo: repo}, diagnose.Options{})
 }
 
 type panelEntry struct {
@@ -72,6 +98,7 @@ type panelEntry struct {
 	lastReq     time.Time
 	lastTry     time.Time
 	refreshing  bool
+	configured  bool
 }
 
 type panelCache struct {
@@ -80,7 +107,32 @@ type panelCache struct {
 	max      int
 	mu       sync.Mutex
 	entries  map[string]*panelEntry
+	repos    []string
 	ticking  bool
+}
+
+// seed pins an entry per configured repo and starts refreshing it, so a
+// first-refresh failure shows up in /readyz without any caller.
+func (c *panelCache) seed(b Backend) {
+	if len(c.repos) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.startTicking(b)
+	for _, r := range c.repos {
+		e := &panelEntry{src: app.Source{Repo: r}, configured: true, lastReq: time.Now()}
+		c.entries[configuredKey(r)] = e
+		c.start(b, e)
+	}
+}
+
+// startTicking must be called with c.mu held.
+func (c *panelCache) startTicking(b Backend) {
+	if !c.ticking {
+		c.ticking = true
+		go c.tick(b)
+	}
 }
 
 // get never blocks on GitHub: it returns the cached panel (or a warming
@@ -88,10 +140,7 @@ type panelCache struct {
 func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Options) panel.Panel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.ticking {
-		c.ticking = true
-		go c.tick(b)
-	}
+	c.startTicking(b)
 	e := c.entries[key]
 	if e == nil {
 		c.evict()
@@ -111,7 +160,7 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 // with it the /metrics exposition) without bound; requests keep an entry
 // alive, so eviction follows request recency, not insertion order. An entry
 // evicted mid-refresh is safe: its goroutine publishes to the detached entry
-// and never touches the map.
+// and never touches the map. Configured (pinned) entries are never evicted.
 func (c *panelCache) evict() {
 	if c.max <= 0 || len(c.entries) < c.max {
 		return
@@ -119,11 +168,16 @@ func (c *panelCache) evict() {
 	var oldestKey string
 	var oldest time.Time
 	for k, e := range c.entries {
+		if e.configured {
+			continue
+		}
 		if oldestKey == "" || e.lastReq.Before(oldest) {
 			oldestKey, oldest = k, e.lastReq
 		}
 	}
-	delete(c.entries, oldestKey)
+	if oldestKey != "" {
+		delete(c.entries, oldestKey)
+	}
 }
 
 // panelKey is the cache key for /v1/panel: the semantic panel identity (every
@@ -184,26 +238,34 @@ func (c *panelCache) stale(e *panelEntry) bool {
 	return time.Since(e.computedAt) > staleAfterIntervals*c.interval || e.lastErr != ""
 }
 
-// ready reports whether the cache can still serve current data. Only entries
-// that have computed at least once count: /v1/panel is unauthenticated, so a
-// caller can add entries for repos that never resolve, and those must not
-// flip readiness. It is true when no entry has ever computed (warming), or
-// when at least one entry is fresh or still warming without an error. It
-// reads local state only and never calls GitHub. The cost is that a token
-// that is bad from the first request reports ready until a panel succeeds.
+// ready reports whether the cache can still serve current data. It reads
+// local state only and never calls GitHub. /v1/panel is unauthenticated and
+// keys the cache on the caller's query, so a caller can add entries for repos
+// that never resolve; those must not flip readiness.
+//
+// With configured repos, only their pinned entries count: ready is true while
+// one of them is fresh or still warming without an error, so a first refresh
+// that fails (a token revoked or rate limited from the start) reports not
+// ready. Without configured repos, only entries that have computed at least
+// once count: ready is true when none has (warming), or when at least one
+// entry is fresh or still warming without an error.
 func (c *panelCache) ready() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	everOK := false
+	pinned := len(c.repos) > 0
+	counted := false
 	for _, e := range c.entries {
+		if pinned && !e.configured {
+			continue
+		}
 		if e.lastErr == "" && (e.p == nil || !c.stale(e)) {
 			return true
 		}
-		if e.p != nil {
-			everOK = true
+		if pinned || e.p != nil {
+			counted = true
 		}
 	}
-	return !everOK
+	return !counted
 }
 
 // start must be called with c.mu held.
@@ -256,7 +318,7 @@ func (c *panelCache) tick(b Backend) {
 		case <-t.C:
 			c.mu.Lock()
 			for k, e := range c.entries {
-				if time.Since(e.lastReq) > panelIdleTTL {
+				if !e.configured && time.Since(e.lastReq) > panelIdleTTL {
 					delete(c.entries, k)
 				} else if !e.refreshing {
 					c.start(b, e)

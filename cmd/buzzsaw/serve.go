@@ -21,6 +21,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	panelCacheMax := fs.Int("panel-cache-max", 0, "maximum cached panel entries, evicting the least recently requested (default 256, env "+server.PanelCacheMaxEnv+")")
 	fileIssues := fs.Bool("capacity-file-issues", false, "file and update the runner capacity issue in hive (default: dry run, env "+capacity.EnvFileIssues+")")
 	issueRepo := fs.String("capacity-issue-repo", "", "repository that receives the capacity issue (default "+capacity.DefaultIssueRepo+", env "+capacity.EnvIssueRepo+")")
+	repos := fs.String("repo", os.Getenv(server.ServeRepoEnv), "configured repositories as OWNER/REPO, comma separated: their panels refresh from startup and are the only ones /readyz counts (env "+server.ServeRepoEnv+")")
 	spec := fs.Bool("print-openapi", false, "print the OpenAPI document and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -33,6 +34,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 		stdout.Write(b)
 		return 0
+	}
+	configured, err := server.ParseRepos(*repos)
+	if err != nil {
+		fmt.Fprintln(stderr, "serve: --repo:", err)
+		return 2
 	}
 	if *fileIssues {
 		os.Setenv(capacity.EnvFileIssues, "true")
@@ -49,7 +55,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signalContext()
 	defer stop()
 	fmt.Fprintf(stdout, "buzzsaw serving on http://%s (GET /v1/measure, /v1/diagnose, /v1/panel, /v1/unstick, /v1/size, /openapi.json)\n", *addr)
-	if err := server.Serve(ctx, *addr, server.New(server.LiveBackend(*cacheDir, *noCache), server.WithPanelCache(ctx, server.PanelRefreshInterval()))); err != nil {
+	if err := server.Serve(ctx, *addr, server.New(server.LiveBackend(*cacheDir, *noCache), server.WithPanelCache(ctx, server.PanelRefreshInterval(), configured...))); err != nil {
 		fmt.Fprintln(stderr, "serve:", err)
 		return 1
 	}
