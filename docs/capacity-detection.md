@@ -52,7 +52,7 @@ Every capacity action and failure logs one line to the server's stderr (the stan
 - detector state that cannot be loaded or saved (guard state not persisting)
 - a failed live queue read (`live queue read failed, queue counts unknown: ...`), so `state: unknown` has a recorded cause
 
-`/metrics` exposes one bounded series per requested panel: `buzzsaw_capacity_state{repo}` with the panel `capacity.state` as a number: 0 `ok`, 1 `watching`, 2 `shortfall`, 3 `unknown`. The series is absent when the detector is disabled; `unknown` is a real value, not missing data.
+`/metrics` exposes one bounded series per requested repository: `buzzsaw_capacity_state{repo}` with the panel `capacity.state` as a number: 0 `ok`, 1 `watching`, 2 `shortfall`, 3 `unknown`. When several panels are cached for one repository (different windows or parameters), the most recently requested one is served, so no series appears twice. The series is absent when the detector is disabled; `unknown` is a real value, not missing data.
 
 ## Enable filing
 

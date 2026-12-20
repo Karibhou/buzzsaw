@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,15 +87,40 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 	return c.snapshot(e)
 }
 
-// panels returns every cached computed panel, for /metrics.
+// panelKey is the cache key for /v1/panel: the semantic panel identity (every
+// query parameter the endpoint reads), not the raw query string, so an
+// unknown or stray parameter cannot create a second cache entry, with a
+// second background refresh, for the same panel.
+func panelKey(src app.Source, opts diagnose.Options) string {
+	return strings.Join([]string{src.Repo, src.Branch, src.Since, src.Until,
+		strconv.Itoa(src.MaxPages), strconv.Itoa(opts.ReplayPRs), strconv.Itoa(opts.MinSamples)}, "\x00")
+}
+
+// panels returns at most one computed panel per repository, for /metrics.
+// The Prometheus text format rejects a scrape holding duplicate series, so
+// when the cache holds several panels for one repo (the same repo requested
+// with two different windows, say) only the most recently requested one is
+// served. Repositories are sorted so the exposition is stable across scrapes.
 func (c *panelCache) panels() []panel.Panel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var out []panel.Panel
+	win := map[string]*panelEntry{}
 	for _, e := range c.entries {
-		if e.p != nil {
-			out = append(out, *e.p)
+		if e.p == nil {
+			continue
 		}
+		if cur, ok := win[e.src.Repo]; !ok || e.lastReq.After(cur.lastReq) {
+			win[e.src.Repo] = e
+		}
+	}
+	repos := make([]string, 0, len(win))
+	for r := range win {
+		repos = append(repos, r)
+	}
+	sort.Strings(repos)
+	out := make([]panel.Panel, 0, len(repos))
+	for _, r := range repos {
+		out = append(out, *win[r].p)
 	}
 	return out
 }

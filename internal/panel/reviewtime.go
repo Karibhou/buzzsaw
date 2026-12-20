@@ -2,7 +2,6 @@ package panel
 
 import (
 	"fmt"
-	"io"
 	"sort"
 
 	"github.com/hivecommons/buzzsaw/internal/history"
@@ -115,44 +114,3 @@ func (p *Panel) HistoryValues() map[string]float64 {
 
 // WithHistory attaches the sparkline history.
 func (p *Panel) WithHistory(v history.View) { p.History = &v }
-
-// WriteMetrics writes the panel as Prometheus text. Review series appear only
-// when review time is known; nothing is written as 0 for unknown data. The
-// capacity state gauge appears when the detector is enabled and reports
-// unknown as a real value, not as missing data.
-func (p Panel) WriteMetrics(w io.Writer) {
-	repo := fmt.Sprintf("repo=%q", p.Repo)
-	seen := map[string]bool{}
-	gauge := func(name, help string, labels string, v float64) {
-		if !seen[name] {
-			seen[name] = true
-			fmt.Fprintf(w, "# HELP buzzsaw_%s %s\n# TYPE buzzsaw_%s gauge\n", name, help, name)
-		}
-		fmt.Fprintf(w, "buzzsaw_%s{%s%s} %g\n", name, repo, labels, v)
-	}
-	gauge("panel_merges_per_hr", "Merged PRs per hour in the window.", "", p.MergesPerHr)
-	if p.QueueSeconds != nil {
-		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.5"`, p.QueueSeconds.P50)
-		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.9"`, p.QueueSeconds.P90)
-	}
-	if c := p.Capacity; c != nil {
-		gauge("capacity_state", "Runner capacity detector state (0 ok, 1 watching, 2 shortfall, 3 unknown).", "", capacityStateValue(c.State))
-	}
-	r := p.ReviewTime
-	if r == nil {
-		return
-	}
-	for _, d := range []struct {
-		name string
-		d    reviewtime.Dist
-	}{{"review_wait_minutes", r.WaitMinutes}, {"review_throttled_minutes", r.ThrottledMinutes}, {"in_review_minutes", r.InReviewMinutes}} {
-		if d.d.N == 0 {
-			continue
-		}
-		gauge(d.name, "Reviewer time per head in minutes ("+r.Label+").", `,quantile="0.5"`, d.d.P50)
-		gauge(d.name, "Reviewer time per head in minutes ("+r.Label+").", `,quantile="0.9"`, d.d.P90)
-	}
-	if r.ThrottledShare != nil {
-		gauge("review_throttled_share", "Throttled share of review wait (0 to 1).", "", *r.ThrottledShare)
-	}
-}

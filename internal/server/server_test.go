@@ -18,6 +18,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
+	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
@@ -260,6 +261,119 @@ func TestPanelCacheDoesNotRetryFailedRefreshPerRequest(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("backend called %d times, want 1", got)
+	}
+}
+
+// TestMetricsExpositionValidAcrossPanels covers the /metrics handler end to
+// end: two cached repos plus one repo requested with two different windows
+// must still produce a scrape the Prometheus parser accepts, with one HELP
+// and TYPE line per metric family and one sample per label set.
+func TestMetricsExpositionValidAcrossPanels(t *testing.T) {
+	const earlyWindow, laterWindow = "2026-01-01", "2026-02-01"
+	share := 0.1
+	rt := reviewtime.Summary{Label: reviewtime.LabelMeasured,
+		WaitMinutes:      reviewtime.Dist{P50: 5, P90: 10, N: 10},
+		ThrottledMinutes: reviewtime.Dist{P50: 1, N: 10},
+		InReviewMinutes:  reviewtime.Dist{P50: 8, P90: 16, N: 10},
+		ThrottledShare:   &share}
+	var calls atomic.Int32
+	b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+		calls.Add(1)
+		p := panel.Panel{Repo: s.Repo, MergesPerHr: 3, ReviewTime: &rt}
+		if s.Since == laterWindow {
+			p.MergesPerHr = 7
+		}
+		return p, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	get := func(u string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s: code %d: %s", u, rec.Code, rec.Body)
+		}
+	}
+	metrics := func() string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+	waitCalls := func(want int32) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for calls.Load() < want && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := calls.Load(); got != want {
+			t.Fatalf("backend called %d times, want %d", got, want)
+		}
+	}
+	get("/v1/panel?repo=acme/widgets&since=" + earlyWindow)
+	get("/v1/panel?repo=acme/gadgets")
+	waitCalls(4) // quick plus full pass per entry
+	// A stray parameter names the same panel and must reuse the entry.
+	get("/v1/panel?repo=acme/widgets&since=" + earlyWindow + "&stray=1")
+	time.Sleep(100 * time.Millisecond)
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("stray parameter started a second refresh of the same panel: %d calls", got)
+	}
+	// A second window for the same repo is a distinct cached panel.
+	get("/v1/panel?repo=acme/widgets&since=" + laterWindow)
+	waitCalls(6)
+	deadline := time.Now().Add(5 * time.Second)
+	body := metrics()
+	for (!strings.Contains(body, `buzzsaw_panel_merges_per_hr{repo="acme/gadgets"}`) ||
+		!strings.Contains(body, `buzzsaw_panel_merges_per_hr{repo="acme/widgets"}`)) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		body = metrics()
+	}
+	if !strings.Contains(body, `buzzsaw_panel_merges_per_hr{repo="acme/gadgets"}`) ||
+		!strings.Contains(body, `buzzsaw_panel_merges_per_hr{repo="acme/widgets"}`) {
+		t.Fatalf("panels missing from /metrics:\n%s", body)
+	}
+	assertValidExposition(t, body)
+	if n := strings.Count(body, `buzzsaw_panel_merges_per_hr{repo="acme/widgets"}`); n != 1 {
+		t.Errorf("acme/widgets merges series appears %d times, want 1:\n%s", n, body)
+	}
+	if !strings.Contains(body, `buzzsaw_panel_merges_per_hr{repo="acme/widgets"} 7`) {
+		t.Errorf("most recently requested window not served:\n%s", body)
+	}
+}
+
+// assertValidExposition checks the two rules the Prometheus text format
+// enforces and /metrics must keep: exactly one HELP and one TYPE line per
+// metric family, and exactly one sample per metric and label set.
+func assertValidExposition(t *testing.T, body string) {
+	t.Helper()
+	families := map[string]int{}
+	series := map[string]int{}
+	for _, line := range strings.Split(body, "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			f := strings.Fields(line)
+			if len(f) >= 3 && (f[1] == "HELP" || f[1] == "TYPE") {
+				families[f[1]+" "+f[2]]++
+			}
+			continue
+		}
+		if i := strings.LastIndex(line, " "); i > 0 {
+			series[line[:i]]++
+		}
+	}
+	for k, n := range families {
+		if n != 1 {
+			t.Errorf("family header %q appears %d times, want 1", k, n)
+		}
+	}
+	for k, n := range series {
+		if n != 1 {
+			t.Errorf("series %q appears %d times, want 1", k, n)
+		}
 	}
 }
 

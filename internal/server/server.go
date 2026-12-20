@@ -92,8 +92,9 @@ func New(b Backend, opts ...Option) http.Handler {
 		if pc == nil {
 			return
 		}
+		mw := panel.NewMetricsWriter(w)
 		for _, p := range pc.panels() {
-			p.WriteMetrics(w)
+			mw.WritePanel(p)
 		}
 	})
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
@@ -167,7 +168,7 @@ func New(b Backend, opts ...Option) http.Handler {
 			return
 		}
 		if pc != nil {
-			respond(w, pc.get(b, q.Encode(), src, opts), nil)
+			respond(w, pc.get(b, panelKey(src, opts), src, opts), nil)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
