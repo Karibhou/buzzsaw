@@ -18,6 +18,11 @@ type Snapshot struct {
 	BatchTarget int
 	OldestWait  time.Duration
 
+	// SinceLastTickSuccess is the time since the last tick that returned no
+	// error (since the queue started when none has). It grows while every
+	// tick fails, so a stuck queue is distinguishable from an idle one.
+	SinceLastTickSuccess time.Duration
+
 	// Review readiness (zero without a review gate). ReviewPending and
 	// ReviewThrottled count admitted PRs kept out of batches for want of
 	// reviews on their current head. ReviewOrder lists them closest to merge
@@ -43,6 +48,7 @@ func (q *Queue) Snapshot() Snapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	s := Snapshot{Stats: q.stats, InFlight: len(q.pipeline) + len(q.diag), Queued: q.queued, Held: q.held, BatchTarget: q.batchTarget()}
+	s.SinceLastTickSuccess = q.health.sinceOK(q.cfg.Now())
 	if !q.oldest.IsZero() {
 		s.OldestWait = q.cfg.Now().Sub(q.oldest)
 	}
@@ -95,6 +101,8 @@ var families = []family{
 	{"review_throttled", "gauge", "Admitted PRs waiting for reviews that cannot be dispatched (reviewer headroom below the floor).", func(s Snapshot) float64 { return float64(s.ReviewThrottled) }},
 	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
+	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
+	{"last_tick_success_seconds", "gauge", lastTickSuccessHelp, func(s Snapshot) float64 { return s.SinceLastTickSuccess.Seconds() }},
 }
 
 // labelled is one snapshot with the lane it came from; an empty lane means a

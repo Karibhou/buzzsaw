@@ -97,6 +97,7 @@ type Stats struct {
 	ReviewWaits      int           // PRs whose review wait ended (head became review ready)
 	ReviewWaitTotal  time.Duration // sum of those waits
 	ReviewGateErrors int           // ticks where the review gate could not be read
+	TickErrors       int           // ticks that returned an error (forge, auth or network failure)
 }
 
 // reviewWait tracks how long one head has waited for its reviews.
@@ -159,6 +160,7 @@ type Queue struct {
 	seen     map[int]time.Time
 	seq      int
 	stats    Stats
+	health   tickHealth // tick outcomes for metrics
 	waits    map[int]reviewWait
 	rv       reviewView
 }
@@ -196,7 +198,7 @@ func New(f forge.Forge, cfg Config) *Queue {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
 	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize,
-		suspect: map[int]bool{}, badHead: map[int]string{}}
+		suspect: map[int]bool{}, badHead: map[int]string{}, health: tickHealth{start: cfg.Now()}}
 }
 
 // Stats returns the counters.
@@ -206,9 +208,17 @@ func (q *Queue) Stats() Stats { return q.Snapshot().Stats }
 func (q *Queue) InFlight() int { return q.Snapshot().InFlight }
 
 // Tick runs one reconcile pass. Call it on every wake-up and on a timer.
+// Its outcome feeds Stats.TickErrors and Snapshot.SinceLastTickSuccess.
 func (q *Queue) Tick(ctx context.Context) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	err := q.tick(ctx)
+	q.health.record(ctx, err, q.cfg.Now())
+	q.stats.TickErrors = q.health.errors
+	return err
+}
+
+func (q *Queue) tick(ctx context.Context) error {
 	if err := q.cleanOrphans(ctx); err != nil {
 		return err
 	}

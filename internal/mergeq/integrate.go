@@ -54,6 +54,7 @@ type Integrator struct {
 	single bool
 	bad    map[string]string // lane name to the tip that failed alone
 	stats  IntegratorStats
+	health tickHealth
 }
 
 // NewIntegrator returns an integration lane for the given lanes.
@@ -73,7 +74,7 @@ func NewIntegrator(f forge.Forge, lanes []Lane, cfg IntegratorConfig) (*Integrat
 	if cfg.RunID == "" {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
-	return &Integrator{f: f, cfg: cfg, lanes: lanes, bad: map[string]string{}}, nil
+	return &Integrator{f: f, cfg: cfg, lanes: lanes, bad: map[string]string{}, health: tickHealth{start: cfg.Now()}}, nil
 }
 
 // Stats returns the counters.
@@ -89,6 +90,12 @@ func (g *Integrator) Stats() IntegratorStats {
 func (g *Integrator) Tick(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	err := g.tick(ctx)
+	g.health.record(ctx, err, g.cfg.Now())
+	return err
+}
+
+func (g *Integrator) tick(ctx context.Context) error {
 	if g.cur != nil {
 		return g.check(ctx)
 	}

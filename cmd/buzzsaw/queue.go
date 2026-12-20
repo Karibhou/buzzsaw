@@ -44,7 +44,15 @@ const (
 	defaultCacheTTL      = 20 * time.Second
 	variantFields        = 3
 	metricsHeaderTimeout = 5 * time.Second
+	// metricsRetryMin and metricsRetryMax bound the backoff between attempts
+	// to bind the metrics listener when it fails (for example, port in use).
+	metricsRetryMin = time.Second
+	metricsRetryMax = time.Minute
 )
+
+// newLogger timestamps lines written to stderr, matching the forge adapter's
+// log.Printf output.
+func newLogger(stderr io.Writer) *log.Logger { return log.New(stderr, "", log.LstdFlags) }
 
 func runQueue(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -250,7 +258,9 @@ func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (merg
 }
 
 // serveMetrics exposes the queue's counters until ctx ends; write renders the
-// exposition, for one queue or one endpoint shared by lanes.
+// exposition, for one queue or one endpoint shared by lanes. A listener that
+// fails to bind is retried with backoff rather than dropped, so the queue never
+// runs on unobserved for the rest of the run.
 func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stderr io.Writer) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
@@ -263,8 +273,20 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 		_ = srv.Close()
 	}()
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(stderr, "metrics:", err)
+		logger := newLogger(stderr)
+		backoff := metricsRetryMin
+		for {
+			err := srv.ListenAndServe()
+			if err == nil || errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
+				return
+			}
+			logger.Printf("metrics: %v; retrying in %s", err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, metricsRetryMax)
 		}
 	}()
 }
@@ -338,12 +360,14 @@ func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
 	return &lockedWriter{w: f}, func() { f.Close() }, nil
 }
 
-// loop ticks q until ctx ends. Transient errors are logged and retried.
+// loop ticks q until ctx ends. Transient errors are logged with a timestamp,
+// counted in the queue's tick_errors_total, and retried.
 func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
+	logger := newLogger(stderr)
 	nextStats := time.Time{}
 	for {
 		if err := q.Tick(ctx); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "%s tick: %v\n", rec.Variant, err)
+			logger.Printf("%s tick: %v", rec.Variant, err)
 		}
 		if now := time.Now(); !now.Before(nextStats) {
 			s := q.Stats()
@@ -361,11 +385,13 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 }
 
 // integrateLoop ticks the integration lane until ctx ends. Transient errors
-// are logged and retried.
+// are logged with a timestamp, counted in integrate_tick_errors_total, and
+// retried.
 func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration, stderr io.Writer) {
+	logger := newLogger(stderr)
 	for {
 		if err := g.Tick(ctx); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "integrate tick: %v\n", err)
+			logger.Printf("integrate tick: %v", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -430,6 +456,17 @@ func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg merg
 	return p, wg.Wait, nil
 }
 
+// lanesExposition renders every lane and, when g is set, the integration
+// lane's tick health on one endpoint.
+func lanesExposition(p *mergeq.Partitioned, g *mergeq.Integrator) func(io.Writer) {
+	return func(w io.Writer) {
+		p.WritePrometheus(w)
+		if g != nil {
+			g.Snapshot().WritePrometheus(w)
+		}
+	}
+}
+
 func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("queue run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -481,16 +518,19 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "queue run:", err)
 			return 2
 		}
-		if qf.metricsAddr != "" {
-			serveMetrics(ctx, qf.metricsAddr, p.WritePrometheus, stderr)
-		}
+		var g *mergeq.Integrator
 		if qf.integrate {
 			rec := obs.NewRecorder(f, w, "integrate")
-			g, err := mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
+			g, err = mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
 			if err != nil {
 				fmt.Fprintln(stderr, "queue run:", err)
 				return 2
 			}
+		}
+		if qf.metricsAddr != "" {
+			serveMetrics(ctx, qf.metricsAddr, lanesExposition(p, g), stderr)
+		}
+		if g != nil {
 			go integrateLoop(ctx, g, qf.poll, stderr)
 		}
 		wait()
