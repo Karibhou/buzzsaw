@@ -16,8 +16,11 @@ import (
 
 const (
 	// PanelRefreshEnv sets the background refresh interval as a Go duration.
-	PanelRefreshEnv       = "BUZZSAW_PANEL_REFRESH"
+	PanelRefreshEnv = "BUZZSAW_PANEL_REFRESH"
+	// PanelCacheMaxEnv sets the maximum number of cached panel entries.
+	PanelCacheMaxEnv      = "BUZZSAW_PANEL_CACHE_MAX"
 	defaultPanelRefresh   = 10 * time.Minute
+	defaultPanelCacheMax  = 256
 	panelIdleTTL          = time.Hour
 	panelRefreshTimeout   = 30 * time.Minute
 	staleAfterIntervals   = 2
@@ -35,6 +38,18 @@ func PanelRefreshInterval() time.Duration {
 	return defaultPanelRefresh
 }
 
+// PanelCacheMax reads the entry cap from the environment. /v1/panel is
+// unauthenticated, so the cache bounds how many distinct panels one caller
+// can keep resident; the default is an estimate with headroom for a dashboard
+// polling several repos with several windows each.
+func PanelCacheMax() int {
+	max := defaultPanelCacheMax
+	if n, err := strconv.Atoi(os.Getenv(PanelCacheMaxEnv)); err == nil && n > 0 {
+		max = n
+	}
+	return max
+}
+
 // Option customises New.
 type Option func(**panelCache)
 
@@ -42,7 +57,7 @@ type Option func(**panelCache)
 // in the background every interval until ctx is cancelled.
 func WithPanelCache(ctx context.Context, interval time.Duration) Option {
 	return func(pc **panelCache) {
-		*pc = &panelCache{ctx: ctx, interval: interval, entries: map[string]*panelEntry{}}
+		*pc = &panelCache{ctx: ctx, interval: interval, max: PanelCacheMax(), entries: map[string]*panelEntry{}}
 	}
 }
 
@@ -62,6 +77,7 @@ type panelEntry struct {
 type panelCache struct {
 	ctx      context.Context
 	interval time.Duration
+	max      int
 	mu       sync.Mutex
 	entries  map[string]*panelEntry
 	ticking  bool
@@ -78,6 +94,7 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 	}
 	e := c.entries[key]
 	if e == nil {
+		c.evict()
 		e = &panelEntry{src: src, opts: opts}
 		c.entries[key] = e
 	}
@@ -86,6 +103,27 @@ func (c *panelCache) get(b Backend, key string, src app.Source, opts diagnose.Op
 		c.start(b, e)
 	}
 	return c.snapshot(e)
+}
+
+// evict must be called with c.mu held before inserting a new entry. It
+// removes the least recently requested entry once the cache is at cap, so a
+// caller requesting unlimited distinct repos cannot grow the entry map (and
+// with it the /metrics exposition) without bound; requests keep an entry
+// alive, so eviction follows request recency, not insertion order. An entry
+// evicted mid-refresh is safe: its goroutine publishes to the detached entry
+// and never touches the map.
+func (c *panelCache) evict() {
+	if c.max <= 0 || len(c.entries) < c.max {
+		return
+	}
+	var oldestKey string
+	var oldest time.Time
+	for k, e := range c.entries {
+		if oldestKey == "" || e.lastReq.Before(oldest) {
+			oldestKey, oldest = k, e.lastReq
+		}
+	}
+	delete(c.entries, oldestKey)
 }
 
 // panelKey is the cache key for /v1/panel: the semantic panel identity (every

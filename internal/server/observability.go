@@ -73,16 +73,22 @@ type repoHealth struct {
 	success time.Time
 }
 
-// writeHealth emits per-repo refresh error counts, panel state
-// (0 warming, 1 fresh, 2 stale) and seconds since the last good refresh.
-// Entries are keyed by full query, so several can share a repo: they are
-// aggregated so each series is emitted once.
+// writeHealth emits the cache entry count and per-repo refresh error counts,
+// panel state (0 warming, 1 fresh, 2 stale) and seconds since the last good
+// refresh. Entries are keyed by full query, so several can share a repo: they
+// are aggregated so each series is emitted once. /v1/panel is unauthenticated
+// and repoPattern accepts unlimited distinct strings, so only entries that
+// have computed at least once (the same guard panels uses) add series: a repo
+// that never resolves must not grow the exposition.
 func (c *panelCache) writeHealth(w io.Writer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	byRepo := map[string]*repoHealth{}
 	repos := []string{}
 	for _, e := range c.entries {
+		if e.p == nil {
+			continue
+		}
 		h := byRepo[e.src.Repo]
 		if h == nil {
 			h = &repoHealth{state: 1}
@@ -100,11 +106,16 @@ func (c *panelCache) writeHealth(w io.Writer) {
 		if v == 2 || (v == 0 && h.state == 1) {
 			h.state = v
 		}
-		if e.p != nil && e.computedAt.After(h.success) {
+		if e.computedAt.After(h.success) {
 			h.success = e.computedAt
 		}
 	}
 	sort.Strings(repos)
+	// The entry count includes panels that never computed, so an operator can
+	// see the cap being hit by junk requests.
+	fmt.Fprintln(w, "# HELP buzzsaw_panel_cache_entries Panel cache entries held.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_panel_cache_entries gauge")
+	fmt.Fprintf(w, "buzzsaw_panel_cache_entries %d\n", len(c.entries))
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_refresh_errors_total Failed panel refreshes.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_errors_total counter")
 	for _, r := range repos {
