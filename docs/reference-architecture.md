@@ -63,7 +63,7 @@ Replicas, ports and storage are the reference design (estimate) unless a label s
 |---|---|---|
 | Target merges per hour | 28.5 average, 86 peak | target |
 | Merges per hour per lane | at most 150 clean (estimate); about 35 measured with 3 percent bad | estimate; measured, emulated |
-| Measured at peak | 71 per hour during load with 2 lanes (below target) | measured, emulated |
+| Measured at peak | 71 per hour during load with 2 lanes (below target); 86.8 per hour sustained for 23.9 hours with real CI on 1 lane (at target) | measured, emulated; measured, real |
 | Queue | 1 to 2 lanes, B6 D5 (`250k` preset) | 2 lanes: measured, emulated |
 | Forge and DB | One Forgejo and one PostgreSQL. Tested sizes were 12 CPU forge and 8 CPU database; at this rate a quarter of that should suffice | tested size: measured, emulated; smaller size: estimate |
 | Runners | 138 concurrent runners on about 69 nodes (2 runners per node) | estimate |
@@ -329,6 +329,7 @@ All runs: 3% bad PRs, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-bui
 | Tier | Target peak/hr | Run | Offered/hr | Landed/hr during load | Landed/hr sustained | Verdict | Label | Notes and source |
 |---|---|---|---|---|---|---|---|---|
 | 250k | 86 | 1 lane, SQLite, 215 min | 83 to 95 | 72.6 (66 to 77) | not drained | below target | measured, emulated | 54 good PRs unlanded at the end; `docs/results.md` |
+| 250k | 86 | 1 lane, Postgres, 23.9 h, Forgejo Actions runners (4 pods, capacity 30), 120 s build, 1 seed | 86 | 86.8 over the whole window | 86.8 (nothing to drain: 1 to 2 in flight at every checkpoint) | at target | measured, real | 2,071 of the offered PRs landed in 23.87 h (86.8/hr), every hour between 58 and 108 (Poisson arrival noise, no degradation), first merge 3m53s after load start, 24 bad PRs ejected, 0 bad merges, 0 errors in driver and queue logs. The driver pod's 24 h lifetime expired 8 min before the gen window closed, so the harness wrote no result file; numbers are reconstructed from the testbed forge's own main-branch commit history (authoritative for what landed). `test/load/results/p1-250k-24h-s70.json` |
 | 250k | 86 | 2 lanes, 120 min | 91, 92, 77 | 77, 70, 67 | 91, 81, 79 (not drained) | below target | measured, emulated | landed 160, 159, 137 of 180, 179, 150 good (89 to 91 percent) 16 min into the drain, then the cluster replaced the forge pod (no volume, repositories lost); `r86-pg-l2-s*.json` |
 | 1M | 342 | 4 lanes, SQLite, 90 min | 342 | 159, 219, 183 | 185, 259, 216 (not drained) | below target | measured, emulated | `docs/results.md` |
 | 1M | 342 | 8 lanes, 90 min load, 40 min drain | 369, 366, 350 | 215, 226, 244 | 244, 258, 284 (not drained) | below target | measured, emulated | landed 526, 516, 504 of 536, 538, 510 good, 10, 22, 6 unlanded, 0 API errors; `r342-pg-l8-s*.json` |
@@ -349,7 +350,7 @@ All runs: 3% bad PRs, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-bui
 ## Not proven
 
 - Any run on GitHub Actions or Tekton.
-- Any real 12 minute build; the real run used a 2 minute job (clone plus sleep) and one seed.
+- Any real 12 minute build; the real runs used a 2 minute job (clone plus sleep). The 250k peak has one seed at 24 hours; the 1M and 5M real runs are short and single-seed.
 - The sharded forge at 1,712 per hour, so the 5M tier.
 - The integration lane at any tier.
 - Runner counts, node counts, forge sizes below the tested ones, and cost are estimates.
