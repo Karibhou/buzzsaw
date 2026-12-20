@@ -27,6 +27,11 @@ const (
 	readTimeout    = 10 * time.Second
 	writeTimeout   = 10 * time.Minute
 	requestTimeout = 9 * time.Minute
+	// maxPagesCap bounds the client-controlled max_pages parameter. The API
+	// is unauthenticated and every page is a GitHub API call on the server
+	// token, so an unbounded value lets one request pin the request timeout
+	// and drain the shared rate limit. Twice the adapter default of 50.
+	maxPagesCap = 100
 )
 
 // repoPattern limits repo to two GitHub path segments before it reaches an adapter.
@@ -221,8 +226,13 @@ func sourceFrom(q url.Values) (app.Source, error) {
 		return s, err
 	}
 	var err error
-	s.MaxPages, err = intParam(q, "max_pages")
-	return s, err
+	if s.MaxPages, err = intParam(q, "max_pages"); err != nil {
+		return s, err
+	}
+	if s.MaxPages > maxPagesCap {
+		return s, fmt.Errorf("max_pages must be at most %d", maxPagesCap)
+	}
+	return s, nil
 }
 
 func validateRepo(repo string) error {

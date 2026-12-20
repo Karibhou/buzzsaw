@@ -10,10 +10,12 @@
         }
       },
       "max_pages": {
+        "description": "Run-list pages of 100 to read; capped at 100 because the API is unauthenticated and each page spends GitHub rate limit",
         "in": "query",
         "name": "max_pages",
         "schema": {
           "default": 50,
+          "maximum": 100,
           "type": "integer"
         }
       },

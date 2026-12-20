@@ -128,7 +128,7 @@
       "since": {"name": "since", "in": "query", "schema": {"type": "string"}, "description": "YYYY-MM-DD or RFC3339; default until minus 24h"},
       "until": {"name": "until", "in": "query", "schema": {"type": "string"}, "description": "YYYY-MM-DD or RFC3339; default now"},
       "branch": {"name": "branch", "in": "query", "schema": {"type": "string"}, "description": "Only PRs targeting this base branch"},
-      "max_pages": {"name": "max_pages", "in": "query", "schema": {"type": "integer", "default": 50}}
+      "max_pages": {"name": "max_pages", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 100}, "description": "Run-list pages of 100 to read; capped at 100 because the API is unauthenticated and each page spends GitHub rate limit"}
     },
     "responses": {
       "Error": {"description": "Error", "content": {"application/json": {"schema": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}}}}}
