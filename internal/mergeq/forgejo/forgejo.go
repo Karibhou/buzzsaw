@@ -50,6 +50,12 @@ const (
 	scratchPrefix    = "buzzsaw/scratch/"
 	failedColor      = "#e11d21"
 	shaDisplayLen    = 12
+	// attempts (each a full mergeRetries budget) in which the host may refuse
+	// a merge with 405 while reporting the pull request mergeable, before the
+	// refusal is read as final. Forgejo also answers 405 for refusals that are
+	// not about mergeability (branch protection, required approvals), which
+	// no amount of waiting clears.
+	refusedMergeableRounds = 3
 )
 
 // Config selects the repository. BaseURL is the API root, for example
@@ -91,6 +97,11 @@ type Forge struct {
 
 	gitMu  sync.Mutex
 	gitDir string
+
+	// refusedMu guards refused: per scratch branch, the consecutive attempts
+	// whose 405 came with a mergeable verdict (see refusedMergeableRounds).
+	refusedMu sync.Mutex
+	refused   map[string]int
 }
 
 type counters struct{ retries, exhausted, unnumbered, reused atomic.Int64 }
@@ -356,6 +367,45 @@ func (f *Forge) backoff(ctx context.Context, attempt int) error {
 // shortSHA shortens a commit id for logs, branch names and errors.
 func shortSHA(sha string) string { return sha[:min(len(sha), shaDisplayLen)] }
 
+// errMergeChecking wraps a merge refusal whose cause the host has not computed
+// yet. A caller must not read it as a conflict or a moved base: the queue
+// retries the merge on a later tick instead of ejecting a PR or dropping its
+// pipeline.
+var errMergeChecking = errors.New("forgejo: mergeability is still being computed")
+
+// pullMergeable reads the host's own mergeability verdict for an open pull
+// request. known is false while the host is still computing (the field is
+// null) and when the read fails; a caller must not read that as a conflict.
+func (f *Forge) pullMergeable(ctx context.Context, number int) (mergeable, known bool) {
+	var pr struct {
+		Mergeable *bool `json:"mergeable"`
+	}
+	if err := f.get(ctx, fmt.Sprintf("/pulls/%d", number), &pr); err != nil || pr.Mergeable == nil {
+		return false, false
+	}
+	return *pr.Mergeable, true
+}
+
+// refusedAgain counts one more attempt whose 405 came with a mergeable
+// verdict on scratch, and reports whether it is still within
+// refusedMergeableRounds.
+func (f *Forge) refusedAgain(scratch string) bool {
+	f.refusedMu.Lock()
+	defer f.refusedMu.Unlock()
+	if f.refused == nil {
+		f.refused = map[string]int{}
+	}
+	f.refused[scratch]++
+	return f.refused[scratch] <= refusedMergeableRounds
+}
+
+// clearRefused forgets the refusals counted on scratch.
+func (f *Forge) clearRefused(scratch string) {
+	f.refusedMu.Lock()
+	defer f.refusedMu.Unlock()
+	delete(f.refused, scratch)
+}
+
 // mergeScratch lands commit sha into target through a scratch branch and PR.
 // It returns the host status of the merge call: 0 on success.
 //
@@ -394,11 +444,28 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 			}
 		}
 		if err == nil {
+			f.clearRefused(scratch)
 			keepScratch = false // merged: the branch is only clutter now
 			return st, nil
 		}
 		if st == http.StatusMethodNotAllowed && attempt >= mergeRetries {
-			keepScratch = false // still unmergeable after the host's check: closing the pull request is the cleanup
+			// 405 is what the host answers while it is still computing
+			// mergeability as well as after it computed a conflict (#109), so
+			// only the pull request's own verdict decides. Under the
+			// integration lane's load the checks outlived this retry budget on
+			// the testbed, and reading them as conflicts ejected good PRs
+			// while reading their landings as moved bases rebuilt whole
+			// pipelines (#14). An unknown verdict keeps the scratch branch
+			// and pull request for the next attempt. A mergeable verdict
+			// with a 405 is retried only refusedMergeableRounds times: the
+			// host also refuses with 405 for reasons waiting does not clear.
+			mergeable, known := f.pullMergeable(ctx, number)
+			if !known || (mergeable && f.refusedAgain(scratch)) {
+				return st, fmt.Errorf("%w: scratch pull request #%d (%s -> %s) answered %d after %d attempts: %w",
+					errMergeChecking, number, scratch, target, st, attempt+1, err)
+			}
+			f.clearRefused(scratch)
+			keepScratch = false // the host's refusal is final: closing the pull request is the cleanup
 			return st, err
 		}
 		// 405 is also what the host answers while it is still computing
@@ -454,6 +521,16 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 	}
 	for _, m := range members {
 		st, err := f.mergeMember(ctx, name, m)
+		if errors.Is(err, errMergeChecking) {
+			// Not a conflict: the host has not answered yet. Abandon this
+			// attempt and let the queue retry with the PR still admitted.
+			// The queue names every attempt's temp ref afresh, so this one
+			// is not reused: deleting it closes its scratch pull requests,
+			// and the next attempt merges every member again into a new
+			// temp ref (the scratch branches are kept and reused).
+			_ = f.DeleteRef(ctx, name)
+			return "", err
+		}
 		switch {
 		case st == http.StatusMethodNotAllowed || st == http.StatusConflict:
 			_ = f.DeleteRef(ctx, name)
@@ -504,6 +581,9 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 
 func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	st, err := f.mergeScratch(ctx, base, sha, "fast-forward-only", "Land queue batch")
+	if errors.Is(err, errMergeChecking) {
+		return err // not a moved base: the queue keeps the batch and retries with the same scratch pull request
+	}
 	if st == http.StatusMethodNotAllowed || st == http.StatusConflict || divergedFastForward(err) {
 		return forge.ErrBaseMoved
 	}

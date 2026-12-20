@@ -76,6 +76,20 @@ func (f *Forge) MergeInto(name, head string) (sha string, ok bool) {
 	return next, true
 }
 
+// CanMerge reports whether head would merge into the ref without a conflict,
+// without moving the ref. It answers what a host's computed mergeability
+// verdict would say.
+func (f *Forge) CanMerge(name, head string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tip, ok := f.refs[name]
+	if !ok {
+		return false
+	}
+	_, ok = f.merge(tip, head)
+	return ok
+}
+
 // StatusOf is RefStatus without the ref-name check.
 func (f *Forge) StatusOf(sha string) forge.Status {
 	f.mu.Lock()
