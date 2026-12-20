@@ -168,6 +168,12 @@ PRs must target the lane branch they route to. Lane runs share one event log (th
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-isolate-failures` (a red batch's members leave the pool and are bisected by isolation builds on the base tip while the pool keeps landing; `-bisect-fanout` default 2, `-max-bisect-builds` caps isolation builds per red batch, `-isolation-slots` caps concurrent isolation builds; a PR that is red alone is ejected and its head SHA remembered so it is not re-batched), `-metrics-addr` (Prometheus text at `/metrics`).
+Tick health: `buzzsaw_queue_tick_errors_total` counts reconcile ticks that returned an error (forge, auth or network
+failure) and `buzzsaw_queue_last_tick_success_seconds` is the measured time since the last tick that returned none (since
+start when none has), both per lane. With `-integrate` the endpoint also carries `buzzsaw_queue_integrate_tick_errors_total`
+and `buzzsaw_queue_integrate_last_tick_success_seconds`. An idle queue keeps the gauge near the poll interval; a stuck one
+(for example a revoked App token) grows it without bound, so alert on it. Tick errors are also logged to stderr with a
+timestamp, and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
 (fake and GitHub) has leftovers from a crashed run deleted. Forgejo, Gitea and GitLab do not list refs yet, so an
