@@ -69,6 +69,13 @@ const (
 // the queue lands PRs.
 var DefaultAllow = []string{ActAdmit, ActReadmit, ActRerunFailed, ActUpdateBranch, ActComment, ActPark}
 
+// Report.ReviewGate values.
+const (
+	ReviewGateNone  = "none"
+	ReviewGateOK    = "ok"
+	ReviewGateError = "error"
+)
+
 // ErrKilled means the kill switch is engaged.
 var ErrKilled = errors.New("loop: kill switch engaged, no action taken")
 
@@ -112,7 +119,8 @@ type Config struct {
 	Now   func() time.Time
 	// Review, when set, tells the loop which heads have reviews done or in
 	// flight, so it does not push a branch update that would supersede them.
-	// A read failure is ignored: the loop then acts as it does without a gate.
+	// A read failure fails open, as without a gate, but is recorded in the
+	// report as ReviewGate "error" with the cause in ReviewGateError.
 	Review review.Gate
 }
 
@@ -203,6 +211,10 @@ type Report struct {
 	Summary       Summary               `json:"summary"`
 	Budget        unstick.Budget        `json:"budget"`
 	Applied       []unstick.ApplyResult `json:"applied,omitempty"`
+	// ReviewGate is "none" without a gate, "ok" when it was read, and "error"
+	// when it was configured but unreadable (the loop then failed open).
+	ReviewGate      string `json:"review_gate"`
+	ReviewGateError string `json:"review_gate_error,omitempty"`
 
 	recs map[int]unstick.Recommendation
 }
@@ -252,9 +264,13 @@ func Collect(ctx context.Context, h Host, cfg Config, st *State) (Report, error)
 		labels[p.Number] = p.Labels
 	}
 	d := decider{cfg: cfg, st: st, now: cfg.Now()}
+	rep.ReviewGate = ReviewGateNone
 	if cfg.Review != nil {
 		if r, rerr := cfg.Review.Report(ctx); rerr == nil {
 			d.review = &r
+			rep.ReviewGate = ReviewGateOK
+		} else {
+			rep.ReviewGate, rep.ReviewGateError = ReviewGateError, rerr.Error()
 		}
 	}
 	for _, r := range ur.Recommendations {

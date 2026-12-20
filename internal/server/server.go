@@ -91,6 +91,8 @@ func New(b Backend, opts ...Option) http.Handler {
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		st.write(w)
+		uc.write(w, "unstick")
+		lc.write(w, "loop")
 		if pc == nil {
 			return
 		}

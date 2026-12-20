@@ -165,7 +165,8 @@
         "type": "object",
         "properties": {
           "schema_version": {"type": "string"}, "repo": {"type": "string"}, "profile": {"type": "string"}, "forge": {"type": "string"},
-          "mode": {"type": "string", "enum": ["dry-run", "apply"]}, "killed": {"type": "boolean"}, "generated_at": {"type": "string", "format": "date-time"},
+          "mode": {"type": "string", "enum": ["dry-run", "apply"]}, "killed": {"type": "boolean"},
+          "review_gate": {"type": "string", "enum": ["none", "ok", "error"], "description": "none without a review gate, ok when it was read, error when configured but unreadable (the loop failed open)"}, "review_gate_error": {"type": "string"}, "generated_at": {"type": "string", "format": "date-time"},
           "base": {"type": "object", "properties": {"branch": {"type": "string"}, "sha": {"type": "string"}}},
           "ledger": {"type": "array", "description": "Append-only record of applied rerun-failed and update-branch actions", "items": {"type": "object", "properties": {
             "pr": {"type": "integer"}, "action": {"type": "string", "enum": ["rerun-failed", "update-branch"]}, "head": {"type": "string"}, "at": {"type": "string", "format": "date-time"}}}},

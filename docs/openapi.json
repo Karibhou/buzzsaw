@@ -813,6 +813,18 @@
           "repo": {
             "type": "string"
           },
+          "review_gate": {
+            "description": "none without a review gate, ok when it was read, error when configured but unreadable (the loop failed open)",
+            "enum": [
+              "none",
+              "ok",
+              "error"
+            ],
+            "type": "string"
+          },
+          "review_gate_error": {
+            "type": "string"
+          },
           "routes": {
             "items": {
               "properties": {

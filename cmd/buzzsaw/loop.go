@@ -101,6 +101,9 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "loop:", err)
 			return 1
 		}
+		if *apply && rep.ReviewGate == bzloop.ReviewGateError {
+			newLogger(stderr).Printf("loop: review gate unreadable, branch updates are not held: %s", rep.ReviewGateError)
+		}
 		more := len(rep.Plan.Steps) > 1
 		var aerr error
 		if *apply {

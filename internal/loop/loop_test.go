@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -352,6 +353,43 @@ func TestBranchUpdateHeldWhileReviewed(t *testing.T) {
 			d.touch(&rt, rec, d.st.pr(1))
 			if rt.Action != tc.wantAct {
 				t.Fatalf("action %s (%s), want %s", rt.Action, rt.Reason, tc.wantAct)
+			}
+		})
+	}
+}
+
+type fakeGate struct {
+	rep review.Report
+	err error
+}
+
+func (g fakeGate) Report(context.Context) (review.Report, error) { return g.rep, g.err }
+
+func TestReviewGateStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		gate       review.Gate
+		wantStatus string
+		wantErr    string
+	}{
+		{"no gate configured", nil, ReviewGateNone, ""},
+		{"gate read", fakeGate{}, ReviewGateOK, ""},
+		{"gate unreadable", fakeGate{err: errors.New("hive: 401")}, ReviewGateError, "hive: 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, h, st := t0, newHost(), NewState()
+			h.add(1, "h1", green())
+			cfg := testCfg(t, &now)
+			cfg.Review = tc.gate
+			rep, err := Collect(context.Background(), h, cfg, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.ReviewGate != tc.wantStatus {
+				t.Errorf("review gate status %q, want %q", rep.ReviewGate, tc.wantStatus)
+			}
+			if rep.ReviewGateError != tc.wantErr {
+				t.Errorf("review gate error %q, want %q", rep.ReviewGateError, tc.wantErr)
 			}
 		})
 	}
