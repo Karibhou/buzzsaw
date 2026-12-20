@@ -105,10 +105,38 @@ func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 	p := *e.p
 	at := e.computedAt
 	p.ComputedAt, p.Phase, p.Refreshing, p.LastError, p.State = &at, e.phase, e.refreshing, e.lastErr, stateFresh
-	if time.Since(e.computedAt) > staleAfterIntervals*c.interval || e.lastErr != "" {
+	if c.stale(e) {
 		p.State = stateStale
 	}
 	return p
+}
+
+// stale reports whether a computed entry is too old or its last refresh
+// failed. It must be called with c.mu held and e.p set.
+func (c *panelCache) stale(e *panelEntry) bool {
+	return time.Since(e.computedAt) > staleAfterIntervals*c.interval || e.lastErr != ""
+}
+
+// ready reports whether the cache can still serve current data. Only entries
+// that have computed at least once count: /v1/panel is unauthenticated, so a
+// caller can add entries for repos that never resolve, and those must not
+// flip readiness. It is true when no entry has ever computed (warming), or
+// when at least one entry is fresh or still warming without an error. It
+// reads local state only and never calls GitHub. The cost is that a token
+// that is bad from the first request reports ready until a panel succeeds.
+func (c *panelCache) ready() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	everOK := false
+	for _, e := range c.entries {
+		if e.lastErr == "" && (e.p == nil || !c.stale(e)) {
+			return true
+		}
+		if e.p != nil {
+			everOK = true
+		}
+	}
+	return !everOK
 }
 
 // start must be called with c.mu held.

@@ -2056,6 +2056,20 @@
         "summary": "This document"
       }
     },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz",
+        "responses": {
+          "200": {
+            "description": "ok"
+          },
+          "503": {
+            "description": "Every panel that has computed at least once is stale or failing to refresh; never-computed panels do not count. The body carries no upstream error text"
+          }
+        },
+        "summary": "Readiness: 503 when every panel that has computed is stale"
+      }
+    },
     "/v1/diagnose": {
       "get": {
         "operationId": "diagnose",
