@@ -28,6 +28,9 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	}
 	d.Concurrency.writeTable(w)
 	d.Waste.WriteTable(w)
+	if d.Artifacts != nil {
+		d.Artifacts.writeTable(w)
+	}
 	d.writeCache(w)
 	if d.MinutesBasis != nil {
 		fmt.Fprintf(w, "\n%s\n", d.MinutesBasis.Note)
@@ -59,6 +62,28 @@ func (c Concurrency) writeTable(w io.Writer) {
 		fmt.Fprintf(w, "  job cap %d: %s\n", c.JobCap, c.Verdict)
 	} else {
 		fmt.Fprintln(w, "  job cap not given (--job-cap); no saturation verdict.")
+	}
+}
+
+// writeTable renders the artifact storage section.
+func (r *ArtifactReport) writeTable(w io.Writer) {
+	fmt.Fprintf(w, "\nArtifacts (%s): %d uploaded, %.2f GB, %d expired; storage about $%.2f/month (%s); %.2f uploads/head (%s), %.2f per merged PR (%s)\n", r.Label, r.Count, r.GB, r.Expired, r.EstMonthlyCostUSD.Value, r.EstMonthlyCostUSD.Label, r.UploadsPerHead, r.Label, r.UploadsPerMergedPR.Value, r.UploadsPerMergedPR.Label)
+	if r.Truncated {
+		fmt.Fprintln(w, "  truncated: the artifact list stopped at the page limit before the start of the window; counts, GB and cost are lower bounds")
+	}
+	if len(r.RetentionDays) > 0 {
+		fmt.Fprint(w, "  retention:")
+		for _, b := range r.RetentionDays {
+			fmt.Fprintf(w, " %dd x%d (%.2f GB)", b.Days, b.Count, b.GB)
+		}
+		fmt.Fprintln(w)
+	}
+	for _, s := range append(append([]ArtifactSink{}, r.ByWorkflow...), r.ByName...) {
+		note := ""
+		if s.Allowlisted {
+			note = "  (allowlisted)"
+		}
+		fmt.Fprintf(w, "  %7.2f GB  %6d artifacts  retention p50 %3.0fd max %3.0fd  [%s] %s%s\n", s.GB, s.Count, s.RetentionDaysP50, s.RetentionDaysMax, s.Kind, s.Name, note)
 	}
 }
 

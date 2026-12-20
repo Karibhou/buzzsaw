@@ -50,6 +50,11 @@ type Options struct {
 	// SelfHostedLabels are runs-on labels that mark a job as self-hosted;
 	// empty means DefaultSelfHostedLabel.
 	SelfHostedLabels []string
+	// RetentionDays is the artifact retention above which the artifact rule fires.
+	RetentionDays int
+	// ArtifactAllow lists glob patterns (lower case, matched against workflow
+	// and artifact name) for artifacts kept on purpose; nil means the default.
+	ArtifactAllow []string
 	// CacheCapGB is the included Actions cache per repository; CacheOverageUSD
 	// is the paid price per GB-month above it; CacheEntries caps how many
 	// caches are listed, largest first.
@@ -69,6 +74,12 @@ func (o Options) withDefaults() Options {
 	}
 	if o.IsDocPath == nil {
 		o.IsDocPath = IsDocPath
+	}
+	if o.RetentionDays <= 0 {
+		o.RetentionDays = DefaultRetentionDays
+	}
+	if o.ArtifactAllow == nil {
+		o.ArtifactAllow = ParseAllow(DefaultArtifactAllow)
 	}
 	if o.CacheCapGB <= 0 {
 		o.CacheCapGB = DefaultCacheCapGB
@@ -95,14 +106,15 @@ type SinkShare struct {
 
 // Diagnosis is the diagnose output and HTTP/JSON contract.
 type Diagnosis struct {
-	SchemaVersion  string      `json:"schema_version"`
-	Backend        string      `json:"backend"`
-	Repo           string      `json:"repo"`
-	Since          time.Time   `json:"since,omitempty"`
-	Until          time.Time   `json:"until,omitempty"`
-	Heads          int         `json:"heads"`
-	MinutesPerHead float64     `json:"minutes_per_head_mean"`
-	Sinks          []SinkShare `json:"sinks"`
+	SchemaVersion  string          `json:"schema_version"`
+	Backend        string          `json:"backend"`
+	Repo           string          `json:"repo"`
+	Since          time.Time       `json:"since,omitempty"`
+	Until          time.Time       `json:"until,omitempty"`
+	Heads          int             `json:"heads"`
+	MinutesPerHead float64         `json:"minutes_per_head_mean"`
+	Sinks          []SinkShare     `json:"sinks"`
+	Artifacts      *ArtifactReport `json:"artifacts,omitempty"` // nil when the adapter has no artifact source
 	// HeadsByCause decomposes heads per merged PR by cause; nil when no PR merged.
 	HeadsByCause *heads.Report `json:"heads_attribution,omitempty"`
 	// Concurrency is the measured hosted/self-hosted split and job-cap check.
@@ -163,12 +175,25 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	d.Sinks = rankSinks(rep)
 	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs, ci.ListedEvents(ad))
 	d.Concurrency = measureConcurrency(runs, rep.Heads, opts)
+	var arts []ci.Artifact
+	if src, ok := ad.(ci.ArtifactSource); ok {
+		list, err := src.ListArtifacts(ctx, ci.Query{Since: rep.Since, Until: rep.Until})
+		if err != nil {
+			return d, fmt.Errorf("artifacts: %w", err)
+		}
+		arts = list.Artifacts
+		prRuns := make(map[int64]bool, len(runs))
+		for _, r := range runs {
+			prRuns[r.ID] = true
+		}
+		d.Artifacts = artifactReport(list, prRuns, rep, opts)
+	}
 	now := rep.Until
 	if now.IsZero() {
 		now = opts.Now()
 	}
 	d.Cache = cacheReport(ctx, ad, opts, now)
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency, cache: d.Cache}
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency, arts: arts, cache: d.Cache}
 	var recs []recommend.Recommendation
 	recs = append(recs, a.cacheRules()...)
 	if rep.Heads == 0 {
@@ -190,6 +215,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	recs = append(recs, a.retryInflated()...)
 	recs = append(recs, a.wasteClasses()...)
 	recs = append(recs, a.jobCapSaturated()...)
+	recs = append(recs, a.artifactRetention()...)
 	return a.finish(d, recs), nil
 }
 
@@ -336,6 +362,7 @@ type analysis struct {
 	heads *heads.Report
 	waste waste.Table
 	conc  Concurrency
+	arts  []ci.Artifact
 	cache *CacheReport
 }
 

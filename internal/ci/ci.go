@@ -205,6 +205,43 @@ type MergeLister interface {
 	MergedPRs(ctx context.Context, q Query) ([]MergedPR, error)
 }
 
+const hoursPerDay = 24
+
+// Artifact is one uploaded pipeline artifact with its retention window.
+// Workflow is empty when the adapter could not resolve the producing run.
+type Artifact struct {
+	Name      string    `json:"name"`
+	Workflow  string    `json:"workflow,omitempty"`
+	RunID     int64     `json:"run_id"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Expired   bool      `json:"expired"`
+}
+
+// RetentionDays is the retention window the artifact was uploaded with, zero
+// when either timestamp is unknown.
+func (a Artifact) RetentionDays() float64 {
+	if a.CreatedAt.IsZero() || a.ExpiresAt.IsZero() || a.ExpiresAt.Before(a.CreatedAt) {
+		return 0
+	}
+	return a.ExpiresAt.Sub(a.CreatedAt).Hours() / hoursPerDay
+}
+
+// ArtifactSource is an optional Adapter capability: the artifacts uploaded in
+// the query window, from every run, not only PR-triggered ones.
+type ArtifactSource interface {
+	ListArtifacts(ctx context.Context, q Query) (ArtifactList, error)
+}
+
+// ArtifactList is the artifacts in a query window. Truncated is set when the
+// source stopped at its listing ceiling with newer-first pages still full, so
+// the oldest part of the window is missing and totals are a lower bound.
+type ArtifactList struct {
+	Artifacts []Artifact
+	Truncated bool
+}
+
 // CheckRun is the latest result of one CI check on a head. A zero CompletedAt
 // means it is still running.
 type CheckRun struct {

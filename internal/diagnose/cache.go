@@ -22,7 +22,7 @@ const (
 	DefaultCacheCapGB      = 10.0
 	DefaultCacheOverageUSD = 0.07 // USD per GB-month above the included cap
 	DefaultCacheEntries    = 1000
-	bytesPerGB             = 1024 * 1024 * 1024
+	cacheBytesPerGB        = 1024 * 1024 * 1024
 	topCacheKeys           = 10
 	topCacheFamilies       = 5
 	cacheElevatedPct       = 0.8 // share of cap where eviction becomes likely
@@ -31,7 +31,6 @@ const (
 	minDuplicateGB         = 0.5 // reclaimable GB before a family is reported
 	orasMinGB              = 1.0 // single cache size that makes a family an ORAS candidate
 	cacheReuseMinAge       = 24 * time.Hour
-	hoursPerDay            = 24
 )
 
 // Eviction risk levels, measured from active size against the included cap.
@@ -122,7 +121,7 @@ func cacheReport(ctx context.Context, ad ci.Adapter, opts Options, now time.Time
 }
 
 func buildCacheReport(usage ci.CacheUsage, entries []ci.CacheEntry, opts Options, now time.Time) *CacheReport {
-	activeGB := float64(usage.ActiveBytes) / bytesPerGB
+	activeGB := float64(usage.ActiveBytes) / cacheBytesPerGB
 	rep := &CacheReport{Label: recommend.LabelMeasured, ActiveGB: round(activeGB), ActiveCount: usage.ActiveCount, IncludedCapGB: opts.CacheCapGB, EntriesAnalysed: len(entries), TopKeys: []CacheKey{}, DuplicateFamilies: []CacheFamily{}}
 	if opts.CacheCapGB > 0 {
 		rep.CapPct = stats.Round(activeGB/opts.CacheCapGB, 4)
@@ -145,13 +144,13 @@ func buildCacheReport(usage ci.CacheUsage, entries []ci.CacheEntry, opts Options
 		if i >= topCacheKeys {
 			break
 		}
-		rep.TopKeys = append(rep.TopKeys, CacheKey{Key: e.Key, Ref: e.Ref, SizeGB: round(gb(e)), Reused: reused(e), AgeDays: round(now.Sub(e.LastAccessedAt).Hours() / hoursPerDay)})
+		rep.TopKeys = append(rep.TopKeys, CacheKey{Key: e.Key, Ref: e.Ref, SizeGB: round(cacheGB(e)), Reused: reused(e), AgeDays: round(now.Sub(e.LastAccessedAt).Hours() / hoursPerDay)})
 	}
 	rep.DuplicateFamilies = cacheFamilies(sorted)
 	return rep
 }
 
-func gb(e ci.CacheEntry) float64 { return float64(e.SizeBytes) / bytesPerGB }
+func cacheGB(e ci.CacheEntry) float64 { return float64(e.SizeBytes) / cacheBytesPerGB }
 
 // reused is the measured hit evidence the API offers: a cache restored at
 // least a day after it was saved was hit by a later run, not only by the run
@@ -175,7 +174,7 @@ func cacheFamilies(entries []ci.CacheEntry) []CacheFamily {
 			g = &acc{fam: CacheFamily{Family: f}, refs: map[string]bool{}}
 			groups[f] = g
 		}
-		size := gb(e)
+		size := cacheGB(e)
 		g.fam.Count++
 		g.fam.TotalGB += size
 		g.fam.LargestGB = max(g.fam.LargestGB, size)

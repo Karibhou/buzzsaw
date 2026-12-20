@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -172,6 +173,11 @@ func TestOpenAPIGolden(t *testing.T) {
 	for _, k := range []string{"Recommendation", "metric", "saving", "Diagnosis", "MeasureReport", "SizeResult", "Panel"} {
 		if _, ok := schemas[k]; !ok {
 			t.Errorf("missing schema %s", k)
+		}
+	}
+	for _, m := range regexp.MustCompile(`#/components/schemas/([A-Za-z]+)`).FindAllStringSubmatch(string(spec), -1) {
+		if _, ok := schemas[m[1]]; !ok {
+			t.Errorf("unresolved schema reference %s", m[1])
 		}
 	}
 	if os.Getenv("UPDATE_GOLDEN") == "1" {

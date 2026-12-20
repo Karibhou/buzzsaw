@@ -43,6 +43,8 @@ const (
 	RuleHighRerunRate    = "high-rerun-rate"
 	RuleRetryInflatedHds = "retry-inflated-heads"
 	RuleJobCapSaturated  = "job-cap-saturated"
+
+	RuleArtifactRetention = "artifact-retention"
 )
 
 // Actions cache economics rules.

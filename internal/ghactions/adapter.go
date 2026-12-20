@@ -44,6 +44,9 @@ type Adapter struct {
 	cache Cache
 	// mem keeps completed-run jobs (immutable) across refreshes in a long-lived server.
 	mem sync.Map
+	// runNames maps run id to workflow name for runs seen by ListRuns, so
+	// ListArtifacts can name a PR run's workflow without another API call.
+	runNames sync.Map
 	// Estimated counts runs in the last ListRuns whose jobs came from run-level timing.
 	Estimated atomic.Int64
 }
@@ -149,6 +152,7 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 				}
 			}
 			out[i] = toRun(runs[i], jobs)
+			a.runNames.Store(runs[i].ID, runs[i].Name)
 		}()
 	}
 	wg.Wait()

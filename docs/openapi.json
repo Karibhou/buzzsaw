@@ -65,6 +65,103 @@
       }
     },
     "schemas": {
+      "ArtifactReport": {
+        "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates. When truncated is true the source stopped at its listing ceiling before the start of the window, every number is a lower bound and label is estimate.",
+        "properties": {
+          "by_name": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSink"
+            },
+            "type": "array"
+          },
+          "by_workflow": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSink"
+            },
+            "type": "array"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "est_monthly_cost_usd": {
+            "$ref": "#/components/schemas/saving"
+          },
+          "expired": {
+            "type": "integer"
+          },
+          "gb": {
+            "type": "number"
+          },
+          "label": {
+            "description": "estimate when truncated.",
+            "enum": [
+              "measured",
+              "estimate"
+            ],
+            "type": "string"
+          },
+          "retention_days": {
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "days": {
+                  "type": "integer"
+                },
+                "gb": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "The artifact list hit the page limit (5000 newest artifacts) with the window still open.",
+            "type": "boolean"
+          },
+          "uploads_per_head": {
+            "type": "number"
+          },
+          "uploads_per_merged_pr": {
+            "$ref": "#/components/schemas/saving"
+          }
+        },
+        "type": "object"
+      },
+      "ArtifactSink": {
+        "description": "Artifact storage grouped by workflow or by artifact name pattern, largest GB first.",
+        "properties": {
+          "allowlisted": {
+            "description": "Every artifact in the group matches the allowlist.",
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "gb": {
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "workflow",
+              "name"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "retention_days_max": {
+            "type": "number"
+          },
+          "retention_days_p50": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "CacheReport": {
         "description": "Actions cache economics. Sizes, counts and reuse are measured from the cache API; the overage cost is an estimate from list price. Present only when the adapter can read cache usage; note explains a partial read.",
         "properties": {
@@ -350,6 +447,9 @@
       },
       "Diagnosis": {
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/ArtifactReport"
+          },
           "backend": {
             "type": "string"
           },
@@ -1369,6 +1469,7 @@
               "red-rerun-waste",
               "timed-out-waste",
               "wait-polling-waste",
+              "artifact-retention",
               "cache-cap-thrash",
               "cache-duplicate-keys",
               "cache-oras-candidate"
