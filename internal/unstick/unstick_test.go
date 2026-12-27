@@ -253,6 +253,63 @@ func TestBudgetAndCache(t *testing.T) {
 	}
 }
 
+// TestRerunToGreenIsSeen covers a re-run that turns a failed check green on the
+// same SHA: the next round must classify from the new result, on a PR head and
+// on the base tip, also when an earlier version left the failure in the cache.
+func TestRerunToGreenIsSeen(t *testing.T) {
+	const num = 24650 // red on Docker Build only
+	head := pr(num, "").HeadSHA
+	dockerRed := with(green(), Check{Name: "Docker Build", Conclusion: CheckFailure})
+	dockerGreen := with(green(), Check{Name: "Docker Build", Conclusion: CheckSuccess})
+	tests := []struct {
+		name          string
+		setup         func(*fakeForge, *MemCache)
+		before, after string
+		rerun         func(*fakeForge)
+	}{
+		{
+			name:   "PR head",
+			setup:  func(*fakeForge, *MemCache) {},
+			before: ClassInfraStale,
+			rerun:  func(f *fakeForge) { f.checks[head] = dockerGreen },
+			after:  ClassMergeReady,
+		},
+		{
+			name:   "base tip",
+			setup:  func(f *fakeForge, _ *MemCache) { f.baseChk = dockerRed },
+			before: ClassBaseBroken,
+			rerun:  func(f *fakeForge) { f.baseChk = dockerGreen },
+			after:  ClassInfraStale,
+		},
+		{
+			name: "failure cached by an earlier version",
+			setup: func(f *fakeForge, c *MemCache) {
+				c.Save("unstick/checks/o/r/"+head, f.checks[head])
+				f.checks[head] = dockerGreen
+			},
+			before: ClassMergeReady,
+			rerun:  func(*fakeForge) {},
+			after:  ClassMergeReady,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cache := drainFixture(), &MemCache{}
+			tc.setup(f, cache)
+			cfg := Config{Repo: "o/r", Rules: hive(t), Cache: cache}
+			expect := func(round, want string) {
+				t.Helper()
+				if got := byPR(collect(t, f, cfg))[num]; got.Class != want {
+					t.Errorf("%s the re-run: got %s (%s), want %s", round, got.Class, got.Reason, want)
+				}
+			}
+			expect("before", tc.before)
+			tc.rerun(f)
+			expect("after", tc.after)
+		})
+	}
+}
+
 func TestApplyGuards(t *testing.T) {
 	f := drainFixture()
 	cfg := Config{Repo: "o/r", Rules: hive(t), MaxPerInterval: 10, OwnerAck: "hive"}

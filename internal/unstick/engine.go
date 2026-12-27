@@ -119,7 +119,7 @@ func (c *Config) fill() {
 	}
 }
 
-// Cache stores immutable results: the CI signals of a completed commit. It has
+// Cache stores settled results: the CI signals of an all-green commit. It has
 // the same shape as the cache the panel code uses, so a directory cache works.
 type Cache interface {
 	Load(key string, v any) bool
@@ -289,11 +289,24 @@ func spend[T any](m *metered, fn func(Forge) (T, error)) (T, error) {
 	return fn(m.Forge)
 }
 
-// Checks reuses the result for a commit whose CI is complete: it cannot change.
+// allGreen reports whether cs has at least one check and every one succeeded.
+func allGreen(cs []Check) bool {
+	for _, c := range cs {
+		if c.Conclusion != CheckSuccess {
+			return false
+		}
+	}
+	return len(cs) > 0
+}
+
+// Checks reuses the result for a commit whose checks are all green. A failure
+// is always read live: re-running failed jobs replaces it on the same SHA. The
+// loaded entry is tested too, because earlier versions saved failures and a
+// disk cache outlives an upgrade.
 func (m *metered) Checks(ctx context.Context, sha string) ([]Check, error) {
 	key := "unstick/checks/" + m.cfg.Repo + "/" + sha
 	var cached []Check
-	if m.cache.Load(key, &cached) {
+	if m.cache.Load(key, &cached) && allGreen(cached) {
 		m.bud.CacheHits++
 		return cached, nil
 	}
@@ -301,13 +314,7 @@ func (m *metered) Checks(ctx context.Context, sha string) ([]Check, error) {
 	if err != nil {
 		return nil, err
 	}
-	done := true
-	for _, c := range cs {
-		if c.Conclusion == CheckPending {
-			done = false
-		}
-	}
-	if done && len(cs) > 0 {
+	if allGreen(cs) {
 		m.cache.Save(key, cs)
 	}
 	return cs, nil
