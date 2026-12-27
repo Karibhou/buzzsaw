@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 )
 
@@ -447,5 +448,45 @@ func TestQueueTriggerCleanupErrorCounted(t *testing.T) {
 	}
 	if s := q.Stats(); s.CleanupErrors != 1 || s.TriggerErrors != 2 || s.BatchesBuilt != 0 {
 		t.Fatalf("cleanup errors %d trigger errors %d builds %d after a good delete, want 1, 2 and 0", s.CleanupErrors, s.TriggerErrors, s.BatchesBuilt)
+	}
+}
+
+// onceTrigger records the PRs of each dispatch and declines the next one when
+// err is set.
+type onceTrigger struct {
+	err  error
+	last []int
+}
+
+func (o *onceTrigger) Trigger(_ context.Context, t citrigger.Target) error {
+	err := o.err
+	o.err = nil
+	if err == nil {
+		o.last = t.PRs
+	}
+	return err
+}
+
+// A bisect half whose CI dispatch failed is built again as the same half, not
+// dissolved into the pool where it would rebatch as the red batch.
+func TestBisectGroupSurvivesTriggerFailure(t *testing.T) {
+	tr := &onceTrigger{}
+	f, q, c := setupCfg(mergeq.Config{BatchSize: 4, Depth: 1, MaxWait: time.Minute, Trigger: tr})
+	queueWithOneBad(f, 4, 4)
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	errTrigger := errors.New("workflow_dispatch: 502")
+	tr.err = errTrigger
+	c.t = c.t.Add(ciDelay)
+	if err := q.Tick(context.Background()); !errors.Is(err, errTrigger) {
+		t.Fatalf("tick error %v, want the trigger error", err)
+	}
+	c.t = c.t.Add(tick)
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(tr.last); got != "[1 2]" {
+		t.Fatalf("rebuilt PRs %s, want the first bisect half [1 2]", got)
 	}
 }

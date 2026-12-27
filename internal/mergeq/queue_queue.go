@@ -258,8 +258,16 @@ func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 			return nil
 		}
 		isolate = isolate && members.fixed
+		// A failed start puts a bisect group back, so its PRs cannot
+		// rebatch together as the same red batch.
+		requeue := func() {
+			if members.fixed {
+				q.fixed = append([][]forge.PR{members.list}, q.fixed...)
+			}
+		}
 		parent, err := q.parent(ctx, isolate)
 		if err != nil {
+			requeue()
 			return err
 		}
 		q.seq++
@@ -278,12 +286,11 @@ func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 			continue
 		}
 		if err != nil {
-			if members.fixed {
-				q.fixed = append([][]forge.PR{members.list}, q.fixed...)
-			}
+			requeue()
 			return err
 		}
 		if err := q.trigger(ctx, name, sha, members.list); err != nil {
+			requeue()
 			return err
 		}
 		// Counted only once the dispatch started a build: a batch whose CI was
