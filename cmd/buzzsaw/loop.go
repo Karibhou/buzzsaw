@@ -42,7 +42,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	cacheDir := fs.String("cache-dir", "", "cache directory (default: user cache dir)")
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
-	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages; with --metrics-addr, keep watching when nothing is planned")
+	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages; with --metrics-addr, keep watching when nothing is planned or a round fails to collect")
 	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics and a /healthz probe on this address while the loop runs (for example :9103); pass it on any supervised --watch --apply run so the probe target exists")
 	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
@@ -130,7 +130,16 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			watchlog.round(rep.Applied, false)
 			fmt.Fprintln(stderr, "loop:", err)
-			return 1
+			// Exiting a supervised run here would restart the last-success
+			// gauge before BuzzsawLoopStale's threshold, so it retries and
+			// lets /healthz and the alert see the failure persist.
+			if !*watch || *metricsAddr == "" || bzloop.Killed() {
+				return 1
+			}
+			if !waitInterval(ctx, int(watchHealthInterval(*interval).Seconds())) {
+				return 0
+			}
+			continue
 		}
 		if rep.ReviewGate == bzloop.ReviewGateError {
 			watchlog.metrics.reviewGateError()

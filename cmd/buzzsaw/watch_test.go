@@ -495,25 +495,48 @@ func (idleLoopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestRunLoopSupervisedKeepsWatchingWhenIdle proves a run with -metrics-addr
-// does not exit when a round plans nothing: a second round completes.
-func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
+// loopApplyArgs is a mutating hive-profile run against apiURL with a fresh
+// state file, plus extra flags.
+func loopApplyArgs(t *testing.T, apiURL string, extra ...string) []string {
+	return append([]string{"-repo", "o/r", "-api-url", apiURL, "-profile", "hive", "-ack-owner", "hive",
+		"-apply", "-interval", "1s", "-no-cache", "-state", filepath.Join(t.TempDir(), "state.json")}, extra...)
+}
+
+// loopExit runs the loop in the background; its exit code arrives on the
+// returned channel.
+func loopExit(args []string, stderr io.Writer) <-chan int {
+	done := make(chan int, 1)
+	go func() { done <- runLoop(args, io.Discard, stderr) }()
+	return done
+}
+
+// requireExitOne fails unless the run behind done exits 1.
+func requireExitOne(t *testing.T, done <-chan int, stderr *syncBuffer) {
+	t.Helper()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("run did not exit; stderr:\n%s", stderr.String())
+	}
+}
+
+// requireSecondRound drives a supervised watch against forge until it logs a
+// second round, then stops it with the kill switch.
+func requireSecondRound(t *testing.T, forge http.Handler) {
+	t.Helper()
 	dir := t.TempDir()
 	killFile := filepath.Join(dir, "kill")
 	t.Setenv(bzloop.KillFileEnv, killFile)
 	t.Setenv("GH_TOKEN", "test-token")
-	ts := httptest.NewServer(idleLoopGitHub{})
-	defer ts.Close()
+	ts := httptest.NewServer(forge)
+	t.Cleanup(ts.Close)
 
 	events := filepath.Join(dir, "events.jsonl")
 	stderr := newSyncBuffer()
-	done := make(chan int, 1)
-	go func() {
-		done <- runLoop([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
-			"-apply", "-watch", "-interval", "1s", "-no-cache",
-			"-state", filepath.Join(dir, "state.json"), "-metrics-addr", "127.0.0.1:0", "-events", events},
-			io.Discard, stderr)
-	}()
+	done := loopExit(loopApplyArgs(t, ts.URL, "-watch", "-metrics-addr", "127.0.0.1:0", "-events", events), stderr)
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -523,7 +546,7 @@ func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
 		}
 		select {
 		case code := <-done:
-			t.Fatalf("supervised watch exited %d while idle; stderr:\n%s", code, stderr.String())
+			t.Fatalf("supervised watch exited %d before a second round; stderr:\n%s", code, stderr.String())
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -535,10 +558,47 @@ func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
 	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("watch run did not stop after the kill switch; stderr:\n%s", stderr.String())
+	requireExitOne(t, done, stderr)
+}
+
+// revokedTokenForge answers every request the way a revoked token does.
+func revokedTokenForge(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+}
+
+// TestRunLoopSupervisedKeepsWatchingWhenIdle proves a run with -metrics-addr
+// does not exit when a round plans nothing: a second round completes.
+func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
+	requireSecondRound(t, idleLoopGitHub{})
+}
+
+// TestRunLoopSupervisedRetriesFailedRounds proves a run with -metrics-addr
+// outlives a round that cannot read the forge: exiting would restart the
+// last-success gauge before BuzzsawLoopStale could fire.
+func TestRunLoopSupervisedRetriesFailedRounds(t *testing.T) {
+	requireSecondRound(t, http.HandlerFunc(revokedTokenForge))
+}
+
+// TestRunLoopUnsupervisedExitsOnFailedRound keeps the retry to supervised
+// runs: without both -watch and -metrics-addr a failed round still exits 1.
+func TestRunLoopUnsupervisedExitsOnFailedRound(t *testing.T) {
+	t.Setenv(bzloop.KillFileEnv, "")
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(http.HandlerFunc(revokedTokenForge))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"one round", nil},
+		{"watch without metrics address", []string{"-watch"}},
+		{"metrics address without watch", []string{"-metrics-addr", "127.0.0.1:0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := newSyncBuffer()
+			requireExitOne(t, loopExit(loopApplyArgs(t, ts.URL, tc.extra...), stderr), stderr)
+		})
 	}
 }
 
