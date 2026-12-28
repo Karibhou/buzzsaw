@@ -3,6 +3,7 @@ package mergeq_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 )
 
 // listRecorder counts the ListQueued calls a lane's forge wrapper sees.
@@ -105,5 +107,84 @@ func TestPartitionedPrometheusLabelsEachLaneOncePerFamily(t *testing.T) {
 		if strings.HasPrefix(line, "buzzsaw_queue_landed_total ") {
 			t.Errorf("unlabelled sample must not appear when lanes run: %q", line)
 		}
+	}
+}
+
+// reportingForge reports fixed retry and rate readings, so a lane snapshot
+// proves the lane wrapper forwarded them.
+type reportingForge struct {
+	*fake.Forge
+	retries forge.RetryStats
+	budget  forge.RateBudget
+}
+
+func (r reportingForge) RetryStats() forge.RetryStats         { return r.retries }
+func (r reportingForge) RateBudget() (forge.RateBudget, bool) { return r.budget, true }
+
+// Every production wiring hands each lane a recorder over the shared adapter,
+// and the lane wrapper sits between that recorder and the queue. The optional
+// interfaces must survive both wrappers: without the forwarders, a lane
+// snapshot carried no forge_rate_* or retry series, so the rate budget alert
+// could not fire for lanes.
+func TestLaneSnapshotsCarryTheAdaptersReadings(t *testing.T) {
+	const n = 2
+	f, c, defs := laneSetup(n)
+	inner := reportingForge{Forge: f,
+		retries: forge.RetryStats{NotFoundRetries: 7, NotFoundExhausted: 2},
+		budget:  forge.RateBudget{Remaining: 4223}}
+	cfg := mergeq.Config{BatchSize: 2, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	p, err := mergeq.NewPartitionedFunc(func(mergeq.Lane) forge.Forge {
+		return obs.NewRecorder(inner, io.Discard, "lane")
+	}, mergeq.ByNumber(n), defs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range defs {
+		s := p.Queue(i).Snapshot()
+		if !s.HasRetries || s.ForgeRetries != inner.retries {
+			t.Errorf("%s snapshot retries = %+v (reported %t), want the adapter's %+v",
+				d.Name, s.ForgeRetries, s.HasRetries, inner.retries)
+		}
+		if !s.HasRate || s.ForgeRate.Remaining != inner.budget.Remaining {
+			t.Errorf("%s snapshot rate = %+v (reported %t), want the adapter's %+v",
+				d.Name, s.ForgeRate, s.HasRate, inner.budget)
+		}
+	}
+}
+
+// A crashed run leaves its temporary branches under the lane prefixes; each
+// lane queue must delete its own through the lane wrapper, which needs the
+// branch listing the wrapper used to hide.
+func TestLaneQueuesCleanOrphanLaneBranches(t *testing.T) {
+	const n = 2
+	f, c, defs := laneSetup(n)
+	tip, err := f.BaseTip(context.Background(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range defs {
+		f.CreateRef("buzzsaw/queue/"+d.Name+"/crashed", tip)
+	}
+	f.CreateRef("other/keep", tip)
+	cfg := mergeq.Config{BatchSize: 2, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	p, err := mergeq.NewPartitioned(f, mergeq.ByNumber(n), defs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range defs {
+		if got := p.Queue(i).Stats().OrphansRemoved; got != 1 {
+			t.Errorf("%s removed %d orphans, want 1", d.Name, got)
+		}
+	}
+	for _, r := range f.Refs() {
+		if strings.HasPrefix(r, "buzzsaw/queue/") {
+			t.Errorf("temp branch left behind: %s", r)
+		}
+	}
+	if _, ok := f.RefSHA("other/keep"); !ok {
+		t.Error("branches outside the queue prefix must not be touched")
 	}
 }

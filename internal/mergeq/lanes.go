@@ -65,6 +65,54 @@ func (l laneForge) eventLogStats() (writes, bytes uint64) {
 	return 0, 0
 }
 
+// ListRefs forwards the wrapped forge's branch listing, so each lane queue's
+// cleanOrphans still deletes the temporary branches a crashed run left under
+// its lane prefix. A wrapped forge that cannot list branches reports none,
+// the same answer an undecorated forge without the interface gives.
+func (l laneForge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	rl, ok := l.Forge.(forge.RefLister)
+	if !ok {
+		return nil, nil
+	}
+	return rl.ListRefs(ctx, prefix)
+}
+
+// RetryStats forwards the wrapped forge's retry counters. Every production
+// wiring hands each lane a recorder over the shared adapter, and the recorder
+// forwards the adapter's counters, so without this forwarding a lane snapshot
+// reported none of them. A wrapped forge without the counters reports zero.
+func (l laneForge) RetryStats() forge.RetryStats {
+	rr, ok := l.Forge.(forge.RetryReporter)
+	if !ok {
+		return forge.RetryStats{}
+	}
+	return rr.RetryStats()
+}
+
+// RateBudget forwards the wrapped forge's request budget, so the lane
+// snapshots still carry the forge_rate_* series and the rate budget alert can
+// fire for lanes. A wrapped forge that reports no budget answers unknown,
+// keeping the series omitted rather than reading zero.
+func (l laneForge) RateBudget() (forge.RateBudget, bool) {
+	rr, ok := l.Forge.(forge.RateReporter)
+	if !ok {
+		return forge.RateBudget{}, false
+	}
+	return rr.RateBudget()
+}
+
+// ListFiles forwards the wrapped forge's file listing, so a caller that reads
+// a PR's files through the lane wrapper gets the same answer the recorder
+// gives. A wrapped forge that cannot list files reports the paths unknown
+// rather than reading as a PR that changes nothing.
+func (l laneForge) ListFiles(ctx context.Context, number int) ([]string, error) {
+	fl, ok := l.Forge.(forge.FileLister)
+	if !ok {
+		return nil, errors.ErrUnsupported
+	}
+	return fl.ListFiles(ctx, number)
+}
+
 func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error) {
 	all, err := l.Forge.ListQueued(ctx, l.base)
 	if err != nil {
