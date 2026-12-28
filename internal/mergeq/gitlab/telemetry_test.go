@@ -54,15 +54,44 @@ func checkRefusedMergeRetries(t *testing.T, code int) {
 	}
 }
 
-// A merge GitLab keeps refusing is a conflict for that member once the retries
-// are spent, so the queue drops the member instead of failing every tick on it.
-func TestPersistentMergeRefusalIsAConflict(t *testing.T) {
+func TestConflictDiagnostics(t *testing.T) {
 	const alwaysRefuse = 1000
-	_, gl, _ := newLogged(t, &scripted{status: "mergeable", refuseMerges: alwaysRefuse, refuseCode: http.StatusUnprocessableEntity})
-	_, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
-	var ce *forge.ConflictError
-	if !errors.As(err, &ce) || ce.PR != 2 {
-		t.Fatalf("want ConflictError for PR 2, got %v", err)
+	for _, tc := range []struct {
+		name, status, mergeErr string
+		refuseCode             int
+		want                   string
+	}{
+		{name: "conflict", status: "conflict",
+			want: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict" merge_error=""`},
+		{name: "failed rebase", status: "need_rebase", mergeErr: "Rebase failed:\nconflict",
+			want: `path=prepareMerge/rebase_error HTTP 200 detailed_merge_status="mergeable" merge_error="Rebase failed:\nconflict"`},
+		{name: "refused merge 405", status: "mergeable", refuseCode: http.StatusMethodNotAllowed,
+			want: `path=mergeScratch/merge_put HTTP 405 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "refused merge 406", status: "mergeable", refuseCode: http.StatusNotAcceptable,
+			want: `path=mergeScratch/merge_put HTTP 406 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "refused merge 422", status: "mergeable", refuseCode: http.StatusUnprocessableEntity,
+			want: `path=mergeScratch/merge_put HTTP 422 detailed_merge_status="mergeable" merge_error=""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &scripted{status: tc.status, mergeErr: tc.mergeErr, refuseCode: tc.refuseCode}
+			if tc.refuseCode != 0 {
+				s.refuseMerges = alwaysRefuse
+			}
+			_, gl, lines := newLogged(t, s)
+			_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
+			var ce *forge.ConflictError
+			if !errors.As(err, &ce) || ce.PR != 2 {
+				t.Fatalf("want ConflictError for PR 2, got %v", err)
+			}
+			checkConflictLog(t, *lines, gl.RetryStats().NotFoundRetries, tc.want)
+		})
+	}
+}
+
+func checkConflictLog(t *testing.T, lines []string, retries int64, want string) {
+	t.Helper()
+	if int64(len(lines)) != retries+1 || !strings.Contains(lines[len(lines)-1], want) {
+		t.Fatalf("want %d retry lines followed by one conflict with %q, got %q", retries, want, lines)
 	}
 }
 

@@ -72,9 +72,8 @@ type Config struct {
 	HTTP    *http.Client
 	// RetryPause overrides the wait between mergeability retries (tests).
 	RetryPause time.Duration
-	// Log, when set, receives one line per refused-merge retry round, one
-	// when a mergeability poll budget is spent, and one when a 429's
-	// Retry-After is waited out.
+	// Log, when set, receives diagnostics for merge conflicts, refused-merge
+	// retries, spent mergeability poll budgets, throttle waits and failed closes.
 	Log func(format string, args ...any)
 }
 
@@ -164,11 +163,15 @@ func (f *Forge) get(ctx context.Context, path string, out any) error {
 }
 
 func (f *Forge) send(ctx context.Context, method, path string, in, out any) error {
-	if err := f.waitThrottle(ctx); err != nil {
-		return err
-	}
-	_, err := f.api.Do(ctx, method, path, in, out)
+	_, err := f.request(ctx, method, path, in, out)
 	return err
+}
+
+func (f *Forge) request(ctx context.Context, method, path string, in, out any) (int, error) {
+	if err := f.waitThrottle(ctx); err != nil {
+		return 0, err
+	}
+	return f.api.Do(ctx, method, path, in, out)
 }
 
 // noteThrottle records when the Retry-After carried by a 429 expires, so the
@@ -308,17 +311,25 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		map[string]any{"source_branch": scratch, "target_branch": target, "title": scratchTitle + title}, &mr); err != nil {
 		return "", false, err
 	}
-	head, conflict, err = f.prepareMerge(ctx, mr.IID, rebase)
-	if err != nil || conflict {
-		return "", conflict, err
+	state, conflictPath, err := f.prepareMerge(ctx, mr.IID, rebase)
+	if err != nil {
+		return "", false, err
 	}
+	if conflictPath != "" {
+		f.logConflict(mr.IID, target, title, conflictPath, state.httpStatus, state)
+		return "", true, nil
+	}
+	head = state.SHA
 	path := fmt.Sprintf("/merge_requests/%d/merge", mr.IID)
 	for attempt := 0; ; attempt++ {
 		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": head}, nil)
 		st := restclient.Status(err)
-		refused := mergeRefused(st)
-		if !refused || attempt >= mergeRetries {
-			return head, refused, err
+		if !mergeRefused(st) {
+			return head, false, err
+		}
+		if attempt >= mergeRetries {
+			f.logConflict(mr.IID, target, title, "mergeScratch/merge_put", st, state)
+			return head, true, err
 		}
 		f.stats.mergeRetries.Add(1)
 		f.logf("gitlab: merge of !%d into %s refused (HTTP %d), retrying (%d/%d)", mr.IID, target, st, attempt+1, mergeRetries)
@@ -343,10 +354,18 @@ func mergeRefused(st int) bool {
 }
 
 type mrState struct {
+	httpStatus    int
 	SHA           string `json:"sha"`
 	Status        string `json:"detailed_merge_status"`
 	MergeError    string `json:"merge_error"`
 	RebaseRunning bool   `json:"rebase_in_progress"`
+}
+
+// The HTTP status belongs to the deciding request. A refused merge PUT uses
+// the last polled MR state, since its error response need not contain an MR.
+func (f *Forge) logConflict(iid int, target, title, path string, status int, mr mrState) {
+	f.logf("gitlab: conflict for scratch !%d (%q) into %q: path=%s HTTP %d detailed_merge_status=%q merge_error=%q",
+		iid, title, target, path, status, mr.Status, mr.MergeError)
 }
 
 // pollMR reads the merge request until done reports true or the poll budget
@@ -356,9 +375,11 @@ type mrState struct {
 func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (mrState, error) {
 	for attempt := 0; ; attempt++ {
 		var mr mrState
-		if err := f.get(ctx, fmt.Sprintf("/merge_requests/%d?include_rebase_in_progress=true", iid), &mr); err != nil {
+		status, err := f.request(ctx, http.MethodGet, fmt.Sprintf("/merge_requests/%d?include_rebase_in_progress=true", iid), nil, &mr)
+		if err != nil {
 			return mr, err
 		}
+		mr.httpStatus = status
 		if done(mr) || attempt >= mergeabilityPolls {
 			if !done(mr) {
 				f.stats.pollExhausted.Add(1)
@@ -379,34 +400,34 @@ func mergeabilityKnown(mr mrState) bool {
 }
 
 // prepareMerge waits for GitLab's asynchronous mergeability check, rebases when
-// allowed and needed, and returns the head sha to merge. conflict is true when
-// the request cannot be merged because of the content or because the base moved.
-func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (head string, conflict bool, err error) {
+// allowed and needed, and returns the last MR state and the decision path
+// when that state indicates a conflict.
+func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (mrState, string, error) {
 	mr, err := f.pollMR(ctx, iid, mergeabilityKnown)
 	if err != nil {
-		return "", false, err
+		return mr, "", err
 	}
 	if mr.Status == statusNeedRebase && rebase {
 		if err := f.send(ctx, http.MethodPut, fmt.Sprintf("/merge_requests/%d/rebase", iid), nil, nil); err != nil {
-			return "", false, err
+			return mr, "", err
 		}
 		settled := func(m mrState) bool {
 			return !m.RebaseRunning && mergeabilityKnown(m) && (m.Status != statusNeedRebase || m.MergeError != "")
 		}
 		if mr, err = f.pollMR(ctx, iid, settled); err != nil {
-			return "", false, err
+			return mr, "", err
 		}
 		if mr.MergeError != "" {
-			return "", true, nil
+			return mr, "prepareMerge/rebase_error", nil
 		}
 	}
 	switch mr.Status {
 	case statusMergeable:
-		return mr.SHA, false, nil
+		return mr, "", nil
 	case statusConflict, statusNeedRebase:
-		return "", true, nil
+		return mr, "prepareMerge/status", nil
 	}
-	return "", false, fmt.Errorf("gitlab: merge request !%d cannot be merged: %s", iid, mr.Status)
+	return mr, "", fmt.Errorf("gitlab: merge request !%d cannot be merged: %s", iid, mr.Status)
 }
 
 func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members []forge.PR) (string, error) {

@@ -176,7 +176,7 @@ func TestLiveGitLabConforms(t *testing.T) {
 	forgetest.Run(t, func(t *testing.T) forgetest.Harness {
 		g := newLiveProject(t, api, token, false)
 		return forgetest.Harness{
-			Forge: gitlab.New(gitlab.Config{BaseURL: api, Token: token, Repo: g.path}),
+			Forge: gitlab.New(gitlab.Config{BaseURL: api, Token: token, Repo: g.path, Log: t.Logf}),
 			Base:  liveBase, AddQueuedPR: g.addQueuedPR, SetHold: g.setHold,
 			ExternalPush: func(files map[string]string) { g.commit(liveBase, files) },
 			FinishCI:     g.finishCI, Merged: g.merged,
