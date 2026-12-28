@@ -13,6 +13,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
 
 const (
@@ -488,5 +489,73 @@ func TestBisectGroupSurvivesTriggerFailure(t *testing.T) {
 	}
 	if got := fmt.Sprint(tr.last); got != "[1 2]" {
 		t.Fatalf("rebuilt PRs %s, want the first bisect half [1 2]", got)
+	}
+}
+
+// startFailForge records the PRs of each temp ref built. It fails the base read
+// that tipIn counts down to, and the next temp ref creation when refErr is set.
+type startFailForge struct {
+	*fake.Forge
+	tipIn          int
+	tipErr, refErr error
+	last           []int
+}
+
+func (s *startFailForge) BaseTip(ctx context.Context, b string) (string, error) {
+	if s.tipIn > 0 {
+		if s.tipIn--; s.tipIn == 0 {
+			return "", s.tipErr
+		}
+	}
+	return s.Forge.BaseTip(ctx, b)
+}
+
+func (s *startFailForge) CreateTempRef(ctx context.Context, name, parent string, prs []forge.PR) (string, error) {
+	if err := s.refErr; err != nil {
+		s.refErr = nil
+		return "", err
+	}
+	s.last = nil
+	for _, p := range prs {
+		s.last = append(s.last, p.Number)
+	}
+	return s.Forge.CreateTempRef(ctx, name, parent, prs)
+}
+
+// The bisect half also survives a host error before CI dispatch: reading the
+// base tip or creating the temp ref.
+func TestBisectGroupSurvivesStartFailure(t *testing.T) {
+	errHost := errors.New("host: 502")
+	for _, tc := range []struct {
+		name string
+		arm  func(*startFailForge)
+	}{
+		// The tick reads the tip once to validate the red batch; the second
+		// read picks the parent of the first bisect half.
+		{"base tip", func(s *startFailForge) { s.tipIn, s.tipErr = 2, errHost }},
+		{"temp ref", func(s *startFailForge) { s.refErr = errHost }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+			f := fake.New(base, c.now, ciDelay)
+			s := &startFailForge{Forge: f}
+			q := mergeq.New(s, mergeq.Config{Base: base, Now: c.now, BatchSize: 4, Depth: 1, MaxWait: time.Minute})
+			queueWithOneBad(f, 4, 4)
+			if err := q.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			tc.arm(s)
+			c.t = c.t.Add(ciDelay)
+			if err := q.Tick(context.Background()); !errors.Is(err, errHost) {
+				t.Fatalf("tick error %v, want the host error", err)
+			}
+			c.t = c.t.Add(tick)
+			if err := q.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(s.last); got != "[1 2]" {
+				t.Fatalf("rebuilt PRs %s, want the first bisect half [1 2]", got)
+			}
+		})
 	}
 }
