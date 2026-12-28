@@ -85,6 +85,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			if !h.Merged(1) || !h.Merged(2) {
 				t.Fatal("fast-forward must leave both PRs merged")
 			}
+			awaitNoneQueued(t, h)
 			if err := h.Forge.DeleteRef(ctx, "buzzsaw/queue/t1"); err != nil {
 				t.Fatal(err)
 			}
@@ -198,6 +199,30 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, newHarness(t)) })
+	}
+}
+
+// A live host may mark a landed change request merged only after a background
+// job, so the suite waits this long for it to leave the queue.
+const (
+	unqueueWait = 30 * time.Second
+	unqueuePoll = 500 * time.Millisecond
+)
+
+// awaitNoneQueued fails the test unless every landed PR leaves the queue.
+func awaitNoneQueued(t *testing.T, h Harness) {
+	t.Helper()
+	for deadline := time.Now().Add(unqueueWait); ; time.Sleep(unqueuePoll) {
+		got, err := h.Forge.ListQueued(context.Background(), h.Base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("landed PRs still queued: %v", got)
+		}
 	}
 }
 

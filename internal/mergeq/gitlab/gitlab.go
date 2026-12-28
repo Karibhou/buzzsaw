@@ -13,6 +13,10 @@
 //     lands exactly on the tested commit; with "Merge commit" it lands on a
 //     merge commit with an identical tree.
 //
+// A member that had to be rebased onto the batch reaches the base under a new
+// SHA, so GitLab does not mark its merge request merged. The adapter closes
+// that merge request itself once the batch has landed.
+//
 // CI status is the pipeline status of the commit.
 package gitlab
 
@@ -50,6 +54,7 @@ const (
 	statusChecking    = "checking"
 	statusUnchecked   = "unchecked"
 	statusPreparing   = "preparing"
+	stateOpened       = "opened"
 	// throttleWaitMax bounds the wait honored from a 429's Retry-After, so a
 	// nonsensical header cannot stall the queue: a longer demand is waited
 	// out in steps of this length, one log line each.
@@ -87,6 +92,24 @@ type Forge struct {
 	// against a host that asked buzzsaw to back off.
 	throttleMu    sync.Mutex
 	throttleUntil time.Time
+
+	// rebasedMu guards rebased and unclosed. rebased holds the live temp refs
+	// with rebased members, by ref name; landing or deleting a ref drops its
+	// entry. unclosed holds the landed members whose merge request could not
+	// be closed yet, by IID.
+	rebasedMu sync.Mutex
+	rebased   map[string]rebasedBatch
+	unclosed  map[int]landedMember
+}
+
+// landedMember is the base a member landed on and the head it was admitted at.
+type landedMember struct{ base, sha string }
+
+// rebasedBatch is a temp ref tip and the members whose admitted head is not in
+// it because GitLab rebased them.
+type rebasedBatch struct {
+	tip     string
+	members []forge.PR
 }
 
 // counters are the retry readings the queue exposition reports.
@@ -116,7 +139,7 @@ func New(c Config) *Forge {
 		cl.HeaderName, cl.HeaderVal = "PRIVATE-TOKEN", c.Token
 	}
 	rate := forge.NewRateTracker("RateLimit-Remaining", "RateLimit-Reset")
-	f := &Forge{c: c, rate: rate}
+	f := &Forge{c: c, rate: rate, rebased: map[string]rebasedBatch{}, unclosed: map[int]landedMember{}}
 	cl.OnResponse = func(resp *http.Response) {
 		rate.Note(resp)
 		f.noteThrottle(resp)
@@ -227,7 +250,7 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 			if strings.HasPrefix(m.Title, scratchTitle) {
 				continue
 			}
-			if v := f.c.Labels.Evaluate(m.Labels, m.Draft); v.Admitted {
+			if v := f.c.Labels.Evaluate(m.Labels, m.Draft); v.Admitted && !f.retryClose(ctx, base, v.PR(m.IID, m.SHA)) {
 				out = append(out, v.PR(m.IID, m.SHA))
 			}
 		}
@@ -263,17 +286,19 @@ func (f *Forge) isAncestor(ctx context.Context, anc, desc string) (bool, error) 
 }
 
 // mergeScratch lands commit sha into target through a scratch branch and merge
-// request. conflict is true when GitLab refuses the merge. With rebase set, a
+// request. head is the commit GitLab merged: sha itself, or its replacement when
+// the request was rebased, or empty when target already contained sha.
+// conflict is true when GitLab refuses the merge. With rebase set, a
 // request that is not a fast-forward is rebased onto target first, which GitLab
 // requires under the "Fast-forward merge" method to add a second member to a
 // batch; landing on the base never rebases, so an untested commit cannot land.
-func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, rebase bool) (conflict bool, err error) {
+func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, rebase bool) (head string, conflict bool, err error) {
 	if in, err := f.contains(ctx, target, sha); err != nil || in {
-		return false, err
+		return "", false, err
 	}
 	scratch := scratchPrefix + sha[:min(len(sha), shaDisplayLen)]
 	if err := f.createBranch(ctx, scratch, sha); err != nil && restclient.Status(err) != http.StatusBadRequest {
-		return false, err
+		return "", false, err
 	}
 	defer func() { _ = f.DeleteRef(ctx, scratch) }()
 	var mr struct {
@@ -281,11 +306,11 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 	}
 	if err := f.send(ctx, http.MethodPost, "/merge_requests",
 		map[string]any{"source_branch": scratch, "target_branch": target, "title": scratchTitle + title}, &mr); err != nil {
-		return false, err
+		return "", false, err
 	}
-	head, conflict, err := f.prepareMerge(ctx, mr.IID, rebase)
+	head, conflict, err = f.prepareMerge(ctx, mr.IID, rebase)
 	if err != nil || conflict {
-		return conflict, err
+		return "", conflict, err
 	}
 	path := fmt.Sprintf("/merge_requests/%d/merge", mr.IID)
 	for attempt := 0; ; attempt++ {
@@ -293,13 +318,13 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		st := restclient.Status(err)
 		refused := mergeRefused(st)
 		if !refused || attempt >= mergeRetries {
-			return refused, err
+			return head, refused, err
 		}
 		f.stats.mergeRetries.Add(1)
 		f.logf("gitlab: merge of !%d into %s refused (HTTP %d), retrying (%d/%d)", mr.IID, target, st, attempt+1, mergeRetries)
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return "", false, ctx.Err()
 		case <-time.After(f.c.RetryPause):
 		}
 	}
@@ -388,8 +413,9 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 	if err := f.createBranch(ctx, name, parent); err != nil {
 		return "", err
 	}
+	var rebased []forge.PR
 	for _, m := range members {
-		conflict, err := f.mergeScratch(ctx, name, m.HeadSHA, fmt.Sprintf("Merge !%d into queue batch", m.Number), true)
+		head, conflict, err := f.mergeScratch(ctx, name, m.HeadSHA, fmt.Sprintf("Merge !%d into queue batch", m.Number), true)
 		switch {
 		case conflict:
 			_ = f.DeleteRef(ctx, name)
@@ -397,9 +423,87 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 		case err != nil:
 			_ = f.DeleteRef(ctx, name)
 			return "", err
+		case head != "" && head != m.HeadSHA:
+			rebased = append(rebased, m)
 		}
 	}
-	return f.BaseTip(ctx, name)
+	tip, err := f.BaseTip(ctx, name)
+	if err == nil && len(rebased) > 0 {
+		f.rebasedMu.Lock()
+		f.rebased[name] = rebasedBatch{tip: tip, members: rebased}
+		f.rebasedMu.Unlock()
+	}
+	return tip, err
+}
+
+// closeRebased closes the merge requests of the members that landed on base
+// under a rebased SHA in the batch at tip. The base has already moved, so a
+// failure is logged and never fails the landing.
+func (f *Forge) closeRebased(ctx context.Context, base, tip string) {
+	var landed []forge.PR
+	f.rebasedMu.Lock()
+	for name, b := range f.rebased {
+		if b.tip == tip {
+			landed = append(landed, b.members...)
+			delete(f.rebased, name)
+		}
+	}
+	f.rebasedMu.Unlock()
+	for _, m := range landed {
+		f.closeOrKeep(ctx, base, m)
+	}
+}
+
+// closeOrKeep closes a landed member's merge request, and remembers the member
+// when that fails so ListQueued leaves it out and tries again.
+func (f *Forge) closeOrKeep(ctx context.Context, base string, m forge.PR) {
+	err := f.closeLanded(ctx, base, m)
+	f.rebasedMu.Lock()
+	if err == nil {
+		delete(f.unclosed, m.Number)
+	} else {
+		f.unclosed[m.Number] = landedMember{base: base, sha: m.HeadSHA}
+	}
+	f.rebasedMu.Unlock()
+	if err != nil {
+		f.logf("gitlab: !%d landed on %s but its merge request could not be closed, retrying on the next queue listing: %v", m.Number, base, err)
+	}
+}
+
+// retryClose reports whether m already landed on base and is only still listed
+// because its merge request could not be closed, and tries to close it again.
+func (f *Forge) retryClose(ctx context.Context, base string, m forge.PR) bool {
+	f.rebasedMu.Lock()
+	landed := f.unclosed[m.Number] == landedMember{base: base, sha: m.HeadSHA}
+	f.rebasedMu.Unlock()
+	if landed {
+		f.closeOrKeep(ctx, base, m)
+	}
+	return landed
+}
+
+// closeLanded removes the queue label from m's merge request and closes it. It
+// leaves the request alone unless it is open into base at the admitted head: a
+// newer push has not landed, and an integration build's member number is a lane
+// index that need not name a merge request at all.
+func (f *Forge) closeLanded(ctx context.Context, base string, m forge.PR) error {
+	path := fmt.Sprintf("/merge_requests/%d", m.Number)
+	var mr struct {
+		State  string `json:"state"`
+		SHA    string `json:"sha"`
+		Target string `json:"target_branch"`
+	}
+	err := f.get(ctx, path, &mr)
+	if restclient.Status(err) == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if mr.State != stateOpened || mr.SHA != m.HeadSHA || mr.Target != base {
+		return nil
+	}
+	return f.send(ctx, http.MethodPut, path, map[string]string{"remove_labels": f.c.Labels.Queue, "state_event": "close"}, nil)
 }
 
 // RefStatus rules a batch ref only after reading every page of the commit's
@@ -458,14 +562,21 @@ func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	if !ok {
 		return forge.ErrBaseMoved
 	}
-	conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch", false)
+	_, conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch", false)
 	if conflict {
 		return forge.ErrBaseMoved
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	f.closeRebased(ctx, base, sha)
+	return nil
 }
 
 func (f *Forge) DeleteRef(ctx context.Context, name string) error {
+	f.rebasedMu.Lock()
+	delete(f.rebased, name)
+	f.rebasedMu.Unlock()
 	err := f.send(ctx, http.MethodDelete, branchURL(name), nil, nil)
 	if restclient.Status(err) == http.StatusNotFound {
 		return nil

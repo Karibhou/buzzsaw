@@ -19,6 +19,7 @@ const (
 	baseTip   = "aaaa"
 	memberSHA = "bbbb"
 	rebased   = "cccc"
+	batchRef  = "buzzsaw/queue/x"
 )
 
 // scripted answers only what a batch member merge needs, to pin the rebase
@@ -34,6 +35,13 @@ type scripted struct {
 	// next one merges, to pin the refused-merge retry handling.
 	refuseMerges int
 	refuseCode   int
+	// member is what the host reports for the member's own merge request,
+	// memberUpdates the updates it received, each answered with updateCode.
+	member        map[string]string
+	memberUpdates []map[string]string
+	updateCode    int
+	// listed is the head the queue listing shows for the labelled member.
+	listed string
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,10 +53,14 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(p, "/repository/merge_base"):
 		write(200, map[string]string{"id": baseTip})
+	case r.Method == "GET" && s.mergedSHA != "" && strings.HasSuffix(p, "/repository/branches/"+batchRef):
+		write(200, map[string]any{"commit": map[string]string{"id": s.mergedSHA}})
 	case r.Method == "GET" && strings.Contains(p, "/repository/branches/"):
 		write(200, map[string]any{"commit": map[string]string{"id": baseTip}})
 	case r.Method == "POST" && strings.HasSuffix(p, "/repository/branches"):
 		write(201, nil)
+	case r.Method == "GET" && s.listed != "" && strings.HasSuffix(p, "/merge_requests"):
+		write(200, []map[string]any{{"iid": 2, "sha": s.listed, "labels": []string{"queue"}}})
 	case r.Method == "DELETE":
 		write(204, nil)
 	case r.Method == "POST" && strings.HasSuffix(p, "/merge_requests"):
@@ -62,6 +74,13 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sha = rebased
 		}
 		write(200, map[string]any{"detailed_merge_status": s.status, "sha": sha, "merge_error": s.mergeErr})
+	case r.Method == "GET" && strings.HasSuffix(p, "/merge_requests/2") && s.member != nil:
+		write(200, s.member)
+	case r.Method == "PUT" && strings.HasSuffix(p, "/merge_requests/2"):
+		var update map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&update)
+		s.memberUpdates = append(s.memberUpdates, update)
+		write(s.updateCode, nil)
 	case r.Method == "PUT" && strings.HasSuffix(p, "/merge"):
 		if s.refuseMerges > 0 {
 			s.refuseMerges--
@@ -87,7 +106,7 @@ func newScripted(t *testing.T, status, mergeErr string) (*scripted, *gitlab.Forg
 // mustStageMember stages PR 2's head as the only batch member.
 func mustStageMember(t *testing.T, gl *gitlab.Forge) {
 	t.Helper()
-	if _, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}}); err != nil {
+	if _, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,7 +121,7 @@ func TestBatchMemberIsRebasedWhenNotFastForward(t *testing.T) {
 
 func TestRebaseFailureIsAConflict(t *testing.T) {
 	_, gl := newScripted(t, "need_rebase", "Rebase failed: conflict")
-	_, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
+	_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
 	var ce *forge.ConflictError
 	if !errors.As(err, &ce) || ce.PR != 2 {
 		t.Fatalf("want ConflictError for PR 2, got %v", err)
@@ -118,6 +137,92 @@ func TestLandingNeverRebases(t *testing.T) {
 	for _, c := range s.calls {
 		if strings.HasSuffix(c, "/rebase") {
 			t.Fatalf("landing must not rebase: %v", s.calls)
+		}
+	}
+}
+
+// A rebased member lands under a new SHA, so GitLab leaves its merge request
+// open and admitted: the adapter must close it, but only while it still shows
+// the head that landed.
+func TestLandingClosesRebasedMembers(t *testing.T) {
+	opened := func(sha, target string) map[string]string {
+		return map[string]string{"state": "opened", "sha": sha, "target_branch": target}
+	}
+	for _, tc := range []struct {
+		name       string
+		status     string
+		member     map[string]string
+		updateCode int
+		dropRef    bool
+		updates    int
+		logged     int
+	}{
+		{name: "rebased member is closed", status: "need_rebase", member: opened(memberSHA, "main"), updateCode: 200, updates: 1},
+		{name: "failed close is logged, not returned", status: "need_rebase", member: opened(memberSHA, "main"), updateCode: 500, updates: 1, logged: 1},
+		{name: "new commits are left alone", status: "need_rebase", member: opened("dddd", "main"), updateCode: 200},
+		{name: "other target is left alone", status: "need_rebase", member: opened(memberSHA, "dev"), updateCode: 200},
+		{name: "already closed", status: "need_rebase", updateCode: 200,
+			member: map[string]string{"state": "closed", "sha": memberSHA, "target_branch": "main"}},
+		{name: "no such merge request", status: "need_rebase", updateCode: 200},
+		{name: "member that was not rebased", status: "mergeable", member: opened(memberSHA, "main"), updateCode: 200},
+		{name: "deleted temp ref is forgotten", status: "need_rebase", member: opened(memberSHA, "main"), updateCode: 200, dropRef: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gl, lines := newLogged(t, &scripted{status: tc.status, member: tc.member, updateCode: tc.updateCode})
+			mustStageMember(t, gl)
+			if len(s.memberUpdates) != 0 {
+				t.Fatalf("staging must not touch the member: %v", s.memberUpdates)
+			}
+			tip := s.mergedSHA
+			if tc.dropRef {
+				if err := gl.DeleteRef(context.Background(), batchRef); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := gl.FastForward(context.Background(), "main", tip); err != nil {
+				t.Fatalf("landing must succeed: %v", err)
+			}
+			if len(s.memberUpdates) != tc.updates || len(*lines) != tc.logged {
+				t.Fatalf("updates = %v, log = %q, want %d and %d", s.memberUpdates, *lines, tc.updates, tc.logged)
+			}
+			for _, u := range s.memberUpdates {
+				if u["state_event"] != "close" || u["remove_labels"] != "queue" {
+					t.Fatalf("update must close and unlabel the member, got %v", u)
+				}
+			}
+		})
+	}
+}
+
+// A landed member whose close failed still carries the queue label: it must
+// stay out of the queue while the close is retried.
+func TestUnclosedLandedMemberIsNotRequeued(t *testing.T) {
+	s, gl, _ := newLogged(t, &scripted{status: "need_rebase", updateCode: 500, listed: memberSHA,
+		member: map[string]string{"state": "opened", "sha": memberSHA, "target_branch": "main"}})
+	mustStageMember(t, gl)
+	if err := gl.FastForward(context.Background(), "main", s.mergedSHA); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name            string
+		listed          string
+		updateCode      int
+		queued, updates int
+	}{
+		{name: "close still failing", listed: memberSHA, updateCode: 500, updates: 2},
+		{name: "new commits are admitted", listed: "dddd", updateCode: 500, queued: 1, updates: 2},
+		{name: "retried close succeeds", listed: memberSHA, updateCode: 200, updates: 3},
+		{name: "closed member is forgotten", listed: memberSHA, updateCode: 200, queued: 1, updates: 3},
+	} {
+		s.mu.Lock()
+		s.listed, s.updateCode = step.listed, step.updateCode
+		s.mu.Unlock()
+		got, err := gl.ListQueued(context.Background(), "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != step.queued || len(s.memberUpdates) != step.updates {
+			t.Fatalf("%s: queued = %v, updates = %d, want %d queued and %d updates", step.name, got, len(s.memberUpdates), step.queued, step.updates)
 		}
 	}
 }
