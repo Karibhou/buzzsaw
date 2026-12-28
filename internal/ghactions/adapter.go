@@ -43,7 +43,8 @@ type Adapter struct {
 	repo  string
 	api   API
 	cache Cache
-	// mem keeps completed-run jobs (immutable) across refreshes in a long-lived server.
+	// mem keeps completed-attempt jobs (immutable) across refreshes in a long-lived
+	// server, keyed by jobsKey.
 	mem sync.Map
 	// runNames maps run id to workflow name for runs seen by ListRuns, so
 	// ListArtifacts can name a PR run's workflow without another API call.
@@ -142,7 +143,7 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 			// the caller guards, so a panic here would kill the process.
 			// Turn it into this pool's error path instead.
 			defer panics.Recover(&errs[i], fmt.Sprintf("jobs for run %d", runs[i].ID))
-			jobs, ok := a.cachedJobs(runs[i].ID)
+			jobs, ok := a.cachedJobs(runs[i].ID, runs[i].RunAttempt)
 			if !ok {
 				if spent.Add(1) > budget {
 					// Over budget: approximate with run-level timing instead of a jobs call.
@@ -150,7 +151,7 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 					jobs = runLevelJobs(runs[i])
 				} else {
 					var err error
-					if jobs, err = a.jobs(ctx, runs[i].ID); err != nil {
+					if jobs, err = a.jobs(ctx, runs[i].ID, runs[i].RunAttempt); err != nil {
 						errs[i] = err
 						return
 					}
@@ -281,23 +282,35 @@ func runLevelJobs(r apiRun) []apiJob {
 	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, StartedAt: start, CompletedAt: r.UpdatedAt, Estimated: true}}
 }
 
-// cachedJobs returns jobs for a completed run from memory or the disk cache.
-func (a *Adapter) cachedJobs(runID int64) ([]apiJob, bool) {
-	if v, ok := a.mem.Load(runID); ok {
+// jobsKey is the memory and disk cache key for the jobs of a run's attempt. A
+// re-run keeps the run id and replaces the jobs, so later attempts get their
+// own key; the first keeps the bare id so existing disk entries stay usable.
+func (a *Adapter) jobsKey(runID int64, attempt int) string {
+	key := fmt.Sprintf("jobs/%s/%d", a.repo, runID)
+	if attempt > 1 {
+		key += fmt.Sprintf("/%d", attempt)
+	}
+	return key
+}
+
+// cachedJobs returns jobs for a completed run attempt from memory or the disk cache.
+func (a *Adapter) cachedJobs(runID int64, attempt int) ([]apiJob, bool) {
+	key := a.jobsKey(runID, attempt)
+	if v, ok := a.mem.Load(key); ok {
 		jobs, _ := v.([]apiJob)
 		return jobs, true
 	}
 	var jobs []apiJob
-	if a.cache.Load(fmt.Sprintf("jobs/%s/%d", a.repo, runID), &jobs) {
-		a.mem.Store(runID, jobs)
+	if a.cache.Load(key, &jobs) {
+		a.mem.Store(key, jobs)
 		return jobs, true
 	}
 	return nil, false
 }
 
-// jobs fetches the jobs of a completed run, which are immutable and cached.
-func (a *Adapter) jobs(ctx context.Context, runID int64) ([]apiJob, error) {
-	key := fmt.Sprintf("jobs/%s/%d", a.repo, runID)
+// jobs fetches the jobs of a completed run attempt, which are immutable and cached.
+func (a *Adapter) jobs(ctx context.Context, runID int64, attempt int) ([]apiJob, error) {
+	key := a.jobsKey(runID, attempt)
 	var jobs []apiJob
 	if a.cache.Load(key, &jobs) {
 		return jobs, nil
@@ -315,7 +328,7 @@ func (a *Adapter) jobs(ctx context.Context, runID int64) ([]apiJob, error) {
 		}
 	}
 	a.cache.Save(key, jobs)
-	a.mem.Store(runID, jobs)
+	a.mem.Store(key, jobs)
 	return jobs, nil
 }
 

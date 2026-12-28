@@ -21,8 +21,9 @@ type Adapter interface {
 `internal/ghactions` talks to the REST API through a small `API` interface. Tests
 use a fake. The HTTP client retries with backoff and waits out rate limits
 (Retry-After or X-RateLimit-Reset). Completed-run jobs and closed PRs are cached
-on disk. Runs whose `pull_requests` field is empty (common for fork PRs) are
-attributed through the PR list by head repo and branch within the PR lifetime.
+on disk. A re-run keeps its run id, so jobs are cached per run attempt. Runs
+whose `pull_requests` field is empty (common for fork PRs) are attributed through
+the PR list by head repo and branch within the PR lifetime.
 
 ## Tekton adapter (planned)
 

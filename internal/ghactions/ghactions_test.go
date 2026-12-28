@@ -58,6 +58,65 @@ func TestListRunsBranchFilterAndCache(t *testing.T) {
 	}
 }
 
+// A re-run keeps the run id, so jobs cached for an earlier attempt must not be
+// served for a later one.
+func TestListRunsRerunRefetchesJobs(t *testing.T) {
+	listing := func(attempt int) string {
+		return fmt.Sprintf(`{"workflow_runs":[{"id":1,"run_attempt":%d,"pull_requests":[{"number":7}]}]}`, attempt)
+	}
+	for _, tc := range []struct {
+		name    string
+		restart bool // a new adapter sees only the disk cache
+	}{
+		{"memory cache", false},
+		{"disk cache", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &fakeAPI{routes: map[string]string{}}
+			cache := DirCache{Dir: t.TempDir()}
+			ad := New("o/r", api, cache)
+			check := func(attempt int, conclusion string, wantCalls int32) {
+				t.Helper()
+				api.routes["repos/o/r/actions/runs?"] = listing(attempt)
+				api.routes["repos/o/r/actions/runs/"] = fmt.Sprintf(`{"jobs":[{"name":"j","conclusion":%q}]}`, conclusion)
+				before := api.calls.Load()
+				runs, err := ad.ListRuns(context.Background(), ci.Query{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := runs[0].Jobs[0].Conclusion; got != conclusion {
+					t.Fatalf("attempt %d: job conclusion %q, want %q", attempt, got, conclusion)
+				}
+				if got := api.calls.Load() - before; got != wantCalls {
+					t.Fatalf("attempt %d: %d API calls, want %d", attempt, got, wantCalls)
+				}
+			}
+			check(1, "failure", 2)
+			if tc.restart {
+				ad = New("o/r", api, cache)
+			}
+			check(2, "success", 2)
+			check(2, "success", 1) // the new attempt is cached too
+		})
+	}
+}
+
+// Entries written under the bare run id stay usable for a first attempt.
+func TestListRunsFirstAttemptUsesExistingDiskEntry(t *testing.T) {
+	api := &fakeAPI{routes: map[string]string{
+		"repos/o/r/actions/runs?": `{"workflow_runs":[{"id":1,"run_attempt":1,"pull_requests":[{"number":7}]}]}`,
+	}}
+	cache := DirCache{Dir: t.TempDir()}
+	cache.Save("jobs/o/r/1", []apiJob{{Name: "cached"}})
+	runs, err := New("o/r", api, cache).ListRuns(context.Background(), ci.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs[0].Jobs) != 1 || runs[0].Jobs[0].Name != "cached" {
+		t.Fatalf("existing entry not used: %+v", runs[0].Jobs)
+	}
+}
+
 func TestPullRequestMerged(t *testing.T) {
 	api := &fakeAPI{routes: map[string]string{"repos/o/r/pulls/1": `{"state":"closed","merged_at":"2026-12-01T00:00:00Z"}`}}
 	pr, err := New("o/r", api, nil).PullRequest(context.Background(), 1)

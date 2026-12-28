@@ -17,7 +17,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
-// Cache stores immutable API results (jobs of completed runs, closed PRs).
+// Cache stores immutable API results (jobs of completed run attempts, closed PRs).
 type Cache interface {
 	Load(key string, v any) bool
 	Save(key string, v any)
