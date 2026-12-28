@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/gitlab"
@@ -76,11 +74,11 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.status, s.rebase = "mergeable", true
 		write(202, map[string]bool{"rebase_in_progress": true})
 	case r.Method == "GET" && strings.HasSuffix(p, "/merge_requests/9"):
-		sha := memberSHA
+		sha, mergeErr := memberSHA, ""
 		if s.rebase {
-			sha = rebased
+			sha, mergeErr = rebased, s.mergeErr
 		}
-		write(200, map[string]any{"detailed_merge_status": s.status, "sha": sha, "merge_error": s.mergeErr})
+		write(200, map[string]any{"detailed_merge_status": s.status, "sha": sha, "merge_error": mergeErr})
 	case r.Method == "GET" && strings.HasSuffix(p, "/merge_requests/2") && s.member != nil:
 		write(200, s.member)
 	case r.Method == "PUT" && strings.HasSuffix(p, "/merge_requests/2"):
@@ -103,13 +101,6 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func newScripted(t *testing.T, status, mergeErr string) (*scripted, *gitlab.Forge) {
-	s := &scripted{status: status, mergeErr: mergeErr}
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	return s, gitlab.New(gitlab.Config{BaseURL: srv.URL + "/api/v4", Repo: "g/p", RetryPause: time.Millisecond})
-}
-
 // mustStageMember stages PR 2's head as the only batch member.
 func mustStageMember(t *testing.T, gl *gitlab.Forge) {
 	t.Helper()
@@ -119,19 +110,10 @@ func mustStageMember(t *testing.T, gl *gitlab.Forge) {
 }
 
 func TestBatchMemberIsRebasedWhenNotFastForward(t *testing.T) {
-	s, gl := newScripted(t, "need_rebase", "")
+	s, gl, _ := newLogged(t, &scripted{status: "need_rebase"})
 	mustStageMember(t, gl)
 	if s.mergedSHA != rebased {
 		t.Fatalf("merge must use the rebased head %q, got %q", rebased, s.mergedSHA)
-	}
-}
-
-func TestRebaseFailureIsAConflict(t *testing.T) {
-	_, gl := newScripted(t, "need_rebase", "Rebase failed: conflict")
-	_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
-	var ce *forge.ConflictError
-	if !errors.As(err, &ce) || ce.PR != 2 {
-		t.Fatalf("want ConflictError for PR 2, got %v", err)
 	}
 }
 
@@ -145,12 +127,12 @@ func TestLandingNeverRebases(t *testing.T) {
 		{name: "base moved during the landing", tipAfterCheck: "dddd", moved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, gl := newScripted(t, "need_rebase", "")
-			s.tipAfterCheck = tc.tipAfterCheck
+			s, gl, lines := newLogged(t, &scripted{status: "need_rebase", tipAfterCheck: tc.tipAfterCheck})
 			err := gl.FastForward(context.Background(), "main", memberSHA)
 			if err == nil || errors.Is(err, forge.ErrBaseMoved) != tc.moved {
 				t.Fatalf("got %v, want base moved %v", err, tc.moved)
 			}
+			checkConflictLog(t, *lines, 0, `path=prepareMerge/status HTTP 200 detailed_merge_status="need_rebase" merge_error=""`)
 			for _, c := range s.calls {
 				if strings.HasSuffix(c, "/rebase") {
 					t.Fatalf("landing must not rebase: %v", s.calls)
