@@ -185,7 +185,8 @@ already recovered theirs), logged to stderr with its stack and retried, and coun
 and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration lane's own counters
 (`buzzsaw_queue_integrate_integrations_total`, `_builds_total`, `_conflicts_total`, `_failures_total`,
 `_orphans_removed_total`, `_trigger_errors_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
-visible in a scrape. An idle queue keeps the gauge near the poll interval; a stuck one
+visible in a scrape, and `buzzsaw_queue_integrate_skipped_lanes` counts the lanes whose tip failed alone and have not
+reached the trunk since. An idle queue keeps the gauge near the poll interval; a stuck one
 (for example a revoked App token) grows it without bound, so alert on it (`deploy/buzzsaw-alerts.yaml` ships a rule for it, with the procedure in `runbooks/queue.md`). Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
 The same `-metrics-addr` listener also serves `GET /healthz` as the process's probe: it answers
 200 while every lane, and with `-integrate` the integration lane, has completed a successful

@@ -139,6 +139,26 @@ recovery, until the past-bound samples leave the window. If the run uses a
 longer `-poll`, recompute the bound as 3 times that interval before reading
 this alert as a stall.
 
+## BuzzsawQueueLaneNotIntegrating
+
+```promql
+buzzsaw_queue_integrate_skipped_lanes > 0
+```
+
+**Symptom.** With `-integrate`, at least one lane tip has conflicted or failed
+CI on its own, and that lane has not reached the trunk for 30 minutes. PRs the
+lane merged are on `BASE-lane-i` but not on the trunk. The other lanes keep
+integrating and ticks still succeed, so no other alert fires.
+
+**Diagnosis.** stderr logs `integration skips lane until it moves` at warn
+severity with the lane, the tip and the cause (a merge conflict with the
+trunk, or the failed build's detail), once for each tip given up on.
+
+**Remediation.** Push a fix or a revert to the named lane branch, or merge the
+trunk into it to resolve a conflict. A skipped tip is not retried until the
+lane moves; if the failure was a CI flake, restarting the queue retries it.
+The gauge falls once the lane reaches the trunk.
+
 ## BuzzsawQueueReviewGateFailingOpen
 
 ```promql

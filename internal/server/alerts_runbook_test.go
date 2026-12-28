@@ -109,6 +109,7 @@ func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
+		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 	} {

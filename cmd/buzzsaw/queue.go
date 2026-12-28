@@ -455,6 +455,15 @@ func wireGateLog(q *mergeq.Queue, rec *obs.Recorder, stderr io.Writer) {
 	}
 }
 
+// wireSkippedLaneLog names each lane the integration lane gives up on, so its
+// merged PRs not reaching the trunk can be traced to a lane, tip and cause.
+func wireSkippedLaneLog(g *mergeq.Integrator, stderr io.Writer) {
+	logger := newLogger(stderr)
+	g.SkippedLaneLog = func(lane, tip, cause string) {
+		logger.Warn("integration skips lane until it moves", "lane", lane, "tip", tip, "cause", cause)
+	}
+}
+
 // loop ticks q until ctx ends. Transient errors are logged with a timestamp,
 // counted in the queue's tick_errors_total, and retried.
 func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
@@ -668,6 +677,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "queue run:", err)
 				return 2
 			}
+			wireSkippedLaneLog(g, stderr)
 		}
 		if qf.metricsAddr != "" {
 			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures),

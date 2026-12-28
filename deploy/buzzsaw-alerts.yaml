@@ -111,6 +111,15 @@ spec:
             summary: Buzzsaw queue keeps crossing the liveness bound across restarts
             description: The last successful tick has been older than the /healthz bound (90 seconds, three times the default 30 second poll interval; scale it with your -poll) for at least ten 30 second samples inside an hour, so the liveness probe restarts the pod before the 30 minute BuzzsawQueueStuck bound and the gauge reset at every process start keeps that alert silent.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuestuckacrossrestarts
+        - alert: BuzzsawQueueLaneNotIntegrating
+          expr: buzzsaw_queue_integrate_skipped_lanes > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw integration lane is not getting a lane branch onto the trunk
+            description: A lane tip conflicted or failed CI on its own and nothing from that lane has reached the trunk for 30 minutes. PRs merged by the lane stay on the lane branch while ticks still succeed.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuelanenotintegrating
         - alert: BuzzsawQueueReviewGateFailingOpen
           expr: increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0
           for: 15m

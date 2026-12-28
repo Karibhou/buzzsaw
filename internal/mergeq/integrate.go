@@ -49,6 +49,12 @@ type integration struct {
 // falls back to one lane at a time, and a lane tip that fails alone is skipped
 // until the lane moves, so one bad lane cannot stall the others.
 type Integrator struct {
+	// SkippedLaneLog, when set, is told each time a lane tip fails alone and
+	// is skipped, with the cause. Ticks still succeed, so nothing else names
+	// the lane. Set it before the first Tick; it is called under the lane's
+	// lock and must not call back into the integrator.
+	SkippedLaneLog func(lane, tip, cause string)
+
 	f     forge.Forge
 	cfg   IntegratorConfig
 	lanes []Lane
@@ -179,6 +185,8 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 		return false, err
 	}
 	if sha == trunkTip {
+		// These lanes hold nothing the trunk lacks, so none is stranded.
+		g.unskip(idx)
 		return false, g.f.DeleteRef(ctx, name)
 	}
 	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
@@ -192,11 +200,29 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 	return true, nil
 }
 
+// skip leaves a lane tip that failed alone out of builds until the lane moves.
+func (g *Integrator) skip(laneIdx int, tip, cause string) {
+	name := g.lanes[laneIdx].Name
+	g.bad[name] = tip
+	if g.SkippedLaneLog != nil {
+		g.SkippedLaneLog(name, tip, cause)
+	}
+}
+
+// unskip forgets the failed tips of lanes that are back on the trunk. A lane
+// that only moved stays counted until its new tip gets there, so a busy lane
+// that keeps failing cannot reset the gauge with every push.
+func (g *Integrator) unskip(idx []int) {
+	for _, i := range idx {
+		delete(g.bad, g.lanes[i].Name)
+	}
+}
+
 // blame handles a conflict on lane laneIdx: alone it is skipped until the lane
 // moves, in a combined build the next attempt goes one lane at a time.
 func (g *Integrator) blame(laneIdx int, idx []int, tips []string) {
 	if len(idx) == 1 {
-		g.bad[g.lanes[laneIdx].Name] = tips[0]
+		g.skip(laneIdx, tips[0], "merge conflict with the trunk")
 		return
 	}
 	g.single = true
@@ -215,7 +241,7 @@ func (g *Integrator) check(ctx context.Context) error {
 		g.stats.Failures++
 		g.cur = nil
 		if len(c.lanes) == 1 {
-			g.bad[g.lanes[c.lanes[0]].Name] = c.tips[0]
+			g.skip(c.lanes[0], c.tips[0], "CI failed: "+st.Detail)
 			g.single = false
 		} else {
 			g.single = true
@@ -235,6 +261,7 @@ func (g *Integrator) check(ctx context.Context) error {
 	}
 	g.cur = nil
 	g.stats.Integrations += len(c.lanes)
+	g.unskip(c.lanes)
 	g.single = false
 	return g.f.DeleteRef(ctx, c.name)
 }

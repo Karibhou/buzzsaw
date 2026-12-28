@@ -370,3 +370,56 @@ func TestIntegratorRebuildsWhenTrunkMovesBeforeLanding(t *testing.T) {
 	}
 	wantLanded(t, f, g, head, 2)
 }
+
+// A lane tip that fails alone is skipped while ticks still succeed, so the
+// gauge and the log line are all that say its PRs are not reaching the trunk.
+func TestIntegratorReportsSkippedLaneUntilItReachesTheTrunk(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		push map[string]string // pushed to the lane after it is reset to the trunk
+	}{
+		{name: "lane reset to the trunk"},
+		{name: "fixed tip integrated", push: map[string]string{"b/fix": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSkippedLaneReport(t, tc.push) })
+	}
+}
+
+func testSkippedLaneReport(t *testing.T, push map[string]string) {
+	t.Helper()
+	r := newIntegrationRig(t, 3)
+	var logged []string
+	r.g.SkippedLaneLog = func(lane, tip, cause string) { logged = append(logged, lane+" "+cause) }
+	r.f.AddPR(1, mergeq.LaneName(0), map[string]string{"a/x": "1", "shared": "from-a"}, 0)
+	r.f.AddPR(2, mergeq.LaneName(1), map[string]string{"b/x": "1", "shared": "from-b"}, 0)
+	r.f.Enqueue(1)
+	r.f.Enqueue(2)
+	r.run(t, 4*time.Hour)
+	if n := r.g.Snapshot().SkippedLanes; n != 1 {
+		t.Fatalf("skipped lanes %d, want 1", n)
+	}
+	want := mergeq.LaneName(1) + " merge conflict with the trunk"
+	if len(logged) != 1 || logged[0] != want {
+		t.Fatalf("logged %q, want one %q", logged, want)
+	}
+	var b strings.Builder
+	r.g.Snapshot().WritePrometheus(&b)
+	if !strings.Contains(b.String(), "buzzsaw_queue_integrate_skipped_lanes 1\n") {
+		t.Fatalf("gauge missing from exposition:\n%s", b.String())
+	}
+	// The operator resets the lane to the trunk, dropping what conflicted.
+	trunk, _ := r.f.BaseTip(context.Background(), base)
+	if err := r.f.DeleteRef(context.Background(), mergeq.LaneName(1)); err != nil {
+		t.Fatal(err)
+	}
+	if !r.f.CreateRef(mergeq.LaneName(1), trunk) {
+		t.Fatal("cannot reset the lane")
+	}
+	if push != nil {
+		r.f.ExternalPush(mergeq.LaneName(1), push)
+	}
+	r.run(t, time.Hour)
+	if n := r.g.Snapshot().SkippedLanes; n != 0 {
+		t.Fatalf("skipped lanes %d after the lane returned to the trunk, want 0", n)
+	}
+}

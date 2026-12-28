@@ -65,6 +65,9 @@ type IntegratorSnapshot struct {
 	TickErrors           int
 	TickPanics           int
 	SinceLastTickSuccess time.Duration
+	// SkippedLanes counts lanes whose tip failed alone and that have not
+	// reached the trunk since.
+	SkippedLanes int
 }
 
 func (s *IntegratorSnapshot) setSinceLastTickSuccess(d time.Duration) { s.SinceLastTickSuccess = d }
@@ -83,7 +86,7 @@ func (g *Integrator) Snapshot() IntegratorSnapshot {
 
 // snapshotLocked is Snapshot for a caller that holds the lane's lock.
 func (g *Integrator) snapshotLocked() IntegratorSnapshot {
-	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, TickPanics: g.health.panics, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now())}
+	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, TickPanics: g.health.panics, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now()), SkippedLanes: len(g.bad)}
 }
 
 // tickSnapshot is the metrics view of an owner whose ticks a tickHealth
@@ -159,4 +162,6 @@ func (s IntegratorSnapshot) WritePrometheus(w io.Writer) {
 		tickPanicsHelp, s.TickPanics)
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_last_tick_success_seconds %s\n# TYPE buzzsaw_queue_integrate_last_tick_success_seconds gauge\nbuzzsaw_queue_integrate_last_tick_success_seconds %g\n",
 		lastTickSuccessHelp, s.SinceLastTickSuccess.Seconds())
+	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_skipped_lanes Lanes whose tip conflicted or failed CI alone and that have not reached the trunk since.\n# TYPE buzzsaw_queue_integrate_skipped_lanes gauge\nbuzzsaw_queue_integrate_skipped_lanes %d\n",
+		s.SkippedLanes)
 }
