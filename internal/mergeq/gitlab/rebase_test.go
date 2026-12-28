@@ -38,6 +38,10 @@ type scripted struct {
 	member        map[string]string
 	memberUpdates []map[string]string
 	updateCode    int
+	// tipAfterCheck is where the base moves once its ancestry was checked for
+	// the first time, to pin a push that races the landing.
+	tipAfterCheck string
+	checked       bool
 	// listed is the head the queue listing shows for the labelled member.
 	listed string
 }
@@ -50,9 +54,12 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	write := func(code int, v any) { w.WriteHeader(code); _ = json.NewEncoder(w).Encode(v) }
 	switch {
 	case strings.HasSuffix(p, "/repository/merge_base"):
+		s.checked = true
 		write(200, map[string]string{"id": baseTip})
 	case r.Method == "GET" && s.mergedSHA != "" && strings.HasSuffix(p, "/repository/branches/"+batchRef):
 		write(200, map[string]any{"commit": map[string]string{"id": s.mergedSHA}})
+	case r.Method == "GET" && s.checked && s.tipAfterCheck != "" && strings.Contains(p, "/repository/branches/"):
+		write(200, map[string]any{"commit": map[string]string{"id": s.tipAfterCheck}})
 	case r.Method == "GET" && strings.Contains(p, "/repository/branches/"):
 		write(200, map[string]any{"commit": map[string]string{"id": baseTip}})
 	case r.Method == "POST" && strings.HasSuffix(p, "/repository/branches"):
@@ -111,16 +118,27 @@ func TestBatchMemberIsRebasedWhenNotFastForward(t *testing.T) {
 }
 
 func TestLandingNeverRebases(t *testing.T) {
-	s, gl, lines := newLogged(t, &scripted{status: "need_rebase"})
-	err := gl.FastForward(context.Background(), "main", memberSHA)
-	if !errors.Is(err, forge.ErrBaseMoved) {
-		t.Fatalf("want ErrBaseMoved, got %v", err)
-	}
-	checkConflictLog(t, *lines, 0, `path=prepareMerge/status HTTP 200 detailed_merge_status="need_rebase" merge_error=""`)
-	for _, c := range s.calls {
-		if strings.HasSuffix(c, "/rebase") {
-			t.Fatalf("landing must not rebase: %v", s.calls)
-		}
+	for _, tc := range []struct {
+		name          string
+		tipAfterCheck string
+		moved         bool
+	}{
+		{name: "base unmoved"},
+		{name: "base moved during the landing", tipAfterCheck: "dddd", moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gl, lines := newLogged(t, &scripted{status: "need_rebase", tipAfterCheck: tc.tipAfterCheck})
+			err := gl.FastForward(context.Background(), "main", memberSHA)
+			if err == nil || errors.Is(err, forge.ErrBaseMoved) != tc.moved {
+				t.Fatalf("got %v, want base moved %v", err, tc.moved)
+			}
+			checkConflictLog(t, *lines, 0, `path=prepareMerge/status HTTP 200 detailed_merge_status="need_rebase" merge_error=""`)
+			for _, c := range s.calls {
+				if strings.HasSuffix(c, "/rebase") {
+					t.Fatalf("landing must not rebase: %v", s.calls)
+				}
+			}
+		})
 	}
 }
 

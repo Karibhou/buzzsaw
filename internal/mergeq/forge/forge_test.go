@@ -1,8 +1,10 @@
 package forge
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -45,6 +47,37 @@ func TestConflictError(t *testing.T) {
 	}
 	if ce.PR != 42 {
 		t.Errorf("ConflictError.PR = %d, want 42", ce.PR)
+	}
+}
+
+// tipForge answers only BaseTip.
+type tipForge struct {
+	Forge
+	err error
+}
+
+func (f tipForge) BaseTip(context.Context, string) (string, error) { return "tip", f.err }
+
+func TestRefusedLanding(t *testing.T) {
+	refusal, readErr := errors.New("protected"), errors.New("unreachable")
+	for _, tc := range []struct {
+		name     string
+		ancestor bool
+		tipErr   error
+		err      error
+		want     []error
+	}{
+		{name: "base moved", want: []error{ErrBaseMoved}},
+		{name: "base unmoved", ancestor: true, want: []error{refusal}},
+		{name: "tip unreadable", ancestor: true, tipErr: readErr, want: []error{refusal, readErr}},
+		{name: "ancestry unreadable", err: readErr, want: []error{refusal, readErr}},
+	} {
+		got := RefusedLanding(context.Background(), tipForge{err: tc.tipErr}, "main", refusal, func(string) (bool, error) { return tc.ancestor, tc.err })
+		for _, e := range []error{ErrBaseMoved, refusal, readErr} {
+			if errors.Is(got, e) != slices.Contains(tc.want, e) {
+				t.Errorf("%s: got %v, want exactly %v", tc.name, got, tc.want)
+			}
+		}
 	}
 }
 

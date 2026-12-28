@@ -22,6 +22,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -571,6 +572,10 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 	return forge.Status{State: forge.Pending}, nil
 }
 
+// errNotMergeable is the refusal of a landing whose merge request GitLab
+// reports as conflicting or in need of a rebase.
+var errNotMergeable = errors.New("gitlab: the merge request conflicts or needs a rebase")
+
 func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	tip, err := f.BaseTip(ctx, base)
 	if err != nil {
@@ -585,7 +590,10 @@ func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	}
 	_, conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch", false)
 	if conflict {
-		return forge.ErrBaseMoved
+		if err == nil {
+			err = errNotMergeable
+		}
+		return forge.RefusedLanding(ctx, f, base, err, func(tip string) (bool, error) { return f.isAncestor(ctx, tip, sha) })
 	}
 	if err != nil {
 		return err

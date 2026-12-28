@@ -139,7 +139,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
 	case r.Method == "GET" && compare.MatchString(p):
 		sub := compare.FindStringSubmatch(p)
-		tip, _ := m.f.RefSHA(sub[1])
+		tip, ok := m.f.RefSHA(sub[1])
+		if !ok {
+			tip = sub[1] // a commit, not a branch
+		}
 		total := 1
 		if m.f.Contains(tip, sub[2]) {
 			total = 0
@@ -361,6 +364,7 @@ func newEnv(t *testing.T, kind string) env {
 func harness(e env) forgetest.Harness {
 	h := forgetest.FakeHarness(e.f, e.fj, e.now)
 	h.FailStatusPastPageOne = e.m.failStatusPastPageOne
+	h.RefuseLanding = func() { e.m.refusesMergeable = true }
 	return h
 }
 
@@ -539,38 +543,53 @@ func TestStalledMergeabilityKeepsThePRAndLandsLater(t *testing.T) {
 	}
 }
 
-// TestStalledLandingKeepsThePipeline reproduces the raised lane invalidations
-// of the same run: a landing whose 405 outlived the retry budget was read as a
-// moved base, and the queue dropped and rebuilt a pipeline the host still
-// held. The stall must cost neither the tested batch nor the pipeline.
-func TestStalledLandingKeepsThePipeline(t *testing.T) {
-	e := newEnv(t, "forgejo")
-	q := queueOver(e)
-	h := harness(e)
-	h.AddQueuedPR(1, map[string]string{"a": "1"})
-	if err := q.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if s := q.Stats(); s.BatchesBuilt != 1 || q.InFlight() != 1 {
-		t.Fatalf("want one batch in flight, got %+v inflight=%d", s, q.InFlight())
-	}
-	h.FinishCI()
-	e.m.neverChecks = true
-	if err := q.Tick(context.Background()); err == nil {
-		t.Fatal("a stalled landing must surface the merge error, not swallow it")
-	}
-	if s := q.Stats(); s.Invalidations != 0 || s.BaseMovedCount != 0 || s.BatchesBuilt != 1 {
-		t.Fatalf("a stalled landing must not drop the pipeline: %+v", s)
-	}
-	e.m.neverChecks = false
-	if err := q.Tick(context.Background()); err != nil {
-		t.Fatalf("recovered host: %v", err)
-	}
-	if !h.Merged(1) {
-		t.Fatal("the batch must land once the host recovers")
-	}
-	if s := q.Stats(); s.BatchesBuilt != 1 || s.Invalidations != 0 {
-		t.Fatalf("landing after the stall must reuse the tested batch: %+v", s)
+// TestUnlandableBatchKeepsThePipeline: a landing the host does not accept while
+// the base is unmoved must cost neither the tested batch nor the pipeline. The
+// stalled host reproduces the raised lane invalidations of the same run: a
+// landing whose 405 outlived the retry budget was read as a moved base, and the
+// queue dropped and rebuilt a pipeline the host still held. The refusing host
+// (branch protection) did the same once the bounded retries were spent.
+func TestUnlandableBatchKeepsThePipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		set   func(m *mock, on bool)
+		ticks int
+	}{
+		{"stalled mergeability", func(m *mock, on bool) { m.neverChecks = on }, 1},
+		{"permanent refusal", func(m *mock, on bool) { m.refusesMergeable = on }, 2 * (forgejo.RefusedMergeableRounds + 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "forgejo")
+			q := queueOver(e)
+			h := harness(e)
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			if err := q.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if s := q.Stats(); s.BatchesBuilt != 1 || q.InFlight() != 1 {
+				t.Fatalf("want one batch in flight, got %+v inflight=%d", s, q.InFlight())
+			}
+			h.FinishCI()
+			tc.set(e.m, true)
+			for i := range tc.ticks {
+				if err := q.Tick(context.Background()); err == nil {
+					t.Fatalf("tick %d: the landing must surface the merge error, not swallow it", i+1)
+				}
+			}
+			if s := q.Stats(); s.Invalidations != 0 || s.BaseMovedCount != 0 || s.BatchesBuilt != 1 {
+				t.Fatalf("the landing must not drop the pipeline: %+v", s)
+			}
+			tc.set(e.m, false)
+			if err := q.Tick(context.Background()); err != nil {
+				t.Fatalf("recovered host: %v", err)
+			}
+			if !h.Merged(1) {
+				t.Fatal("the batch must land once the host recovers")
+			}
+			if s := q.Stats(); s.BatchesBuilt != 1 || s.Invalidations != 0 {
+				t.Fatalf("landing late must reuse the tested batch: %+v", s)
+			}
+		})
 	}
 }
 
@@ -639,31 +658,39 @@ func TestRefusedMergeablePRIsEjectedAfterBoundedRetries(t *testing.T) {
 	}
 }
 
-// TestRefusedMergeableLandingIsBaseMovedAfterBoundedRetries is the landing
-// side: a fast-forward refused with 405 while the pull request reads mergeable
-// is retried a bounded number of times, then read as a moved base.
-func TestRefusedMergeableLandingIsBaseMovedAfterBoundedRetries(t *testing.T) {
-	e := newEnv(t, "forgejo")
-	h := harness(e)
-	h.AddQueuedPR(1, map[string]string{"a": "1"})
-	ctx := context.Background()
-	base, err := e.fj.BaseTip(ctx, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pr := e.f.PRStates("main")[0]
-	sha, err := e.fj.CreateTempRef(ctx, "buzzsaw/tmp/x", base, []forge.PR{{Number: 1, HeadSHA: pr.Head}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.m.refusesMergeable = true
-	for i := range forgejo.RefusedMergeableRounds {
-		if err := e.fj.FastForward(ctx, "main", sha); err == nil || errors.Is(err, forge.ErrBaseMoved) {
-			t.Fatalf("attempt %d: want a retryable error, got %v", i+1, err)
-		}
-	}
-	if err := e.fj.FastForward(ctx, "main", sha); !errors.Is(err, forge.ErrBaseMoved) {
-		t.Fatalf("want ErrBaseMoved after the bounded retries, got %v", err)
+// TestRefusedMergeableLandingIsBaseMovedOnlyWhenItMoved is the landing side: a
+// fast-forward refused with 405 while the pull request reads mergeable is
+// retried a bounded number of times, then the base's ancestry decides. The base
+// moves before the first landing, so comparing its tip around the merge call
+// would not notice.
+func TestRefusedMergeableLandingIsBaseMovedOnlyWhenItMoved(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%v", moved), func(t *testing.T) {
+			e := newEnv(t, "forgejo")
+			h := harness(e)
+			ctx := context.Background()
+			head := h.AddQueuedPR(1, map[string]string{"a": "1"})
+			base, err := e.fj.BaseTip(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha, err := e.fj.CreateTempRef(ctx, "buzzsaw/tmp/x", base, []forge.PR{{Number: 1, HeadSHA: head}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if moved {
+				h.ExternalPush(map[string]string{"ext": "1"})
+			}
+			h.RefuseLanding()
+			for i := range forgejo.RefusedMergeableRounds {
+				if err := e.fj.FastForward(ctx, "main", sha); err == nil || errors.Is(err, forge.ErrBaseMoved) {
+					t.Fatalf("attempt %d: want a retryable error, got %v", i+1, err)
+				}
+			}
+			if err := e.fj.FastForward(ctx, "main", sha); err == nil || errors.Is(err, forge.ErrBaseMoved) != moved {
+				t.Fatalf("after the bounded retries: got %v, want base moved %v", err, moved)
+			}
+		})
 	}
 }
 

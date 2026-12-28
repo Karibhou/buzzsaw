@@ -37,7 +37,16 @@ type Harness struct {
 	// the end can report the failure. Nil when the host behind the adapter
 	// cannot paginate its status listing (the in-memory fake, a live host).
 	FailStatusPastPageOne func(sha string)
+	// RefuseLanding makes the host refuse every later merge or ref update for
+	// a reason other than a moved base, as branch protection does. Nil when
+	// the host behind the adapter has no such refusal (the in-memory fake) or
+	// the harness does not configure one (a live host).
+	RefuseLanding func()
 }
+
+// refusedLandings is how often the suite repeats a refused landing: more than
+// any adapter's own bound on retrying a refusal before it reads it as final.
+const refusedLandings = 6
 
 // Run executes the suite; newHarness must return a fresh host per call.
 func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
@@ -145,6 +154,26 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			h.ExternalPush(map[string]string{"ext": "1"})
 			if err := h.Forge.FastForward(ctx, h.Base, sha); !errors.Is(err, forge.ErrBaseMoved) {
 				t.Fatalf("want ErrBaseMoved, got %v", err)
+			}
+		}},
+		{"RefusedLandingIsNotBaseMoved", func(t *testing.T, h Harness) {
+			if h.RefuseLanding == nil {
+				t.Skip("host cannot refuse a landing while the base is unmoved")
+			}
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/rl", tip, sorted(h))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.RefuseLanding()
+			for i := range refusedLandings {
+				if err := h.Forge.FastForward(ctx, h.Base, sha); err == nil || errors.Is(err, forge.ErrBaseMoved) {
+					t.Fatalf("landing %d: want an error other than ErrBaseMoved, got %v", i+1, err)
+				}
+			}
+			if now, _ := h.Forge.BaseTip(ctx, h.Base); now != tip {
+				t.Fatalf("a refused landing moved base from %s to %s", tip, now)
 			}
 		}},
 		{"BaseTipAdvancesToLandedCommit", func(t *testing.T, h Harness) {
