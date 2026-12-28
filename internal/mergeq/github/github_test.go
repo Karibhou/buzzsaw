@@ -240,6 +240,28 @@ func TestQueueThroughGitHubAdapter(t *testing.T) {
 	}
 }
 
+func TestFastForwardRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		moved   bool
+	}{
+		{"Update is not a fast forward", true},
+		{"Update is not a Fast Forward", true},
+		{"Protected branch update failed", false},
+		{"Repository rule violations found", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": tc.message})
+		}))
+		err := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"}).FastForward(context.Background(), "main", "x")
+		srv.Close()
+		if err == nil || errors.Is(err, forge.ErrBaseMoved) != tc.moved {
+			t.Errorf("%q: got %v, want base moved %v", tc.message, err, tc.moved)
+		}
+	}
+}
+
 func TestDryRunRefusesWrites(t *testing.T) {
 	var writes int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

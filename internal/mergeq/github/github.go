@@ -567,10 +567,15 @@ func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]str
 	return m, nil
 }
 
+// notFastForward is the only 422 ref update refusal that means the base
+// moved; branch protection and rulesets answer 422 too.
+const notFastForward = "not a fast forward"
+
 func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
 	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+base, map[string]any{"sha": sha, "force": false}, nil)
 	var ae *apiError
-	if errors.As(err, &ae) && ae.status == http.StatusUnprocessableEntity {
+	if errors.As(err, &ae) && ae.status == http.StatusUnprocessableEntity &&
+		strings.Contains(strings.ToLower(ae.body), notFastForward) {
 		return forge.ErrBaseMoved
 	}
 	return err
