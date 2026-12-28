@@ -194,6 +194,16 @@ jobs:
           go-version-file: go.mod
       - name: Start ${{ matrix.kind }}
         run: |
+          # The registry can time out transiently, so retry the pull with a
+          # growing delay and fail the job if every attempt fails.
+          for attempt in 1 2 3 4 5; do
+            docker pull ${{ matrix.image }} && break
+            if [ "$attempt" -eq 5 ]; then
+              echo "could not pull ${{ matrix.image }} after $attempt attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
           docker run -d --name forge -p 3000:3000 \
             -e ${{ matrix.envprefix }}__security__INSTALL_LOCK=true \
             -e ${{ matrix.envprefix }}__database__DB_TYPE=sqlite3 \
