@@ -37,6 +37,9 @@ type mock struct {
 	// then one failed pipeline, so only a caller that reads past page one
 	// sees the verdict.
 	pipelinePages map[string][]map[string]any
+	// refusesMerges makes every merge answer 405 although the merge request
+	// reads mergeable, as a refusal unrelated to the content does.
+	refusesMerges bool
 }
 
 // failStatusPastPageOne makes the host serve the commit's pipeline listing in
@@ -110,6 +113,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.mrs[m.nextMR] = scratchMR{s("source_branch"), s("target_branch")}
 		out(201, map[string]int{"iid": m.nextMR})
 	case r.Method == "PUT" && mrMerg.MatchString(p):
+		if m.refusesMerges {
+			out(405, map[string]string{"message": "405 Method Not Allowed"})
+			return
+		}
 		mr := m.mrs[num(mrMerg)]
 		head, _ := m.f.RefSHA(mr.source)
 		// Emulates the "fast-forward merge" project setting: fast-forward when possible.
@@ -178,6 +185,7 @@ func TestGitLabConforms(t *testing.T) {
 		m = mk
 		h := forgetest.FakeHarness(f, gl, now)
 		h.FailStatusPastPageOne = mk.failStatusPastPageOne
+		h.RefuseLanding = func() { mk.refusesMerges = true }
 		return h
 	})
 	if len(m.tokens) == 0 || m.tokens[0] != "tok" {

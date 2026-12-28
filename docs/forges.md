@@ -25,7 +25,7 @@ Admission is by label (`queue`, held by `hold`, failed marker `queue/failed`; th
 Neither host can merge two commits or move a ref through its API, so the adapter uses short-lived pull requests whose scratch branches are `buzzsaw/scratch/*` and are always deleted:
 
 - a member is merged into the temporary batch branch with the `merge` style; a refused merge is reported as a conflict for that PR;
-- the base is advanced with the `fast-forward-only` style, which the host refuses when the base moved (`ErrBaseMoved`).
+- the base is advanced with the `fast-forward-only` style, which the host refuses when the base moved. The host also refuses for other reasons (branch protection, required approvals), so after a refusal the adapter checks whether the base tip is still an ancestor of the batch: only if it is not does it report `ErrBaseMoved` and the queue rebuild; otherwise the refusal is reported as an error on every tick and the green batch is kept.
 
 CI status is the combined commit status of the batch tip, so CI must report commit statuses (Forgejo/Gitea Actions and most external CI do). Gitea and Forgejo compute mergeability asynchronously, so a refused merge is retried for several seconds before it is called a conflict. The token needs write access to the repository (branches, pull requests, issues).
 
@@ -38,7 +38,7 @@ buzzsaw queue run --forge gitlab --api-url https://gitlab.example.com/api/v4 \
 
 The default API root is `https://gitlab.com/api/v4`; the token (`GITLAB_TOKEN`, sent as `PRIVATE-TOKEN`) needs the `api` scope and Developer or higher (Maintainer if the base is protected). Labels work as on Forgejo. A merge request in draft state is held.
 
-GitLab also lacks a merge-commits and a move-ref endpoint, so the adapter uses scratch merge requests exactly as the Forgejo adapter does. Before landing it checks that the base tip is an ancestor of the batch (otherwise `ErrBaseMoved`). Set the project merge method to **Fast-forward merge** so the base lands on exactly the tested commit; with **Merge commit** the base lands on a merge commit with an identical tree.
+GitLab also lacks a merge-commits and a move-ref endpoint, so the adapter uses scratch merge requests exactly as the Forgejo adapter does. Before landing it checks that the base tip is an ancestor of the batch (otherwise `ErrBaseMoved`), and it checks again when GitLab refuses the merge, so a refusal with an unmoved base is reported as an error and keeps the green batch. Set the project merge method to **Fast-forward merge** so the base lands on exactly the tested commit; with **Merge commit** the base lands on a merge commit with an identical tree.
 
 Under **Fast-forward merge** a member that is not a fast-forward of the batch is rebased on a scratch branch, so it reaches the base under a new SHA and GitLab does not mark its merge request merged. After the batch lands, the adapter removes the queue label from that merge request and closes it, so it shows as closed rather than merged, with the "Merged by buzzsaw queue" comment. A merge request that received new commits in the meantime stays open. A close that fails is logged without failing the landing; the queue skips that merge request and retries the close on each listing. This memory lasts only as long as the process, so a restart before the close succeeds admits the merge request again. Members that were not rebased are marked merged by GitLab itself.
 

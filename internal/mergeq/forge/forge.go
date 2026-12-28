@@ -62,6 +62,28 @@ type PR struct {
 // commit being landed (someone else pushed). The queue rebuilds.
 var ErrBaseMoved = errors.New("forge: base moved")
 
+// RefusedLanding decides what a landing the host refused means. A host refuses
+// for reasons other than a moved base (branch protection, required approvals),
+// and often with the same answer, so only ancestry tells them apart:
+// the tip of base is read again after the refusal, and isAncestor reports
+// whether it is still an ancestor of the commit being landed. If it is not, the
+// result is ErrBaseMoved; otherwise the refusal is returned as an error, so the
+// queue keeps the green batch and reports the failure instead of rebuilding.
+func RefusedLanding(ctx context.Context, f Forge, base string, refusal error, isAncestor func(tip string) (bool, error)) error {
+	tip, err := f.BaseTip(ctx, base)
+	ok := false
+	if err == nil {
+		ok, err = isAncestor(tip)
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("forge: landing refused (%w) and the base could not be checked: %w", refusal, err)
+	case !ok:
+		return ErrBaseMoved
+	}
+	return fmt.Errorf("forge: landing refused although the base has not moved: %w", refusal)
+}
+
 // ConflictError reports the PR whose head could not be merged onto the batch.
 type ConflictError struct{ PR int }
 
@@ -83,7 +105,7 @@ type Forge interface {
 	// signal yet is Pending.
 	RefStatus(ctx context.Context, name, sha string) (Status, error)
 	// FastForward moves base to sha without force. ErrBaseMoved if not a
-	// fast-forward.
+	// fast-forward, and only then: any other refusal is a different error.
 	FastForward(ctx context.Context, base, sha string) error
 	DeleteRef(ctx context.Context, name string) error
 	Comment(ctx context.Context, number int, body string) error

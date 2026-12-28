@@ -42,6 +42,8 @@ type mock struct {
 	// them, so only a caller that reads to the end of the listing sees the
 	// failure.
 	statusPages map[string]pagedStatus
+	// protected makes every ref update answer 422, as branch protection does.
+	protected bool
 }
 
 // failStatusPastPageOne makes the host serve the commit's status listing in
@@ -114,6 +116,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(w, 201, nil)
 	case r.Method == "PATCH" && refMut.MatchString(p):
+		if m.protected {
+			out(w, 422, map[string]string{"message": "Protected branch update failed"})
+			return
+		}
 		if err := f.FastForward(context.Background(), refMut.FindStringSubmatch(p)[1], s("sha")); err != nil {
 			out(w, 422, map[string]string{"message": "Update is not a fast forward"})
 			return
@@ -204,6 +210,7 @@ func TestGitHubAdapterConforms(t *testing.T) {
 		e := newEnv(t)
 		h := forgetest.FakeHarness(e.f, e.gh, e.now)
 		h.FailStatusPastPageOne = e.mk.failStatusPastPageOne
+		h.RefuseLanding = func() { e.mk.protected = true }
 		return h
 	})
 }

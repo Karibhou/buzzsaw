@@ -653,7 +653,7 @@ func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 		return err // not a moved base: the queue keeps the batch and retries with the same scratch pull request
 	}
 	if st == http.StatusMethodNotAllowed || st == http.StatusConflict || divergedFastForward(err) {
-		return forge.ErrBaseMoved
+		return forge.RefusedLanding(ctx, f, base, err, func(tip string) (bool, error) { return f.merged(ctx, sha, tip) })
 	}
 	return err
 }
@@ -680,9 +680,9 @@ func (f *Forge) DeleteRef(ctx context.Context, name string) error {
 	return err
 }
 
-// merged reports whether sha is already contained in base. The host does not
-// mark a member pull request merged when the queue lands a batch containing
-// its head, so ListQueued asks.
+// merged reports whether sha is already contained in base, a branch or a
+// commit. The host does not mark a member pull request merged when the queue
+// lands a batch containing its head, so ListQueued asks.
 func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 	var cmp struct {
 		TotalCommits int `json:"total_commits"`
