@@ -27,7 +27,7 @@ The `hive` profile is governed: it names `hive` as the governor that owns red an
 
 ## Routing
 
-The queue label is `queue`, the ejection label is `queue/failed` (from the queue policy). A PR is ejected when it carries the failed label.
+The queue label defaults to `queue` (`--queue-label`) and the ejection label to `queue/failed` (`--failed-label`), both from the queue policy. A PR is ejected when it carries the failed label.
 
 | PR state | Loop action | Direction |
 |---|---|---|
@@ -41,6 +41,14 @@ The queue label is `queue`, the ejection label is `queue/failed` (from the queue
 | ejected, readmits reached the cap | `park`: label `buzzsaw/loop-parked`, comment once | to-unstick |
 | queued (queue label, no failed label) | none | in-queue |
 | needs-human, hold, or parked | skipped | unstick |
+
+The loop admits by adding the one queue label, and treats any PR that carries it, without the failed label, as `in-queue`. That label therefore has to be one `queue run` admits on:
+
+- `queue run -label NAME` (no label profile or admit list): run the loop with `--queue-label NAME`.
+- `queue run -admit-any-labels` or `-label-profile hive`: the loop's label must be in the any-of list, which replaces `-label`. The `hive` profile lists only the Hive stage labels, so add `-admit-any-labels stage/010-actionable,stage/020-claimed,queue` to keep those two and admit the loop's default label.
+- `queue run -admit-labels`: a PR needs every listed label, and this list replaces both `-label` and the any-of list. The loop adds only one, so it can admit a PR on its own only when the list is that single label.
+
+Otherwise the loop's label does not admit the PR, yet later rounds still report it as `in-queue`. `queue run` has no flag for the ejection label, so leave `--failed-label` at `queue/failed`.
 
 Re-admission adds the queue label first and then removes the failed label. If the second call fails the PR still carries the failed label, so it is never admitted by accident.
 
