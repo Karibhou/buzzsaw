@@ -73,7 +73,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-9c5e8c0
+          image: ghcr.io/hivecommons/buzzsaw:sha-7cccb60
           args: ["loop", "--repo", "OWNER/REPO", "--profile", "hive", "--ack-owner", "hive",
                  "--apply", "--watch", "--cache-dir", "/state",
                  "--metrics-addr", "0.0.0.0:9103", "--events", "/state/events.jsonl"]
