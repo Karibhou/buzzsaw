@@ -20,6 +20,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
+	"github.com/hivecommons/buzzsaw/internal/tekton"
 )
 
 const (
@@ -39,7 +40,13 @@ type Source struct {
 	JobBudget *int
 	CacheDir  string
 	NoCache   bool
-	Backend   string // "github-actions" (default)
+	Backend   string // "github-actions" (default) or "tekton"
+	// Kubeconfig is the kubeconfig path for the tekton backend; empty uses
+	// KUBECONFIG, then ~/.kube/config, then the in-cluster config.
+	Kubeconfig string
+	// Namespace lists Tekton resources in this namespace for the tekton
+	// backend; empty uses the kubeconfig context's namespace, else "default".
+	Namespace string
 	// Adapter overrides adapter construction; used by tests.
 	Adapter ci.Adapter
 	// Review overrides the review source for the panel; by default a hive gate
@@ -102,9 +109,9 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 		return nil, fmt.Errorf("--repo must be OWNER/REPO, got %q", s.Repo)
 	}
 	switch s.Backend {
-	case "", "github-actions":
+	case "", "github-actions", "tekton":
 	default:
-		return nil, fmt.Errorf("unsupported backend %q (tekton arrives in v0.2)", s.Backend)
+		return nil, fmt.Errorf("unsupported backend %q (supported: github-actions, tekton)", s.Backend)
 	}
 	tok, err := ghactions.Token()
 	if err != nil {
@@ -118,7 +125,13 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 		}
 		cache = ghactions.DirCache{Dir: dir}
 	}
-	return ghactions.New(s.Repo, ghactions.NewClient(tok), cache), nil
+	gh := ghactions.New(s.Repo, ghactions.NewClient(tok), cache)
+	if s.Backend != "tekton" {
+		return gh, nil
+	}
+	// Tekton holds run state only; the forge still owns PR state (merged
+	// state, changed files), so the GitHub adapter serves those calls.
+	return tekton.New(s.Repo, tekton.Options{Kubeconfig: s.Kubeconfig, Namespace: s.Namespace, PRs: gh})
 }
 
 // Fetch lists runs for the source window.

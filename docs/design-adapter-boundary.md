@@ -25,23 +25,46 @@ on disk. A re-run keeps its run id, so jobs are cached per run attempt. Runs
 whose `pull_requests` field is empty (common for fork PRs) are attributed through
 the PR list by head repo and branch within the PR lifetime.
 
-## Tekton adapter (planned)
+## Tekton adapter
 
 The merge queue already drives Tekton CI: the `tekton` trigger POSTs to a Tekton
 Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines
-as Code starting on push to `buzzsaw/queue/**` (`docs/ci-triggers.md`). What is
-planned is the `ci.Adapter` for `measure` and `diagnose`, which reads
-`PipelineRun` and `TaskRun` custom resources:
+as Code starting on push to `buzzsaw/queue/**` (`docs/ci-triggers.md`). The
+`ci.Adapter` for `measure` and `diagnose` reads `PipelineRun` and `TaskRun`
+custom resources (`internal/tekton`):
 
 | Normalized | Tekton |
 |---|---|
-| Run | PipelineRun (`status.startTime`, `completionTime`, `creationTimestamp`) |
+| Run | PipelineRun (`metadata.creationTimestamp`; terminal when its `Succeeded` condition is True or False) |
 | Job | TaskRun (matrix instances are separate TaskRuns) |
 | queue time | creationTimestamp to startTime |
 | head and PR | labels or params set by the trigger (for example Pipelines as Code annotations) |
+| conclusion | the `Succeeded` condition: True is success, False maps by reason (cancel, timeout, else failure) |
+| attempt | runs of the same head SHA and pipeline count 1, 2, ... by creation order |
 
-The adapter will be selected with `--adapter tekton` and read with a kubeconfig.
-It is not implemented yet.
+It is selected with `--adapter tekton`, which also takes `--kubeconfig`
+(default: `KUBECONFIG`, then `~/.kube/config`, then the in-cluster service
+account config) and `--namespace` (default: the kubeconfig context's namespace,
+else `default`). The read path is standard library plus `gopkg.in/yaml.v3` for
+the kubeconfig: bearer token auth, one CA (inline data or file) or
+`insecure-skip-tls-verify`, and `continue`-token pagination. No `client-go`;
+kubeconfig entries that authenticate with client certificates are not supported.
+
+Head SHA, PR references, base branch and repository are read from the params the
+buzzsaw trigger sets (`sha`, `ref`, `base`, `prs`, `repo`; `docs/ci-triggers.md`)
+or, failing those, from Pipelines as Code labels (`pipelinesascode.tekton.dev/sha`,
+`target-branch`, `pull-request` or `original-pr-number`, `repository-url`,
+`event-type`). A run naming a different repository is dropped; a run naming none
+is kept, because it cannot be attributed and dropping it would hide cost. A run
+started on a `buzzsaw/queue/**` branch reads as a `merge_group` event with every
+PR of the batch.
+
+PR state is not carried by Tekton custom resources, so `PullRequest` and
+`PullRequestFiles` are delegated to the forge that hosts the repository:
+`internal/app` wires the GitHub adapter in as that delegate (it needs `GH_TOKEN`,
+like the GitHub Actions backend). A Tekton deployment whose forge is not GitHub
+needs a PR source on that forge before `measure` and `diagnose` can report
+merged PRs; run and job numbers work without one.
 
 ## Recommendations and the filing interfaces
 
