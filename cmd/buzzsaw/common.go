@@ -22,6 +22,9 @@ func sourceFlags(fs *flag.FlagSet, s *app.Source) {
 	fs.IntVar(&s.MaxPages, "max-pages", 0, "max run-list pages of 100 (default 50)")
 	fs.StringVar(&s.CacheDir, "cache-dir", "", "cache directory (default: user cache dir)")
 	fs.BoolVar(&s.NoCache, "no-cache", false, "disable the local cache")
+	fs.StringVar(&s.Backend, "adapter", "github-actions", "CI backend: github-actions or tekton")
+	fs.StringVar(&s.Kubeconfig, "kubeconfig", "", "kubeconfig path for the tekton adapter (default: KUBECONFIG, ~/.kube/config, or in-cluster)")
+	fs.StringVar(&s.Namespace, "namespace", "", "Tekton namespace for the tekton adapter (default: kubeconfig context, else default)")
 }
 
 // signalContext cancels on SIGINT and SIGTERM. SIGTERM is what a Kubernetes

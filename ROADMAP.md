@@ -27,12 +27,15 @@ Release what is on `main` and keep the deploy manifests on a build that a
 release describes. The procedure is in [`docs/release.md`](docs/release.md).
 This does not wait on the Hive steps above.
 
-## Next: Tekton adapter
+## Next: finishing the Tekton adapter
 
-The Tekton `ci.Adapter` for `measure` and `diagnose`, described in
-[`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
-Its work items are tracked in [#435](https://github.com/hivecommons/buzzsaw/issues/435),
-sequenced after the Hive measurement above.
+The Tekton `ci.Adapter` for `measure` and `diagnose` has landed
+([#435](https://github.com/hivecommons/buzzsaw/issues/435),
+[`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md)):
+`--adapter tekton` reads PipelineRuns and TaskRuns through a kubeconfig.
+What remains before it carries the whole cost picture: a PR source for
+forges other than GitHub (merged PRs and changed files come from the
+GitHub adapter today), and `serve` on Tekton.
 
 ## Later
 

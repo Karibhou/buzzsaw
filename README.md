@@ -2,7 +2,7 @@
 
 **Buzzsaw cuts CI minutes.** It measures what your CI really costs, diagnoses where the minutes go, and sizes the runners and merge queue you need to hit a target merge rate.
 
-Open source (Apache-2.0), GitHub Actions first; the merge queue drives Tekton CI today, the Tekton adapter is next.
+Open source (Apache-2.0), GitHub Actions first; the merge queue drives Tekton CI today, and `measure` and `diagnose` read Tekton PipelineRuns.
 
 ## Why
 
@@ -17,6 +17,7 @@ export GITHUB_TOKEN=$GH_TOKEN      # queue commands read GITHUB_TOKEN (docs/forg
 
 bin/buzzsaw measure  --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --branch main
 bin/buzzsaw diagnose --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16
+bin/buzzsaw measure  --repo OWNER/REPO --adapter tekton --kubeconfig ~/.kube/config --namespace tekton
 bin/buzzsaw size     --merges-per-year 250000
 bin/buzzsaw serve    --addr 127.0.0.1:8088
 bin/buzzsaw queue shadow --repo OWNER/REPO --base main
@@ -66,7 +67,7 @@ The Merge queue row lists the presets `buzzsaw queue run -tier` selects (see `do
 
 ## Status
 
-Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0, v0.4.0, v0.5.0 and v0.5.1 (notes in `docs/release-notes-v0.3.md`, `docs/release-notes-v0.4.md`, `docs/release-notes-v0.5.md` and `docs/release-notes-v0.5.1.md`). The merge queue is safe to run from v0.5.1 on ([why older releases are not](deploy/README.md)). The merge queue drives Tekton CI today: the `tekton` trigger posts to a Tekton Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines as Code (`docs/ci-triggers.md`). The Tekton adapter for `measure` and `diagnose` (reading PipelineRuns) is still planned ([tracked work](https://github.com/hivecommons/buzzsaw/issues/435)). See `docs/`.
+Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0, v0.4.0, v0.5.0 and v0.5.1 (notes in `docs/release-notes-v0.3.md`, `docs/release-notes-v0.4.md`, `docs/release-notes-v0.5.md` and `docs/release-notes-v0.5.1.md`). The merge queue is safe to run from v0.5.1 on ([why older releases are not](deploy/README.md)). The merge queue drives Tekton CI today: the `tekton` trigger posts to a Tekton Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines as Code (`docs/ci-triggers.md`). `measure` and `diagnose` also run against Tekton: `--adapter tekton` reads PipelineRuns and TaskRuns through a kubeconfig (`--kubeconfig`, `--namespace`; PR state still comes from the GitHub forge, so `GH_TOKEN` stays required), see `docs/design-adapter-boundary.md`. See `docs/`.
 
 ## Deploy
 
