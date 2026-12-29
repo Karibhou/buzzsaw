@@ -159,3 +159,50 @@ store, and the next refresh re-backfills it over the whole retention span
 (`BUZZSAW_HISTORY_RETENTION`, default 7d) spending GitHub rate budget.
 Throttle samples recorded live are not derivable from GitHub data, so a wipe
 loses them permanently.
+
+## BuzzsawServe5xx
+
+```promql
+sum by (route) (
+  (last_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+    unless present_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m] offset 10m))
+  or increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+) > 0
+```
+
+**Symptom.** A route other than `/readyz` answered 5xx at least once in the
+last 10 minutes, held for 5 minutes. The `route` label names the endpoint,
+and the hive's consumers (`HIVE_BUZZSAW_URL`) get an error response instead
+of a panel or report. `/readyz` is excluded because its 503 is deliberate
+and covered by [BuzzsawReadyzFailing](#buzzsawreadyzfailing).
+
+The first 5xx for a route and status code creates a counter at 1. The rule
+checks for a series that appeared in the last 10 minutes and was absent
+in the preceding 10 minutes. For an existing series, `increase` catches
+new errors and lets the alert clear when the counter stays flat.
+
+**Diagnosis.** Run `kubectl -n <hive-namespace> logs deploy/buzzsaw` and
+look for `level=ERROR` and `msg=request`. Match the alert's `route` to the
+log's `method` and `path`. Each line also gives the `repo`, `status` and
+`duration`. Two shapes to tell apart:
+
+- A `status=502` with an `error` field is a failed computation the handler
+  reported through `fail`: the cause names the GitHub error (a spent rate
+  budget, a revoked token, a vanished repository). On `/v1/unstick`,
+  `/v1/loop`, `/v1/measure` and `/v1/diagnose` a cold or TTL-expired request
+  waits on GitHub by design, so a forge outage or a rate wait turns into 502s
+  here; check `buzzsaw_github_rate_remaining` (see
+  [BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted)).
+- A `status=500` with a `panic` field is a handler panic the instrument
+  middleware recovered, recorded as a 500 and re-panicked, so net/http still
+  aborted the connection. The field carries the panic value. Look below the
+  request line for `http: panic serving` and the stack trace. Note the route
+  and the panic value before restarting.
+
+**Remediation.** Fix the named cause; a spent rate budget follows
+[BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted) and a stale-panel
+cause follows [BuzzsawPanelStale](#buzzsawpanelstale). The counter needs no
+restart to clear: the alert resolves once no new 5xx lands in the window.
+For a `panic` line, capture the log (the stack trace and the panic value)
+and file it against the repository, because no remediation on the deployment
+side removes a handler bug.
