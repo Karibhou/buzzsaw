@@ -107,7 +107,8 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // reports it; and a 5xx or handler panic on a user-facing route, which the
 // instrument middleware records into buzzsaw_http_requests_total (a panic
 // as a 500) but no other alert selects, so serve SLO objective 4
-// (docs/slo.md) pages nobody without this rule.
+// (docs/slo.md) pages nobody without this rule; and a component whose whole
+// exposition is gone, which leaves every other rule in its group empty.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
@@ -116,6 +117,9 @@ func TestSoleSignalAlerts(t *testing.T) {
     unless present_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m] offset 10m))
   or increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
 ) > 0`},
+		{"serve.md", "absent(buzzsaw_panel_state)"},
+		{"queue.md", "absent(buzzsaw_queue_last_tick_success_seconds)"},
+		{"loop.md", "absent(buzzsaw_loop_last_round_success_seconds)"},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
@@ -130,6 +134,22 @@ func TestSoleSignalAlerts(t *testing.T) {
 			if !strings.Contains(strings.Join(strings.Fields(string(b)), " "), strings.Join(strings.Fields(tc.expr), " ")) {
 				t.Errorf("%s: missing %q", path, tc.expr)
 			}
+		}
+	}
+}
+
+// TestMetricsAbsentAlertsOutlastRollout guards the hold on the absent() rules.
+// A Recreate rollout or a single restart takes the series away for a few
+// minutes, so a rule without the hold would page on every deploy.
+func TestMetricsAbsentAlertsOutlastRollout(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/buzzsaw-alerts.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, component := range []string{"Serve", "Queue", "Loop"} {
+		rule := regexp.MustCompile(`- alert: Buzzsaw` + component + `MetricsAbsent\n +expr: absent\(\w+\)\n +for: 15m\n`)
+		if !rule.Match(b) {
+			t.Errorf("Buzzsaw%sMetricsAbsent is missing, or is not a bare absent() held for 15m", component)
 		}
 	}
 }

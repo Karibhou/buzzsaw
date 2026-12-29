@@ -19,7 +19,8 @@
 # that /metrics exposition on port 9103; a Prometheus Operator cluster can
 # instead select the buzzsaw-loop Service with a ServiceMonitor on port
 # "metrics" (see the README Deploy section). Without a scrape the loop's
-# alert rules in deploy/buzzsaw-alerts.yaml have nothing to evaluate.
+# alert rules in deploy/buzzsaw-alerts.yaml have nothing to evaluate, except
+# BuzzsawLoopMetricsAbsent, which fires for exactly that.
 # Image tags are published by the ci workflow's publish-image job as
 # sha-<short>, only after build, lint and tests pass.
 apiVersion: v1
