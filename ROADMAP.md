@@ -29,6 +29,8 @@ This does not wait on the Hive steps above.
 
 The Tekton `ci.Adapter` for `measure` and `diagnose`, described in
 [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
+Its work items are tracked in [#435](https://github.com/hivecommons/buzzsaw/issues/435),
+sequenced after the Hive measurement above.
 
 ## Later
 

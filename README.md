@@ -64,7 +64,7 @@ The Merge queue row lists the presets `buzzsaw queue run -tier` selects (see `do
 
 ## Status
 
-Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0, v0.4.0, v0.5.0 and v0.5.1 (notes in `docs/release-notes-v0.3.md`, `docs/release-notes-v0.4.md`, `docs/release-notes-v0.5.md` and `docs/release-notes-v0.5.1.md`). The merge queue is safe to run from v0.5.1 on ([why older releases are not](deploy/README.md)). The merge queue drives Tekton CI today: the `tekton` trigger posts to a Tekton Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines as Code (`docs/ci-triggers.md`). The Tekton adapter for `measure` and `diagnose` (reading PipelineRuns) is still planned. See `docs/`.
+Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0, v0.4.0, v0.5.0 and v0.5.1 (notes in `docs/release-notes-v0.3.md`, `docs/release-notes-v0.4.md`, `docs/release-notes-v0.5.md` and `docs/release-notes-v0.5.1.md`). The merge queue is safe to run from v0.5.1 on ([why older releases are not](deploy/README.md)). The merge queue drives Tekton CI today: the `tekton` trigger posts to a Tekton Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines as Code (`docs/ci-triggers.md`). The Tekton adapter for `measure` and `diagnose` (reading PipelineRuns) is still planned ([tracked work](https://github.com/hivecommons/buzzsaw/issues/435)). See `docs/`.
 
 ## Deploy
 
