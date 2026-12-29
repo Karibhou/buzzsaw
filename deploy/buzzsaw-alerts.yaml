@@ -265,6 +265,15 @@ spec:
             summary: Buzzsaw event log rotation is failing
             description: Rotating or pruning the -events audit trail is failing while writes still succeed, so the -events-rotate-bytes and -events-rotate-keep caps are not enforced and the log grows past them toward a full volume, with every other alert green. The series is label-free; the scrape target says which command owns it.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsaweventlogrotatefailures
+        - alert: BuzzsawTokenMintFailures
+          expr: increase(buzzsaw_token_mints_total{result="error"}[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw cannot mint GitHub App installation tokens
+            description: The queue's GitHub App installation token mints are failing. A transient mint endpoint failure inside the 10 minute renewal window serves the cached token, so ticks keep succeeding and every other queue alert stays green until it expires; a credential break (rotated key, suspended installation) fails ticks at once. The series exists only on a queue running with -app-key-file.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawtokenmintfailures
         - alert: BuzzsawQueueMetricsAbsent
           expr: absent(buzzsaw_queue_last_tick_success_seconds)
           for: 15m

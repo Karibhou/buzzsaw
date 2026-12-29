@@ -127,7 +127,9 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // failing, which the panel serves fresh through (state 1, /readyz 200)
 // while its scoreboard, coverage, issue links, review timings or the forge
 // filing go missing, so serve SLO objective 6 (docs/slo.md) pages nobody
-// without these rules; and a component whose whole exposition is gone,
+// without these rules; GitHub App token mints failing inside the renewal
+// window, which the queue serves through on the cached token with ticks and
+// /healthz green until it expires; and a component whose whole exposition is gone,
 // which leaves every other rule in its group empty.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
@@ -149,6 +151,7 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", `(buzzsaw_panel_merges_per_hr < buzzsaw_panel_pace_avg_per_hr)
 and on() (max(buzzsaw_queue_queued) > 0)`},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
+		{"queue.md", `increase(buzzsaw_token_mints_total{result="error"}[30m]) > 0`},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
 		{"serve.md", `sum by (repo, source) (

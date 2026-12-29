@@ -369,6 +369,57 @@ persistence and force the from-scratch rebuild described under
 [BuzzsawLoopStateFreshStart](loop.md#buzzsawloopstatefreshstart). Once rotation works, remove any surplus old files by
 hand if space is short.
 
+## BuzzsawTokenMintFailures
+
+```promql
+increase(buzzsaw_token_mints_total{result="error"}[30m]) > 0
+```
+
+**Symptom.** A queue authenticating as a GitHub App (`-app-key-file`) has
+failed to mint an installation token at least once in the last 30 minutes,
+held for 15 minutes. The series is written only once a token has been
+requested, so a queue on a plain token secret never carries it. Two shapes
+reach this rule:
+
+- A transient failure (mint endpoint 5xx, network timeout) inside the
+  10 minute renewal window. The queue serves the still-valid cached token,
+  so ticks keep succeeding, `/healthz` answers 200 and every other queue
+  alert stays green. If the mints keep failing, the cached token expires and
+  [BuzzsawQueueTickErrors](#buzzsawqueuetickerrors) follows with nothing in
+  it pointing at the auth path.
+- A credential break: GitHub answered 401, 403 or 404 on an installation
+  endpoint (rotated or wrong App key, suspended or uninstalled
+  installation). Ticks fail at once, so the tick error alert fires too; this
+  rule is what says the cause is the App credentials rather than a flaky
+  forge.
+
+**Diagnosis.** stderr carries `ghapp: installation token mint failed:
+<error>` on the first failure of a run of failures and
+`ghapp: installation token mint recovered` once a mint succeeds again, so
+the log names the error and tells you whether the run has ended. Then read
+the adjacent series on the same `:9102` endpoint:
+
+- `buzzsaw_token_expiry_seconds` is the time left on the cached token
+  (measured at exposition, negative when none is cached). A positive value
+  that keeps falling while the error counter climbs is the transient shape:
+  the queue is serving on borrowed time, and the value is how much is left.
+  A negative value means no valid token is cached and ticks are failing.
+- `buzzsaw_token_mints_total{result="ok"}` rising again after the errors
+  means the endpoint recovered on its own.
+- An error naming `credential rejected` is the credential shape; retrying
+  will not fix it.
+
+**Remediation.** For a credential break, fix the App side: check the App's
+installation on the repository is present and not suspended, and that the
+key mounted at `-app-key-file` (the `buzzsaw-queue-app-key` secret in
+[`deploy/buzzsaw-queue.yaml`](../deploy/buzzsaw-queue.yaml)) is a current
+private key of the App id the queue is given. After rotating the key,
+update the secret and restart the pod so it reads the new file. For a
+transient failure, check GitHub status and the pod's egress; the queue
+retries the mint on every tick and recovers on its own, no restart needed.
+Act before `buzzsaw_token_expiry_seconds` reaches zero, after which ticks
+fail until a mint succeeds.
+
 ## BuzzsawQueueMetricsAbsent
 
 ```promql
