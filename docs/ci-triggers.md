@@ -2,6 +2,8 @@
 
 The queue builds a temporary branch (`buzzsaw/queue/N`) for each batch and waits for CI to report on that commit. Two things must hold for every CI system: CI starts on the temp commit, and CI reports a result on that same commit.
 
+The `buzzsaw/queue` prefix in every recipe below is the queue's `-ref-prefix` default. A run started with a different `-ref-prefix` (for example to run two queues against one repository) needs its CI configuration moved to the new prefix, or no CI starts on the temp branches (see [design-merge-queue.md](design-merge-queue.md#running-it)).
+
 ## Starting CI
 
 Pick one with `buzzsaw queue run -trigger KIND`.

@@ -36,7 +36,7 @@ non-force ref update. Every forge can do those.
 Deterministic: no agents, no randomness, time injected through `Config.Now`.
 
 * **Batching.** Up to `BatchSize` (B) admitted PRs per batch; a short batch flushes after
-  `MaxWait`, or at once if the lead PR has priority > 0 (hotfix).
+  `MaxWait` (the `-max-wait` flag, default 2m), or at once if the lead PR has priority > 0 (hotfix).
 * **Speculative pipeline.** Up to `Depth` (D) batches build at once, each stacked on the
   previous batch's commit. Only the head batch can land, by fast-forward of a commit CI
   already tested, so the base never holds an untested tree.
@@ -104,7 +104,8 @@ To avoid duplicated forge clients:
 ### 4. CI trigger abstraction (`internal/mergeq/citrigger`)
 
 `Trigger(ctx, Target{Ref, SHA, Base, PRs})`. `Noop` for push-triggered CI (GitHub
-Actions on `buzzsaw/queue/**`, GitLab CI, Forgejo Actions, Tekton Pipelines as Code).
+Actions on `buzzsaw/queue/**` (the `-ref-prefix` default), GitLab CI, Forgejo Actions,
+Tekton Pipelines as Code).
 `Webhook` for Tekton EventListeners, Jenkins and custom systems (JSON, HMAC-SHA256 header
 `X-Buzzsaw-Signature-256`). CI reports back through commit statuses or check runs on the
 temp commit; adapters read it with `RefStatus`.
@@ -290,7 +291,9 @@ buzzsaw queue shadow -repo OWNER/REPO -base BRANCH -label-profile hive -events s
 buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -base BRANCH]
 ```
 
-* `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
+* `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches (the `-ref-prefix` default; a lane's temp refs sit under `<prefix>/<lane>`), CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
+* `-ref-prefix` (default `buzzsaw/queue`) names the temporary branch namespace, and CI configuration must match it: every recipe in [ci-triggers.md](ci-triggers.md) starts CI on `buzzsaw/queue/**` (the Tekton Pipelines as Code recipe pins `on-target-branch: "[refs/heads/buzzsaw/queue/*]"`). Running with a different prefix, for example to run two queues against one repository, needs that CI configuration moved to the new prefix too, or batches build with no CI started on them.
+* `-max-wait` (default 2m, `MaxWait` above) flushes a short batch once its oldest PR has waited that long, so a pool smaller than `-batch` still lands instead of waiting forever for more PRs.
 * with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and lane branches reach the trunk only with `-integrate`.
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head: `-admit-labels` (all required), `-admit-any-labels` (any one suffices) and `-hold-labels`, or `-label-profile hive`, which maps the Hive stage labels (`stage/010-actionable` or `stage/020-claimed` admit; `needs-human`, `stage/045-needs-decision` and `do-not-merge/hold` hold) so a shadow run on a Hive repository admits the PRs Hive itself would. Explicit label flags override the profile's values. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. `-metrics-addr` serves every variant's snapshot on one endpoint, the variant name as the `lane` label, so tick health is scrapeable during a long comparison run, and its `/healthz` fails once the variant longest without a successful tick passes 3 polls. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, conflict, result, land, eject, cancel, moved, stats, comment). The field-level schema of a line, the closed event-name set across all variants and the variant values are documented in [event-log.md](event-log.md). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90. Lines the reader cannot parse are counted and named in a report footer, so a log truncated by a crashed run cannot shorten the report silently.
