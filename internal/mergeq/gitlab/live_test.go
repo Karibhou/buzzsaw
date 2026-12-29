@@ -29,6 +29,8 @@ const (
 	liveTempPrefix = "buzzsaw/queue/"
 	pipelineWait   = 2 * time.Minute
 	pipelinePoll   = 2 * time.Second
+	branchWait     = 30 * time.Second
+	branchPoll     = 250 * time.Millisecond
 	liveCIFile     = ".gitlab-ci.yml"
 	liveCIBody     = "job:\n  script: [\"echo $BUZZSAW_SHA\"]\n"
 )
@@ -80,9 +82,32 @@ func (g *liveGL) commit(branch string, files map[string]string) {
 	g.call("POST", "/repository/commits", map[string]any{"branch": branch, "commit_message": "change " + branch, "actions": actions}, nil)
 }
 
+// createBranch creates a branch at the base and waits, bounded, until GitLab
+// serves it. A write straight after the create can fail with HTTP 400 "You can
+// only create or edit files when you are on a branch" while GitLab has not yet
+// registered the new branch name. A wait is logged so a slow GitLab is visible.
+func (g *liveGL) createBranch(branch string) {
+	g.t.Helper()
+	g.call("POST", "/repository/branches", map[string]string{"branch": branch, "ref": liveBase}, nil)
+	start := time.Now()
+	deadline := start.Add(branchWait)
+	for {
+		if g.call("GET", "/repository/branches/"+url.PathEscape(branch), nil, nil) == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			g.t.Fatalf("branch %s not visible %s after it was created", branch, branchWait)
+		}
+		time.Sleep(branchPoll)
+	}
+	if waited := time.Since(start); waited >= branchPoll {
+		g.t.Logf("branch %s became visible after %s", branch, waited.Round(time.Millisecond))
+	}
+}
+
 func (g *liveGL) addQueuedPR(n int, files map[string]string) string {
 	branch := fmt.Sprintf("mr-%d", n)
-	g.call("POST", "/repository/branches", map[string]string{"branch": branch, "ref": liveBase}, nil)
+	g.createBranch(branch)
 	g.commit(branch, files)
 	var mr struct {
 		IID int    `json:"iid"`
@@ -191,7 +216,7 @@ func TestLiveGitLabTriggerCreatesPipeline(t *testing.T) {
 	api, token := liveEnv(t)
 	g := newLiveProject(t, api, token, true)
 	const ref, sha, prs = liveTempPrefix + "trig", "0123456789abcdef", "7,8"
-	g.call("POST", "/repository/branches", map[string]string{"branch": ref, "ref": liveBase}, nil)
+	g.createBranch(ref)
 	err := citrigger.GitLab{Project: g.path, Token: token, BaseURL: api}.Trigger(context.Background(),
 		citrigger.Target{Ref: ref, SHA: sha, Base: liveBase, PRs: []int{7, 8}})
 	if err != nil {
