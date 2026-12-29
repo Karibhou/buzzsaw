@@ -46,6 +46,14 @@ supervised `loop --watch` exits when nothing is planned or a round fails, so
 the Deployment restarts over and over and `BuzzsawLoopStale` cannot fire. The
 manifests pin `sha-7cccb60`, which keeps watching.
 
+**First-reconcile readiness requires an image built with
+[PR #470](https://github.com/hivecommons/buzzsaw/pull/470).**
+The current `sha-7cccb60` pin can return 200 on `/healthz` before any
+reconcile succeeds. Before applying either manifest, use the upgrade
+procedure below to pin the published merge build or a later release.
+If you roll back to an older image, check the logs for a successful
+reconcile before relying on the rollout result.
+
 ## Upgrade
 
 1. Set the pin in `deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`
@@ -73,12 +81,17 @@ manifests pin `sha-7cccb60`, which keeps watching.
    kubectl -n <hive-namespace> rollout status deploy/buzzsaw-loop
    ```
 
-The Deployment's readiness probe polls `/readyz` every 10 seconds, so the
-rollout only completes once the new pod answers ready. With `serve --repo`
-configured, `/readyz` answers 503 while the configured repos' panels are
-stale or failing to refresh (for example a revoked token or a spent rate
-limit), so a rollout stuck in NotReady points at the token or the forge
-rather than at the image.
+Each Deployment probes readiness every 10 seconds. With `serve --repo`
+configured, `/readyz` returns 503 while any configured panel is stale
+or failing to refresh. On builds with the #470 fix, the queue and loop
+probe `/healthz`. The queue needs a successful tick on every lane,
+including the integrator when enabled. The loop needs a successful
+round. A failed first attempt leaves the pod NotReady and the rollout
+waiting. Check the pod logs for forge errors and verify the token.
+
+The workers use `/healthz?probe=liveness` for restarts. It allows three
+poll or pacing intervals from startup for the first success. Both
+probes then return 503 when the last success is older than that bound.
 
 ## Verify
 
@@ -101,6 +114,26 @@ curl -fsS 'localhost:8088/v1/panel?repo=OWNER/REPO'
   repo. The first request after a restart can answer `state: warming`; the
   background refresh (`BUZZSAW_PANEL_REFRESH`, default 10m) fills it in, and
   configured repos refresh from startup.
+
+For the queue and loop, run each port-forward in a separate terminal
+and check the endpoints while the forward is active:
+
+```sh
+kubectl -n <namespace> port-forward deploy/buzzsaw-queue 9102:9102
+curl -fsS localhost:9102/healthz
+curl -fsS localhost:9102/metrics | grep -E 'buzzsaw_build_info|buzzsaw_queue_last_tick_success_seconds'
+kubectl -n <hive-namespace> port-forward deploy/buzzsaw-loop 9103:9103
+curl -fsS localhost:9103/healthz
+curl -fsS localhost:9103/metrics | grep -E 'buzzsaw_build_info|buzzsaw_loop_last_round_success_seconds'
+```
+
+- On builds with the #470 fix, `/healthz` returns 200 after a successful
+  tick or round while the result is fresh. A 503 response names the
+  missing first success or the exceeded freshness bound.
+- `buzzsaw_build_info{version="<tag>"}` must match the pin you just set.
+- `buzzsaw_queue_last_tick_success_seconds` (queue) and
+  `buzzsaw_loop_last_round_success_seconds` (loop) should stay near the poll
+  or pacing interval rather than grow.
 
 Also confirm the running pod actually uses the new tag:
 
@@ -180,14 +213,13 @@ Deployment with `restartPolicy: Always`. The queue runs until interrupted
 (`-duration 0` is the default), so the pod is the supervision: a crashed or
 evicted pod is replaced and the next tick rebuilds its view from forge
 state, losing nothing lasting (`docs/reference-architecture.md`, "Failure
-domains and scaling path"). The manifest wires a `livenessProbe` to
-`GET /healthz` on the `-metrics-addr` listener: it answers 200 while every
-queue completes a successful reconcile tick at least once every 3 `-poll`
-intervals (90s at the default `-poll 30s`), and 503 once the longest
-stretch without one passes that bound, so a queue failing every tick (a
-revoked token, a forge outage) or a hung loop is restarted instead of
-sitting silent; `/metrics` keeps answering while the probe fails, because
-that is where the diagnosis lives. The run's health also reaches the alert
+domains and scaling path"). On the `-metrics-addr` listener the
+`livenessProbe` calls `GET /healthz?probe=liveness`. It returns 503 when
+any queue goes more than three `-poll` intervals (90s at the default
+`-poll 30s`) without a successful tick, counting from startup until
+the first success. The `readinessProbe` calls `GET /healthz` and requires
+each queue to have succeeded within that window. `/metrics` stays
+available while either probe fails. The run's health also reaches the alert
 rules in `deploy/buzzsaw-alerts.yaml` through the metrics, and a pod that
 crash-loops is visible as restarts on the Deployment itself.
 
@@ -311,11 +343,12 @@ you decommission the queue for good and no longer need the audit trail.
 ## The loop Deployment
 
 `deploy/buzzsaw-loop.yaml` runs `buzzsaw loop --apply --watch` as a
-one-replica Deployment with `restartPolicy: Always` and a `livenessProbe`
-on the `--metrics-addr` listener's `/healthz`: it answers 200 while the
-last fully successful round is within three pacing intervals and 503
-after, so a stalled loop is restarted instead of sitting silent. The guard
-state and event log live on a PersistentVolumeClaim that must survive
+one-replica Deployment with `restartPolicy: Always`. The `--metrics-addr`
+listener serves readiness at `/healthz` and liveness at
+`/healthz?probe=liveness`. Readiness requires a successful round within
+three pacing intervals. Liveness counts from startup until the first
+success and fails after that window, so a stalled loop restarts. The
+guard state and event log live on a PersistentVolumeClaim that must survive
 restarts, or every re-admit budget, comment and action dedupe key, and the
 ledger resets. First-time setup (the token secret, `--repo` and
 `--ack-owner`) lives in the manifest's header comment and

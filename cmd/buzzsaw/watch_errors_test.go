@@ -150,7 +150,7 @@ func TestWatchMetricsExposeEventLogErrors(t *testing.T) {
 			e := &watchEvents{w: failingSince(0), variant: tc.variant, now: clock}
 			m := newWatchMetrics(tc.prefix, nil, false)
 			m.now = clock
-			m.lastOK = start
+			m.start = start
 			watchlog := newWatchLog(m, e, func() bool { return false })
 			for range tc.rounds {
 				watchlog.round(nil, true)

@@ -285,6 +285,10 @@ func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (merg
 	return cfg, lanes, &t, nil
 }
 
+// A liveness check allows the first reconcile the same time as later ones.
+// Readiness requires an actual success even during that startup window.
+type healthProbe func(liveness bool) (bool, string)
+
 // serveMetrics exposes the queue's counters until ctx ends; write renders the
 // exposition, for one queue or one endpoint shared by lanes. health, when
 // non-nil, also serves GET /healthz so a supervisor has a probe target that
@@ -294,7 +298,7 @@ func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (merg
 // queue's probe is issue 298). A listener that fails to bind is retried with
 // backoff rather than dropped, so the queue never runs on unobserved for the
 // rest of the run.
-func serveMetrics(ctx context.Context, addr string, write func(io.Writer), health func() (bool, string), stderr io.Writer) {
+func serveMetrics(ctx context.Context, addr string, write func(io.Writer), health healthProbe, stderr io.Writer) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -304,8 +308,8 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 		write(w)
 	})
 	if health != nil {
-		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-			ok, detail := health()
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+			ok, detail := health(r.URL.Query().Get("probe") == "liveness")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			if !ok {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -339,48 +343,39 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 	}()
 }
 
-// tickHealthProbe builds the /healthz probe from sinceOK, the longest time
-// since a successful reconcile tick across the process's queues. Tick panics
-// are recovered by the loop precisely so they do not kill the process, and a
-// hung loop kills nothing either, so a pod whose queue has been failing for
-// hours still passes any check that only connects to the process; the probe
-// closes that gap by failing once no tick has succeeded for a small multiple
-// of the poll interval, a bound a healthy idle queue (one successful tick per
-// poll) never reaches.
-func tickHealthProbe(sinceOK func() time.Duration, poll time.Duration) func() (bool, string) {
+type tickStatus func() (age time.Duration, succeeded bool)
+
+// tickHealthProbe checks the oldest tick across all queues. Even a recent
+// success in one lane cannot make a lane that has never succeeded ready.
+func tickHealthProbe(poll time.Duration, ticks ...tickStatus) healthProbe {
 	bound := poll * healthSinceOKPolls
-	return func() (bool, string) {
-		d := sinceOK()
-		return d <= bound, fmt.Sprintf("no successful tick for %s (bound %s, %d polls)", d, bound, healthSinceOKPolls)
-	}
-}
-
-// queuesSinceOK is the longest time since a successful tick across the given
-// queues, the probe input for a run that holds several of them: one stuck
-// queue fails the probe, not only a run where every queue is stuck.
-func queuesSinceOK(queues []*mergeq.Queue) func() time.Duration {
-	return func() time.Duration {
-		var d time.Duration
-		for _, q := range queues {
-			d = max(d, q.SinceLastTickSuccess())
+	return func(liveness bool) (bool, string) {
+		var oldest time.Duration
+		allSucceeded := true
+		for _, tick := range ticks {
+			age, succeeded := tick()
+			oldest = max(oldest, age)
+			allSucceeded = allSucceeded && succeeded
 		}
-		return d
+		if oldest > bound {
+			return false, fmt.Sprintf("no successful tick for %s (bound %s, %d polls)", oldest, bound, healthSinceOKPolls)
+		}
+		if !liveness && !allSucceeded {
+			return false, "waiting for the first successful tick on every queue"
+		}
+		return true, "ok"
 	}
 }
 
-// lanesSinceOK is the longest time since a successful tick across every lane
-// and, when it runs, the integration lane, so a probe on a partitioned run
-// fails when any one of them stops reconciling.
-func lanesSinceOK(p *mergeq.Partitioned, g *mergeq.Integrator) func() time.Duration {
-	queues := make([]*mergeq.Queue, len(p.Lanes()))
-	for i := range queues {
-		queues[i] = p.Queue(i)
+func laneTicks(p *mergeq.Partitioned, g *mergeq.Integrator) []tickStatus {
+	var ticks []tickStatus
+	for i := range p.Lanes() {
+		ticks = append(ticks, p.Queue(i).TickHealth)
 	}
-	q := queuesSinceOK(queues)
-	if g == nil {
-		return q
+	if g != nil {
+		ticks = append(ticks, g.TickHealth)
 	}
-	return func() time.Duration { return max(q(), g.SinceLastTickSuccess()) }
+	return ticks
 }
 
 func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
@@ -681,7 +676,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		}
 		if qf.metricsAddr != "" {
 			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures),
-				tickHealthProbe(lanesSinceOK(p, g), qf.poll), stderr)
+				tickHealthProbe(qf.poll, laneTicks(p, g)...), stderr)
 		}
 		if g != nil {
 			go integrateLoop(ctx, g, qf.poll, stderr)
@@ -695,7 +690,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	wireGateLog(q, rec, stderr)
 	if qf.metricsAddr != "" {
 		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures),
-			tickHealthProbe(func() time.Duration { return q.SinceLastTickSuccess() }, qf.poll), stderr)
+			tickHealthProbe(qf.poll, q.TickHealth), stderr)
 	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0
@@ -782,8 +777,12 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 	if qf.metricsAddr != "" {
+		ticks := make([]tickStatus, len(queues))
+		for i, q := range queues {
+			ticks[i] = q.TickHealth
+		}
 		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(variantsExposition(queues, vs), rotateFailures),
-			tickHealthProbe(queuesSinceOK(queues), qf.poll), stderr)
+			tickHealthProbe(qf.poll, ticks...), stderr)
 	}
 	wg.Wait()
 	return 0

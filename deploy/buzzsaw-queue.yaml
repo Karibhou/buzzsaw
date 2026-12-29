@@ -40,7 +40,8 @@
 # (commented alternative in the volumes block) and accept the tradeoff: every
 # pod deletion wipes the audit trail the queue report and incident reviews
 # read. Image tags and the upgrade, verify and rollback loop are documented
-# in deploy/README.md; the pin below matches deploy/buzzsaw-serve.yaml.
+# in deploy/README.md. For first-tick readiness, set the image to a build
+# containing the #470 fix before applying. The sha-7cccb60 pin predates it.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -191,24 +192,21 @@ spec:
           ports:
             - name: metrics
               containerPort: 9102
-          # The -metrics-addr listener serves GET /healthz next to /metrics:
-          # 200 while every queue completes a successful reconcile tick at
-          # least once every 3 -poll intervals (90s at the default -poll
-          # 30s), 503 once the longest stretch without one passes that
-          # bound, so the probe checks the queue's required dependency
-          # (a recently successful reconcile against the forge), not mere
-          # process liveness. /metrics keeps answering while the probe
-          # fails, because that is where the diagnosis lives
-          # (buzzsaw_queue_tick_errors_total and
-          # buzzsaw_queue_last_tick_success_seconds carry the run's health
-          # to the alert rules in deploy/buzzsaw-alerts.yaml).
-          livenessProbe:
-            # A queue failing every tick (revoked token, forge outage) or a
-            # hung loop fails this probe and is restarted instead of sitting
-            # silent; the bound scales with -poll, so raise -poll rather
-            # than the probe settings if reconcile passes run long.
+          # /metrics stays available while either probe fails. Check
+          # buzzsaw_queue_tick_errors_total and buzzsaw_queue_last_tick_success_seconds.
+          readinessProbe:
+            # /healthz returns 503 until every lane, including the optional
+            # integrator, has a successful tick within three -poll intervals.
             httpGet:
               path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            # Allow three -poll intervals from startup (90s by default) for
+            # the first tick. After a success, both probes use the same bound.
+            httpGet:
+              path: /healthz?probe=liveness
               port: metrics
             periodSeconds: 30
           resources:

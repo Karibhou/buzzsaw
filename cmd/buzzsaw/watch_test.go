@@ -153,7 +153,7 @@ func TestWatchMetricsExposition(t *testing.T) {
 			m := newWatchMetrics(tc.prefix, tc.actions, tc.reviewGate)
 			clock, advance := fixedWatchClock(start)
 			m.now = clock
-			m.lastOK = start
+			m.start = start
 			tc.record(m)
 			advance(90 * time.Second)
 			var b strings.Builder
@@ -189,16 +189,23 @@ func TestWatchMetricsHealthz(t *testing.T) {
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	interval := 9 * time.Minute
 	cases := []struct {
-		name string
-		age  time.Duration // clock advance since start
+		name           string
+		age            time.Duration // clock advance since start
+		initialSuccess bool
 		// rounds are the ok flags of rounds recorded after the advance, so a
 		// case can leave the signal stale or refresh it.
-		rounds []bool
-		ok     bool
+		rounds   []bool
+		ok       bool
+		liveness bool
 	}{
-		{name: "last success one interval ago", age: interval, ok: true},
-		{name: "last success just inside the bound", age: watchHealthBound(interval), ok: true},
-		{name: "last success past the bound", age: watchHealthBound(interval) + time.Second, ok: false},
+		{name: "cold start", age: 10 * time.Second},
+		{name: "failed first round", age: 10 * time.Second, rounds: []bool{false}},
+		{name: "first round succeeds", rounds: []bool{true}, ok: true},
+		{name: "startup grace", age: watchHealthBound(interval), liveness: true, ok: true},
+		{name: "startup grace expired", age: watchHealthBound(interval) + time.Second, liveness: true},
+		{name: "last success one interval ago", age: interval, initialSuccess: true, rounds: []bool{false}, ok: true},
+		{name: "last success just inside the bound", age: watchHealthBound(interval), initialSuccess: true, ok: true},
+		{name: "last success past the bound", age: watchHealthBound(interval) + time.Second, initialSuccess: true},
 		{name: "failed rounds do not refresh the signal", age: watchHealthBound(interval) + time.Second,
 			rounds: []bool{false, false}, ok: false},
 		{name: "a successful round recovers the probe", age: watchHealthBound(interval) + time.Second,
@@ -209,20 +216,23 @@ func TestWatchMetricsHealthz(t *testing.T) {
 			m := newWatchMetrics("buzzsaw_loop_", bzloop.DefaultAllow, true)
 			clock, advance := fixedWatchClock(start)
 			m.now = clock
-			m.lastOK = start
+			m.start = start
+			if tc.initialSuccess {
+				m.round(nil, false, true)
+			}
 			advance(tc.age)
 			for _, ok := range tc.rounds {
 				m.round(nil, false, ok)
 			}
-			ok, detail := m.healthz(watchHealthBound(interval))()
+			ok, detail := m.healthz(watchHealthBound(interval))(tc.liveness)
 			if ok != tc.ok {
 				t.Fatalf("healthz = %t (%q), want %t", ok, detail, tc.ok)
 			}
 			if ok != (detail == "ok") {
 				t.Fatalf("detail %q does not match the verdict", detail)
 			}
-			if !ok && !strings.Contains(detail, "bound") {
-				t.Fatalf("unhealthy detail %q does not name the bound", detail)
+			if !ok && !strings.Contains(detail, "bound") && !strings.Contains(detail, "first successful round") {
+				t.Fatalf("unexpected unhealthy detail %q", detail)
 			}
 		})
 	}

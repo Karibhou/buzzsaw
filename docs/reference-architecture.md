@@ -300,7 +300,7 @@ flowchart TB
 | Failure | Effect | Handling | Label |
 |---|---|---|---|
 | Queue pod dies | none lasting; the next tick rebuilds from forge state | restart policy | design; stateless claim is by construction, not load-tested |
-| Queue ticks fail every poll or the loop hangs while the process lives (revoked token, forge outage) | PRs stop progressing; nothing restarts the process, because tick panics are recovered by design | `/healthz` on `-metrics-addr` answers 503 once no tick has succeeded for 3 poll intervals, so an orchestrator's probe restarts the pod; the restart policy alone cannot see these modes | design |
+| Queue ticks fail every poll or the loop hangs while the process lives (revoked token, forge outage) | PRs stop progressing; nothing restarts the process, because tick panics are recovered by design | `/healthz?probe=liveness` on `-metrics-addr` returns 503 after three poll intervals without a successful tick so the orchestrator can restart the pod | design |
 | Forge request times out under load | create or merge call fails | retried on the next tick; a lost scratch PR create is reused through 409; a batch member is retried in place after a timeout or 5xx | measured, emulated |
 | Forge pod replaced | **observed in the testbed: with no volume the repositories were lost and the PostgreSQL rows pointed at nothing** (86 per hour runs, HTTP 500 and "no such file or directory" on every tick) | the reference requires a repositories PVC, volume snapshots and a database backup with WAL archive. Restore both together | the loss was measured; the mitigation is not run |
 | Runner lost | the build never reports | rerun by `buzzsaw loop` or a runner restart; a pending commit simply keeps the batch waiting | not run |

@@ -43,12 +43,13 @@ func (h *tickHealth) sinceOK(now time.Time) time.Duration {
 	return now.Sub(t)
 }
 
-// sinceOKNoLock is sinceOK for callers that do not hold the owner's lock.
-func (h *tickHealth) sinceOKNoLock(now time.Time) time.Duration {
+// status reads the age and whether a tick has ever succeeded from one atomic
+// load. A probe must not wait for a tick that is stuck inside a forge call.
+func (h *tickHealth) status(now time.Time) (age time.Duration, succeeded bool) {
 	if n := h.okAt.Load(); n != 0 {
-		return now.Sub(time.Unix(0, n))
+		return now.Sub(time.Unix(0, n)), true
 	}
-	return now.Sub(h.start)
+	return now.Sub(h.start), false
 }
 
 // Help text shared by the queue and integrator tick health families; the
@@ -107,15 +108,26 @@ func snapshotNoWait[T any, PT interface {
 }](mu *sync.Mutex, last *atomic.Pointer[T], h *tickHealth, now func() time.Time, locked func() T) T {
 	if !mu.TryLock() {
 		s := *last.Load()
-		PT(&s).setSinceLastTickSuccess(h.sinceOKNoLock(now()))
+		age, _ := h.status(now())
+		PT(&s).setSinceLastTickSuccess(age)
 		return s
 	}
 	defer mu.Unlock()
 	return locked()
 }
 
+// TickHealth returns the age of the last successful tick, or the age of the
+// integrator and false before its first success, without waiting for a tick.
+func (g *Integrator) TickHealth() (time.Duration, bool) {
+	now := g.cfg.Now()
+	return g.health.status(now)
+}
+
 // SinceLastTickSuccess is Snapshot().SinceLastTickSuccess without waiting for a running tick.
-func (g *Integrator) SinceLastTickSuccess() time.Duration { return g.health.sinceOKNoLock(g.cfg.Now()) }
+func (g *Integrator) SinceLastTickSuccess() time.Duration {
+	age, _ := g.TickHealth()
+	return age
+}
 
 // RecordTickPanic counts a tick that panicked and was recovered by the loop
 // that owns this integrator. The panic unwound past Tick before its own

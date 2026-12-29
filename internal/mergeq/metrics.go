@@ -243,5 +243,12 @@ func (p *Partitioned) WritePrometheus(w io.Writer) {
 	WriteSnapshots(w, snaps...)
 }
 
+// TickHealth returns the age of the last successful tick, or the age of the
+// queue and false before its first success, without waiting for a tick.
+func (q *Queue) TickHealth() (time.Duration, bool) { return q.health.status(q.cfg.Now()) }
+
 // SinceLastTickSuccess is Snapshot().SinceLastTickSuccess without waiting for a running tick.
-func (q *Queue) SinceLastTickSuccess() time.Duration { return q.health.sinceOKNoLock(q.cfg.Now()) }
+func (q *Queue) SinceLastTickSuccess() time.Duration {
+	age, _ := q.TickHealth()
+	return age
+}

@@ -189,17 +189,13 @@ and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration la
 visible in a scrape, and `buzzsaw_queue_integrate_skipped_lanes` counts the lanes whose tip failed alone and have not
 reached the trunk since. An idle queue keeps the gauge near the poll interval; a stuck one
 (for example a revoked App token) grows it without bound, so alert on it (`deploy/buzzsaw-alerts.yaml` ships a rule for it, with the procedure in `runbooks/queue.md`). Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
-The same `-metrics-addr` listener also serves `GET /healthz` as the process's probe: it answers
-200 while every lane, and with `-integrate` the integration lane, has completed a successful
-tick recently, and 503 once the longest time since a successful tick passes a small multiple of
-the poll interval (3 polls), so a healthy idle queue never trips it. The probe checks the
-queue's required dependency, a recently successful reconcile against the forge, rather than
-mere process liveness: tick panics are recovered by the loop precisely so they do not kill the
-process, and a hung loop kills nothing either, so a pod whose queue has been failing for hours
-still passes any check that only connects to it. Set `-metrics-addr` for any supervised queue
-run (Kubernetes liveness or readiness probe, systemd watchdog socket, load balancer check):
-the probe target exists only on that listener, and the metrics endpoint keeps answering while
-the probe fails, because that is where the diagnosis lives.
+The `-metrics-addr` listener serves `GET /healthz` for readiness. It returns 503 until
+every lane, including the integration lane with `-integrate`, has completed a successful
+tick. A shadow run requires a success from each variant. The probe returns 200 while
+every last success is within three poll intervals and 503 once any lane exceeds that bound.
+For liveness, use `GET /healthz?probe=liveness`. It allows each lane three poll intervals
+from startup for the first success, then uses the same freshness bound. Set `-metrics-addr`
+for any supervised run. The metrics endpoint keeps answering while a probe fails.
 Review gate health: with `-hive-url` a gate that cannot be read (missing or invalid dashboard
 token, hive down, a 15-second-per-page timeout) makes the queue fail open, so a broken review
 source never stalls it. `buzzsaw_queue_review_gate_errors_total` counts those ticks per lane;

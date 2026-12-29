@@ -49,6 +49,7 @@ type watchMetrics struct {
 	reviewGateErrors int
 	unread           int
 	killed           bool
+	start            time.Time
 	lastOK           time.Time
 	// state is the guard state's size after the last round, nil until set
 	// (unstick keeps none).
@@ -70,11 +71,10 @@ type stateSize struct {
 }
 
 // newWatchMetrics builds the aggregator for one command. prefix names the
-// metric families (`buzzsaw_loop_`, `buzzsaw_unstick_`). lastOK starts at the
-// build time, so the last-success gauge grows from start until a round
-// succeeds, matching the queue's last_tick_success_seconds.
+// metric families (`buzzsaw_loop_`, `buzzsaw_unstick_`). lastOK stays zero
+// until a round succeeds, even while the last-success gauge ages from start.
 func newWatchMetrics(prefix string, actions []string, reviewGate bool) *watchMetrics {
-	return &watchMetrics{prefix: prefix, actions: actions, reviewGate: reviewGate, now: now, lastOK: now(),
+	return &watchMetrics{prefix: prefix, actions: actions, reviewGate: reviewGate, now: now, start: now(),
 		applied: map[string]int{}, failures: map[string]int{}, warnings: map[string]int{}, seen: map[string]bool{}}
 }
 
@@ -156,7 +156,7 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 	}
 	m.metric(w, "unread_prs", "gauge", "PRs the last round could not read in full (API budget, rate floor or a failed read); they are not acted on although the round still counts as successful.", float64(m.unread))
 	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))
-	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.now().Sub(m.lastOK).Seconds())
+	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.sinceOK().Seconds())
 }
 
 // metric states one unlabelled family and writes its single sample.
@@ -215,21 +215,28 @@ func watchHealthInterval(flagged time.Duration) time.Duration {
 	return unstick.ResolveInterval(flagged)
 }
 
-// healthz returns the /healthz probe for a supervised watch run: healthy while
-// the last fully successful round is within bound of the clock, the same
-// signal last_round_success_seconds exposes, so an orchestrator can act on it
-// without scraping metrics. A round that fails leaves lastOK behind and a hung
-// round stops updating it, so both answer 503 while the process still serves
-// the endpoint; a probe that cannot connect means the process died.
-func (m *watchMetrics) healthz(bound time.Duration) func() (bool, string) {
-	return func() (bool, string) {
+// sinceOK ages from start until the first successful round. The caller holds mu.
+func (m *watchMetrics) sinceOK() time.Duration {
+	if m.lastOK.IsZero() {
+		return m.now().Sub(m.start)
+	}
+	return m.now().Sub(m.lastOK)
+}
+
+// healthz requires a recent successful round for readiness. Liveness allows
+// one full bound from startup for the first round to finish.
+func (m *watchMetrics) healthz(bound time.Duration) healthProbe {
+	return func(liveness bool) (bool, string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		since := m.now().Sub(m.lastOK)
-		if since <= bound {
-			return true, "ok"
+		since := m.sinceOK()
+		if since > bound {
+			return false, fmt.Sprintf("no successful round for %s, bound %s", since.Round(time.Second), bound)
 		}
-		return false, fmt.Sprintf("last successful round %s ago, bound %s", since.Round(time.Second), bound)
+		if !liveness && m.lastOK.IsZero() {
+			return false, "waiting for the first successful round"
+		}
+		return true, "ok"
 	}
 }
 

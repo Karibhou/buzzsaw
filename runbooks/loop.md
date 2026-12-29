@@ -10,9 +10,10 @@ template carries the standard `prometheus.io` scrape annotations, so an
 annotation-based collector scrapes it with no extra setup; a Prometheus
 Operator cluster can instead select the `buzzsaw-loop` Service with a
 ServiceMonitor on port `metrics`. The same endpoint
-serves `GET /healthz`, the liveness probe: it answers 200 while the last
-fully successful round is within three pacing intervals and 503 after, so a
-stalled loop is restarted. The alerts are the part that tells a human why.
+serves `GET /healthz` for readiness. It answers 503 until a round succeeds
+and whenever the last success is older than three pacing intervals.
+The liveness probe `GET /healthz?probe=liveness` allows that interval
+from startup for the first success. A stalled loop is restarted.
 See [docs/loop.md](../docs/loop.md) for the loop and its metrics.
 
 ## BuzzsawLoopStale

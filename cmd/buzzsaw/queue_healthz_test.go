@@ -61,47 +61,55 @@ func TestTickHealthProbe(t *testing.T) {
 		{name: "healthy, last tick one poll ago", sinceOK: 30 * time.Second, poll: 30 * time.Second, wantOK: true},
 		{name: "healthy, one failed tick before the probe", sinceOK: 60 * time.Second, poll: 30 * time.Second, wantOK: true},
 		{name: "failing every tick", sinceOK: 95 * time.Second, poll: 30 * time.Second, wantOK: false},
-		{name: "never succeeded", sinceOK: 2 * time.Minute, poll: 30 * time.Second, wantOK: false},
+		{name: "at the bound", sinceOK: 90 * time.Second, poll: 30 * time.Second, wantOK: true},
 		{name: "short poll lowers the bound", sinceOK: 2 * time.Second, poll: 500 * time.Millisecond, wantOK: false},
 		{name: "long poll raises the bound", sinceOK: 2 * time.Second, poll: time.Hour, wantOK: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ok, detail := tickHealthProbe(func() time.Duration { return tc.sinceOK }, tc.poll)()
+			ok, detail := tickHealthProbe(tc.poll, func() (time.Duration, bool) { return tc.sinceOK, true })(false)
 			if ok != tc.wantOK {
 				t.Fatalf("probe ok = %v, want %v (detail %q)", ok, tc.wantOK, detail)
 			}
 			want := "no successful tick for " + tc.sinceOK.String() + " (bound " + (tc.poll * healthSinceOKPolls).String()
-			if !strings.Contains(detail, want) {
+			if !ok && !strings.Contains(detail, want) {
 				t.Errorf("detail %q does not state %q", detail, want)
 			}
 		})
 	}
 }
 
-// TestServeMetricsHealthzFromTickProbe: serveMetrics answers /healthz from the probe it is given: 200 with
-// "ok" while the queue is reconciling, 503 with the detail once it is stuck.
+// The first probe can land inside the startup window even if all ticks fail.
+// Only liveness should pass in that window.
 func TestServeMetricsHealthzFromTickProbe(t *testing.T) {
+	const poll = 30 * time.Second
 	cases := []struct {
-		name     string
-		sinceOK  time.Duration
-		poll     time.Duration
-		wantCode int
-		wantBody string
+		name      string
+		path      string
+		succeeded bool
+		sinceOK   time.Duration
+		wantCode  int
+		wantBody  string
 	}{
-		{name: "healthy", sinceOK: 4 * time.Second, poll: 30 * time.Second,
+		{name: "cold start", path: "/healthz", sinceOK: 10 * time.Second,
+			wantCode: http.StatusServiceUnavailable, wantBody: "waiting for the first successful tick"},
+		{name: "startup grace", path: "/healthz?probe=liveness", sinceOK: 10 * time.Second,
 			wantCode: http.StatusOK, wantBody: "ok\n"},
-		{name: "stuck", sinceOK: 5 * time.Minute, poll: 30 * time.Second,
+		{name: "healthy", path: "/healthz", succeeded: true, sinceOK: 4 * time.Second,
+			wantCode: http.StatusOK, wantBody: "ok\n"},
+		{name: "stuck", path: "/healthz", succeeded: true, sinceOK: 5 * time.Minute,
 			wantCode: http.StatusServiceUnavailable, wantBody: "no successful tick for 5m0s (bound 1m30s, 3 polls)\n"},
+		{name: "never succeeded", path: "/healthz?probe=liveness", sinceOK: 5 * time.Minute,
+			wantCode: http.StatusServiceUnavailable, wantBody: "bound 1m30s"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := freeAddr(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			probe := tickHealthProbe(func() time.Duration { return tc.sinceOK }, tc.poll)
+			probe := tickHealthProbe(poll, func() (time.Duration, bool) { return tc.sinceOK, tc.succeeded })
 			serveMetrics(ctx, addr, func(io.Writer) {}, probe, io.Discard)
-			resp, body := awaitGet(t, addr, "/healthz", 2*time.Second)
+			resp, body := awaitGet(t, addr, tc.path, 2*time.Second)
 			if resp.StatusCode != tc.wantCode {
 				t.Fatalf("/healthz = %d, want %d (body %q)", resp.StatusCode, tc.wantCode, body)
 			}
@@ -125,9 +133,9 @@ func TestServeMetricsWithoutHealthHasNoHealthz(t *testing.T) {
 	}
 }
 
-// queuesSinceOK reports the stuck queue, not the healthy one, so one wedged
-// queue fails the probe for the whole run.
-func TestQueuesSinceOKReportsTheStuckQueue(t *testing.T) {
+// A single queue that has never succeeded blocks readiness, even when its
+// age is less than the healthy queue's last-success age.
+func TestTickHealthProbeRequiresEveryQueue(t *testing.T) {
 	start := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	queue := func(fail bool) (*mergeq.Queue, *time.Duration) {
 		var offset time.Duration
@@ -144,20 +152,26 @@ func TestQueuesSinceOKReportsTheStuckQueue(t *testing.T) {
 	}
 	*healthyAge = 2 * time.Second
 	stuck, stuckAge := queue(true)
-	*stuckAge = 5 * time.Minute
-
-	if d := queuesSinceOK([]*mergeq.Queue{healthy, stuck})(); d != 5*time.Minute {
-		t.Fatalf("sinceOK across queues = %v, want the stuck queue's 5m", d)
+	probe := tickHealthProbe(30*time.Second, healthy.TickHealth, stuck.TickHealth)
+	if err := stuck.Tick(context.Background()); err == nil {
+		t.Fatal("expected a failed first tick")
 	}
-	if d := queuesSinceOK([]*mergeq.Queue{healthy})(); d != 2*time.Second {
-		t.Fatalf("sinceOK of the healthy queue = %v, want 2s", d)
+	if ok, _ := probe(false); ok {
+		t.Fatal("ready despite a queue that has never succeeded")
+	}
+	if ok, detail := probe(true); !ok {
+		t.Fatalf("liveness inside startup window: %s", detail)
+	}
+	*stuckAge = 5 * time.Minute
+	if ok, detail := probe(true); ok || !strings.Contains(detail, "5m0s") {
+		t.Fatalf("liveness = %t (%q), want the stuck queue's 5m", ok, detail)
 	}
 }
 
-// lanesSinceOK spans every lane and the integration lane: a partitioned run
+// laneTicks spans every lane and the integration lane: a partitioned run
 // whose lanes are healthy but whose integration lane never reconciled still
 // fails the probe.
-func TestLanesSinceOKCountsTheIntegrationLane(t *testing.T) {
+func TestTickHealthProbeCountsTheIntegrationLane(t *testing.T) {
 	start := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	var offset time.Duration
 	now := func() time.Time { return start.Add(offset) }
@@ -185,22 +199,22 @@ func TestLanesSinceOKCountsTheIntegrationLane(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	offset = 5 * time.Minute
-	for i := range defs { // ...again, so their last success is now
-		if err := p.Queue(i).Tick(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+	if ok, detail := tickHealthProbe(time.Minute, laneTicks(p, nil)...)(false); !ok {
+		t.Fatalf("healthy lanes: %s", detail)
 	}
-	// ...while the integration lane, never ticked, ages from start.
-	if d := lanesSinceOK(p, nil)(); d != 0 {
-		t.Fatalf("sinceOK across healthy lanes = %v, want 0", d)
+	probe := tickHealthProbe(time.Minute, laneTicks(p, g)...)
+	if ok, _ := probe(false); ok {
+		t.Fatal("ready before the integration lane's first tick")
 	}
-	if d := lanesSinceOK(p, g)(); d != 5*time.Minute {
-		t.Fatalf("sinceOK with the integration lane = %v, want its 5m", d)
+	if err := g.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail := probe(false); !ok {
+		t.Fatalf("all lanes succeeded: %s", detail)
 	}
 }
 
-// runQueueShadow serves a /healthz that flips to 503 once every tick has been
+// runQueueShadow serves a liveness probe that flips to 503 once every tick has been
 // failing longer than the poll-scaled bound, the shape of a run whose token
 // was revoked: the process stays alive because the loop retries, so the probe
 // is the only signal an orchestrator can act on. The metrics endpoint keeps
@@ -219,7 +233,7 @@ func TestRunQueueShadowHealthzFailsWhenEveryTickFails(t *testing.T) {
 
 	end := time.Now().Add(4 * time.Second)
 	for {
-		resp, err := http.Get("http://" + addr + "/healthz")
+		resp, err := http.Get("http://" + addr + "/healthz?probe=liveness")
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()

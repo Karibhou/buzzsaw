@@ -6,9 +6,10 @@ below quotes its rule's expression, so an operator without
 prometheus-operator can paste it into their own stack. They cover a
 supervised `buzzsaw unstick --apply --loop` run, and all series come from its
 `--metrics-addr` endpoint. No deploy manifest ships for unstick, so point your
-collector at that address yourself. The same endpoint serves `GET /healthz`,
-the liveness probe: it answers 200 while the last fully successful round is
-within three pacing intervals and 503 after. See
+collector at that address yourself. The readiness probe `GET /healthz`
+requires a successful round within three pacing intervals. For liveness,
+use `GET /healthz?probe=liveness` to allow that window from startup until
+the first successful round. See
 [docs/unstick.md](../docs/unstick.md) for the command and its metrics.
 
 An unstick run differs from the [loop](loop.md) in how long it lives, which

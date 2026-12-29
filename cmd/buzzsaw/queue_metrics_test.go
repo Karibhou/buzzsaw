@@ -127,12 +127,12 @@ func TestServeMetricsCarriesRuntimeAndBuildGauges(t *testing.T) {
 func TestServeMetricsHealthz(t *testing.T) {
 	cases := []struct {
 		name   string
-		health func() (bool, string)
+		health healthProbe
 		code   int
 		body   string
 	}{
-		{name: "healthy", health: func() (bool, string) { return true, "ok" }, code: http.StatusOK, body: "ok\n"},
-		{name: "unhealthy carries the reason", health: func() (bool, string) {
+		{name: "healthy", health: func(bool) (bool, string) { return true, "ok" }, code: http.StatusOK, body: "ok\n"},
+		{name: "unhealthy carries the reason", health: func(bool) (bool, string) {
 			return false, "last successful round 10m0s ago, bound 27m0s"
 		}, code: http.StatusServiceUnavailable, body: "last successful round 10m0s ago, bound 27m0s\n"},
 		{name: "no health function, no endpoint", health: nil, code: http.StatusNotFound, body: "404 page not found\n"},
