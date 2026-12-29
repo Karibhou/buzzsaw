@@ -323,9 +323,9 @@ carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
 `prometheus.io/path` annotations, so a collector that honors them needs no
 extra setup. The loop alert rules in `deploy/buzzsaw-alerts.yaml` (a
 stalled loop, failing actions, a lost guard state, event log writes
-failing) match whichever scrape job carries this endpoint. A Prometheus
-Operator cluster can instead
-select the `buzzsaw-loop` Service with a ServiceMonitor on port `metrics`.
+failing, PRs left unread) match whichever scrape job carries this
+endpoint. A Prometheus Operator cluster can instead select the
+`buzzsaw-loop` Service with a ServiceMonitor on port `metrics`.
 To read the endpoint by hand:
 
 ```sh
