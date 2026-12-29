@@ -123,6 +123,31 @@ spec:
             summary: Buzzsaw serve mean latency above 1 second on a cached route
             description: The mean latency of the labelled serialization-only route (GET /v1/panel or GET /v1/size) has been above 1 second for 15 minutes. The 1 second is objective 3's starting target (docs/slo.md); a site measuring a different norm should retune the constant. A slowdown here is a serve-side regression (a growing panel payload, cache lock contention or serialization cost), not a GitHub problem, so the staleness, readiness and rate alerts stay green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawservelatencyhigh
+        - alert: BuzzsawPanelEnrichFailures
+          # A repo and source has no series until its first failure creates one
+          # at 1, which increase alone misses (as in BuzzsawServe5xx).
+          expr: |
+            sum by (repo, source) (
+              (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+                unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+              or increase(buzzsaw_panel_enrich_failures_total[30m])
+            ) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw panel enrichment lookups are failing
+            description: Best-effort lookups for the labelled repo and source have failed in the last 30 minutes (a fine-grained token without the scope the source needs, or a mistyped BUZZSAW_HIVE_URL), so the panel stays fresh and serves without that data while every other alert stays green.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawpanelenrichfailures
+        - alert: BuzzsawCapacityFilingErrors
+          expr: sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw capacity issue-filing is failing
+            description: Capacity issue-filing attempts for the labelled repo are failing (an open, comment or recover write error, or filing enabled without a token), so a detected shortfall stays unreported on the forge; the filing failure is itself the loss of the reporting channel.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawcapacityfilingerrors
         - alert: BuzzsawMergePaceBelowLine
           # SLO objective 5 (docs/slo.md): the window merge rate against the
           # pace line, gated on work being offered exactly as the objective

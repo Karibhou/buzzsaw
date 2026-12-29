@@ -276,6 +276,96 @@ retuned threshold belongs in the rule's constant, not in a silenced alert:
 keep the page and set it to your measured norm. The alert clears without a
 restart once the mean over the window drops below the threshold.
 
+## BuzzsawPanelEnrichFailures
+
+```promql
+sum by (repo, source) (
+  (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+    unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+  or increase(buzzsaw_panel_enrich_failures_total[30m])
+) > 0
+```
+
+**Symptom.** Best-effort enrichment lookups for the labelled repo and source
+have failed in the last 30 minutes, held for 15 minutes. The panel keeps
+serving and stays fresh, so `buzzsaw_panel_state` stays 1, `/readyz` stays
+200 and no other alert fires, but the panel is missing the data the source
+carries: issue links on the recommendation cards (`issues`), the scoreboard
+with merge coverage and queue-merge marking (`merged_prs`), the merge count
+(`merged_count`), the queue-merge marking alone (`queue_merged`), or
+measured review timings (`review_timings`, which falls back to estimation).
+
+**Diagnosis.** Each failure logs one line `panel enrichment failed
+repo=... source=...` naming the cause; `kubectl -n <hive-namespace> logs
+deploy/buzzsaw` shows them. The `source` label names the lookup, and so the
+credential or setting at fault:
+
+- `issues`: the issue-links lookup reads `repos/<repo>/issues` with the
+  panel's GitHub token (`GH_TOKEN`, else `gh auth token`). A fine-grained
+  token without issues read on the repo, or a repo with issues disabled,
+  fails here.
+- `merged_prs` and `merged_count`: the CI adapter lists closed pull requests
+  (`repos/<repo>/pulls`) with its own client, so the token behind the
+  adapter's forge needs pull request read on the repo.
+- `queue_merged`: the queue-merge marking searches issues and pull requests
+  (`search/issues`) with the panel's GitHub token; the search endpoint has
+  its own, smaller rate budget, so a burst here can fail while the rest of
+  the refresh succeeds (see
+  [BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted)).
+- `review_timings`: the review clock reads the hive review gate built from
+  `BUZZSAW_HIVE_URL` (with `BUZZSAW_HIVE_TOKEN` when set), so a mistyped or
+  unreachable hive URL fails here and the clock stays on estimation.
+
+A series appears only once a lookup has failed, and it appears at 1. The
+rule counts a series that is new in the last 30 minutes as a failure, so the
+first one pages too. An absent series means the lookup never failed; a flat
+counter whose panel still lacks the data means the lookup is skipped in that
+deployment (for example an adapter that does not list merges), not that it
+fails.
+
+**Remediation.** Fix the named credential or setting: widen the
+fine-grained token's scopes to cover the labelled source, correct
+`BUZZSAW_HIVE_URL`, or point the panel at a token with read access to the
+repo. The lookup retries on every refresh (`BUZZSAW_PANEL_REFRESH`, default
+10m), so the data returns with no restart and the alert resolves once no
+new failure lands in the window.
+
+## BuzzsawCapacityFilingErrors
+
+```promql
+sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0
+```
+
+**Symptom.** Capacity issue-filing attempts for the labelled repo are
+failing, so a detected runner capacity shortfall stays unreported on the
+forge: no issue is opened, commented or recovered in the issue repo
+(`BUZZSAW_CAPACITY_ISSUE_REPO`, default `hivecommons/hive`). The filing
+failure is itself the loss of the reporting channel; the panel keeps
+serving and stays fresh, so every other alert stays green.
+
+**Diagnosis.** The counter covers every failed attempt: an `open`, `comment`
+or `recover` write through the forge, or filing enabled with no token
+available. The capacity status in `/v1/panel?repo=OWNER/REPO` carries the
+`last_error` verbatim, and each failure logs one line (`capacity open
+failed`, `capacity comment failed`, `capacity recover failed`, or `filing
+is enabled but no token is available`). The no-token case means
+`BUZZSAW_CAPACITY_FILE_ISSUES` is set but neither `BUZZSAW_CAPACITY_TOKEN`
+nor the panel token (`GH_TOKEN`, else `gh auth token`) resolves. A forge
+write error names the GitHub error: a token without issues write on the
+issue repo, or a mistyped `BUZZSAW_CAPACITY_ISSUE_REPO`. With
+`BUZZSAW_CAPACITY_FILE_ISSUES` unset the detector runs dry (the status
+reports `dry_run` and `last_action` says what it would have done) and
+nothing counts here.
+
+**Remediation.** Give the filer a token that can write issues in the issue
+repo (set `BUZZSAW_CAPACITY_TOKEN`, or widen the panel token's scopes) and
+correct the issue repo spelling. While the shortfall holds the detector
+keeps deciding to act on every refresh, so the filing retries and lands on
+the next one after the repair, with no restart; the window in between stays
+unreported, so file the shortfall by hand if it matters. The counter needs
+no restart to clear: the alert resolves once no new failure lands in the
+window.
+
 ## BuzzsawServeMetricsAbsent
 
 ```promql

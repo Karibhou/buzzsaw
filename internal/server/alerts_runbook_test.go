@@ -123,8 +123,12 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // the audit trail silently stops; a loop acting on no PRs because it
 // cannot read them, which still succeeds every round, so
 // last_round_success_seconds, /healthz and the action counters all stay
-// green; and a component whose whole exposition is gone, which leaves
-// every other rule in its group empty.
+// green; best-effort panel enrichment lookups and capacity issue filings
+// failing, which the panel serves fresh through (state 1, /readyz 200)
+// while its scoreboard, coverage, issue links, review timings or the forge
+// filing go missing, so serve SLO objective 6 (docs/slo.md) pages nobody
+// without these rules; and a component whose whole exposition is gone,
+// which leaves every other rule in its group empty.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
@@ -147,6 +151,12 @@ and on() (max(buzzsaw_queue_queued) > 0)`},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
+		{"serve.md", `sum by (repo, source) (
+  (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+    unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+  or increase(buzzsaw_panel_enrich_failures_total[30m])
+) > 0`},
+		{"serve.md", "sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0"},
 		{"unstick.md", "buzzsaw_unstick_last_round_success_seconds > 1200"},
 		{"unstick.md", "sum by (action) (increase(buzzsaw_unstick_action_failures_total[30m])) > 0"},
 		{"unstick.md", "increase(buzzsaw_unstick_event_log_errors_total[30m]) > 0"},
