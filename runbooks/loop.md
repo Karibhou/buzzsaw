@@ -48,15 +48,15 @@ lasts. A failure to save the state file still exits the process. Then:
 token, wait out an outage or rate reset). A hung round is cleared by the
 liveness restart, or `kubectl rollout restart deploy/buzzsaw-loop`.
 
-## Kill switch engaged (no alert)
+## Kill switch engaged
 
 **Symptom.** The pod is in `CrashLoopBackOff` and its stderr says
-`loop: kill switch engaged, no action taken`. There is no alert for this
-state: the loop exits instead of idling when the switch is set (at startup
-before the metrics listener starts, mid-run right after the round that saw
-it), so `buzzsaw_loop_killed` is never scrapeable long enough to alert on.
-Alert on pod restarts or `CrashLoopBackOff` from your cluster monitoring if
-you want a page.
+`loop: kill switch engaged, no action taken`. The loop exits instead of
+idling when the switch is set (at startup before the metrics listener starts,
+mid-run right after the round that saw it), so `buzzsaw_loop_killed` is never
+scrapeable long enough to alert on. The page for this state is
+[BuzzsawLoopMetricsAbsent](#buzzsawloopmetricsabsent), once the series have
+been gone for 15 minutes.
 
 **Diagnosis.** The switch is `BUZZSAW_LOOP_DISABLE=1`, the file named by
 `BUZZSAW_LOOP_KILL_FILE`, or the unstick kill switch. Check the pod env and
@@ -66,7 +66,8 @@ whether the file exists on the mounted volume.
 To resume, unset the variable or remove the file; the next restart
 (`kubectl rollout restart deploy/buzzsaw-loop`, or the next backoff retry)
 starts rounds again. If the pause is deliberate, scale the Deployment to
-zero rather than leaving it crash looping.
+zero rather than leaving it crash looping, and silence
+[BuzzsawLoopMetricsAbsent](#buzzsawloopmetricsabsent) for the duration.
 
 ## BuzzsawLoopActionFailures
 
@@ -189,3 +190,38 @@ When the cause is `api call budget exhausted` and the rate budget has room,
 the round needs more calls than the budget covers: raise `--budget` so
 every PR is read. A failed read named in the WARN line is fixed like
 `BuzzsawLoopStale`'s causes: rotate a revoked token or wait out the outage.
+
+## BuzzsawLoopMetricsAbsent
+
+```promql
+absent(buzzsaw_loop_last_round_success_seconds)
+```
+
+**Symptom.** Prometheus has had no `buzzsaw_loop_last_round_success_seconds`
+sample for 15 minutes. The loop exports the series from process start, so
+either the loop is not running or nothing scrapes it. Every other loop rule
+is silent meanwhile. The 15 minutes is an estimate that leaves room for a
+`Recreate` rollout or a single restart.
+
+**Diagnosis.**
+
+- `kubectl -n <hive-namespace> get deploy buzzsaw-loop` showing 0 replicas
+  means someone scaled the loop down.
+- A crash loop whose stderr names the kill switch is
+  [Kill switch engaged](#kill-switch-engaged). Any other crash names its
+  cause in `kubectl logs --previous`.
+- A running pod whose log repeats `metrics listener failed; retrying` cannot
+  bind `--metrics-addr`; the error on that line says why.
+- A running pod that answers `/metrics` through
+  `kubectl port-forward deploy/buzzsaw-loop 9103:9103` means the collector
+  lost the target: check the pod's `prometheus.io` annotations or your
+  ServiceMonitor.
+
+A pod that crash loops but is scraped for a moment on each restart resets the
+15 minutes, so this rule can miss it. Pod restart alerts from your cluster
+monitoring cover that case.
+
+**Remediation.** Scale the Deployment back to 1, fix the crash or restore the
+scrape; the alert clears on the first scrape that returns the series. For a
+deliberate pause, silence the alert in Alertmanager for its duration. If you
+do not run the loop, delete this rule from your copy of the alerts file.

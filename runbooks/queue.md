@@ -265,3 +265,44 @@ needed. The window the failures cover is missing from the trail for good:
 re-derive what landed in it from the forge state (merged PRs, their labels
 and check runs) rather than `queue report`, and note the gap in any
 incident review that reads the trail.
+
+## BuzzsawQueueMetricsAbsent
+
+```promql
+absent(buzzsaw_queue_last_tick_success_seconds)
+```
+
+**Symptom.** Prometheus has had no `buzzsaw_queue_last_tick_success_seconds`
+sample for 15 minutes. The queue exports the series from process start, with
+or without lanes, so either the queue is not running or nothing scrapes it.
+Every other queue rule is silent meanwhile, including
+[BuzzsawQueueStuckAcrossRestarts](#buzzsawqueuestuckacrossrestarts), which
+needs samples from between restarts. The 15 minutes is an estimate that
+leaves room for a `Recreate` rollout or a single restart.
+
+**Diagnosis.** Rule out a deliberate pause first:
+
+- `kubectl -n <namespace> get deploy buzzsaw-queue` showing 0 replicas means
+  someone scaled the queue down, which is the documented way to pause it
+  ("Stop or pause the queue" in
+  [`deploy/README.md`](../deploy/README.md)).
+- A pod that is pending or in a crash loop names its cause in
+  `kubectl describe pod` or `kubectl logs --previous`.
+- A running pod whose log repeats `metrics listener failed; retrying` cannot
+  bind `-metrics-addr`; the error on that line says why.
+- A running pod that answers `/metrics` through
+  `kubectl port-forward deploy/buzzsaw-queue 9102:9102` means the collector
+  lost the target: check the pod's `prometheus.io` annotations or your scrape
+  job.
+
+A pod that crash loops but is scraped for a moment on each restart resets the
+15 minutes, so this rule can miss it. Pod restart alerts from your cluster
+monitoring cover that case.
+
+**Remediation.** For a deliberate pause, silence this alert in Alertmanager
+for as long as the pause should last, so it pages again if the queue is not
+brought back. Otherwise scale the Deployment back to 1, repair the crash or
+restore the scrape; the alert clears on the first scrape that returns the
+series. A site that keeps the queue at 0 replicas, or does not run it, should
+delete this rule from its copy of the alerts file rather than hold a
+permanent silence.

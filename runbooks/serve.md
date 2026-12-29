@@ -206,3 +206,42 @@ restart to clear: the alert resolves once no new 5xx lands in the window.
 For a `panic` line, capture the log (the stack trace and the panic value)
 and file it against the repository, because no remediation on the deployment
 side removes a handler bug.
+
+## BuzzsawServeMetricsAbsent
+
+```promql
+absent(buzzsaw_panel_state)
+```
+
+**Symptom.** Prometheus has had no `buzzsaw_panel_state` sample for 15
+minutes. Every other serve rule reads series from the same endpoint, so all
+of them are silent whatever state serve is in. The 15 minutes is an estimate
+that leaves room for a `Recreate` rollout or a single restart.
+
+**Diagnosis.** Tell a missing process from a missing scrape:
+
+- `kubectl -n <hive-namespace> get deploy,pod -l app=buzzsaw` shows a
+  Deployment at 0 replicas, a pending pod or a crash loop. For a crash loop,
+  `kubectl logs --previous` names the cause.
+- A running pod that answers `/metrics` through
+  `kubectl port-forward deploy/buzzsaw 8088:8088` means the collector lost
+  the target: check the pod's `prometheus.io` annotations or your
+  ServiceMonitor. A Prometheus scraping through the Service also loses the
+  target while `/readyz` answers 503, so check
+  [BuzzsawReadyzFailing](#buzzsawreadyzfailing) too.
+- `/metrics` answering without any `buzzsaw_panel_state` sample means serve
+  runs without `--repo`. Pinned repos are exported from startup, as in the
+  shipped manifest; without one, the first series appears only after the
+  first panel request. Anchor the rule on
+  `absent(buzzsaw_process_uptime_seconds{job="<serve scrape job>"})` for such
+  a run. It needs the job selector because the queue and the loop export the
+  same series.
+
+A pod that crash loops but is scraped for a moment on each restart resets the
+15 minutes, so this rule can miss it. Pod restart alerts from your cluster
+monitoring cover that case.
+
+**Remediation.** Fix the named cause: scale the Deployment back to 1, repair
+the crash (roll back per [`deploy/README.md`](../deploy/README.md) if a new
+image caused it) or restore the scrape. The alert clears on the first scrape
+that returns the series. If you do not run serve, delete this rule.

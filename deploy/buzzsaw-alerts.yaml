@@ -13,6 +13,12 @@
 # manifest's pod template carries the standard prometheus.io scrape
 # annotations, so an annotation-based collector picks up all three
 # endpoints with no extra setup.
+# The Buzzsaw*MetricsAbsent rules fire when a component's series are gone
+# from the whole Prometheus, so they cannot tell "down" from "never
+# deployed": before applying, delete the rule of every component you do not
+# run (a queue kept at 0 replicas counts as not run). One Prometheus that
+# scrapes several buzzsaw installs needs a selector inside absent(), for
+# example on namespace, or any one install hides the loss of the others.
 # Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
 # from the Service's endpoints, so a Prometheus scraping through the Service
 # loses the target while the pod is unready. Scrape the pods directly (for
@@ -93,6 +99,15 @@ spec:
             summary: Buzzsaw serve answers 5xx on a user-facing route
             description: A route outside /readyz answered 5xx in the last 10 minutes (a failed computation's 502, or a handler panic, which the instrument middleware records as a 500). /readyz is excluded because its 503 is deliberate and has its own alert.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawserve5xx
+        - alert: BuzzsawServeMetricsAbsent
+          expr: absent(buzzsaw_panel_state)
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw serve metrics have disappeared
+            description: No panel state series has been scraped for 15 minutes, so serve is down, crash looping or no longer scraped, and every other serve rule is silent. A serve run without --repo has no panel series until its first request and needs the anchor the runbook names.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawservemetricsabsent
     - name: buzzsaw.queue
       rules:
         - alert: BuzzsawQueueTickErrors
@@ -168,6 +183,15 @@ spec:
             summary: Buzzsaw queue event log writes are failing
             description: Writes to the -events audit trail are failing (a full, read-only or unwritable events volume), so queue report under-reports the run while ticks keep succeeding and every other queue alert stays green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueueeventlogerrors
+        - alert: BuzzsawQueueMetricsAbsent
+          expr: absent(buzzsaw_queue_last_tick_success_seconds)
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw queue metrics have disappeared
+            description: No queue tick health series has been scraped for 15 minutes, so the queue is scaled to zero, down, crash looping or no longer scraped, and every other queue rule is silent. Silence this alert for a deliberate pause.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuemetricsabsent
     - name: buzzsaw.loop
       rules:
         - alert: BuzzsawLoopStale
@@ -215,3 +239,12 @@ spec:
             summary: Buzzsaw loop is not acting on PRs it cannot read
             description: Rounds have left PRs unread for 30 minutes (API budget, rate floor or a failed read), so those PRs get no action while the rounds still count as successful and /healthz stays 200.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopunreadprs
+        - alert: BuzzsawLoopMetricsAbsent
+          expr: absent(buzzsaw_loop_last_round_success_seconds)
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw loop metrics have disappeared
+            description: No loop round health series has been scraped for 15 minutes, so the loop is scaled to zero, down, crash looping (an engaged kill switch does this) or no longer scraped, and every other loop rule is silent.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopmetricsabsent

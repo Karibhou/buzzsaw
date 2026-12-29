@@ -273,12 +273,12 @@ carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
 `prometheus.io/path` annotations, so a collector that honors them needs no
 extra setup. The queue alert rules in
 `deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a review gate
-failing open, a lane landing nothing, event log writes failing) match
-whichever scrape job carries this endpoint; a collector that does not
-honor the annotations needs the
-scrape config pointed at the pods: a pod-target job, or a Service
-selecting `app: buzzsaw-queue` on port 9102 if you scrape through
-Services. To read the endpoint by hand:
+failing open, a lane landing nothing, event log writes failing, metrics
+that disappear) match whichever scrape job carries this endpoint; a
+collector that does not honor the annotations needs the scrape config
+pointed at the pods: a pod-target job, or a Service selecting
+`app: buzzsaw-queue` on port 9102 if you scrape through Services. To read
+the endpoint by hand:
 
 ```sh
 kubectl -n <namespace> port-forward deploy/buzzsaw-queue 9102:9102
@@ -299,6 +299,11 @@ wait, and unlabelled merges proceed outside the queue as usual.
 ```sh
 kubectl -n <namespace> scale deploy/buzzsaw-queue --replicas=0
 ```
+
+A paused queue exports no metrics, so `BuzzsawQueueMetricsAbsent` fires after
+15 minutes. Silence it in Alertmanager for the length of the pause; if the
+queue stays at 0 replicas for good, delete that rule from your copy of
+`deploy/buzzsaw-alerts.yaml` ([`runbooks/queue.md`](../runbooks/queue.md)).
 
 The events PVC is not deleted with the Deployment; delete it by name when
 you decommission the queue for good and no longer need the audit trail.
@@ -323,8 +328,8 @@ carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
 `prometheus.io/path` annotations, so a collector that honors them needs no
 extra setup. The loop alert rules in `deploy/buzzsaw-alerts.yaml` (a
 stalled loop, failing actions, a lost guard state, event log writes
-failing, PRs left unread) match whichever scrape job carries this
-endpoint. A Prometheus Operator cluster can instead select the
+failing, PRs left unread, metrics that disappear) match whichever scrape job
+carries this endpoint. A Prometheus Operator cluster can instead select the
 `buzzsaw-loop` Service with a ServiceMonitor on port `metrics`.
 To read the endpoint by hand:
 

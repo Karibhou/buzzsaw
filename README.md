@@ -83,7 +83,7 @@ The metrics those components expose have consumers shipped next to them:
 [`deploy/buzzsaw-alerts.yaml`](deploy/buzzsaw-alerts.yaml) is a PrometheusRule
 alerting on the top serve and queue failure modes (sustained `/readyz` 503, a
 spent GitHub rate budget, failing cache and history writes, queue tick errors,
-a stuck queue, and a lane that lands nothing while holding PRs, plus a `buzzsaw.loop` group for a stalled loop, failing actions, a lost guard state and PRs left unread), and each
+a stuck queue, and a lane that lands nothing while holding PRs, plus a `buzzsaw.loop` group for a stalled loop, failing actions, a lost guard state and PRs left unread, and one rule per component for metrics that disappear; delete that rule for a component you do not run), and each
 alert links its entry in [`runbooks/`](runbooks/) covering symptom, diagnosis
 and remediation. Operators without prometheus-operator find the same
 expressions in the runbooks, ready to paste into their own stack.
