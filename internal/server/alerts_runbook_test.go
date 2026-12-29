@@ -108,7 +108,13 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // reports it; a 5xx or handler panic on a user-facing route, which the
 // instrument middleware records into buzzsaw_http_requests_total (a panic
 // as a 500) but no other alert selects, so serve SLO objective 4
-// (docs/slo.md) pages nobody without this rule; event log writes failing
+// (docs/slo.md) pages nobody without this rule; the serialization-only
+// routes (/v1/panel, /v1/size) serving slower than objective 3's 1 second
+// mean, which no GitHub-side signal shows: the panels stay fresh, /readyz
+// stays 200 and the 5xx counter stays flat, so a serve-side regression (a
+// growing panel payload, cache lock contention or serialization cost)
+// degrades the dashboard's responsiveness with every alert green; event log
+// writes failing
 // on a full or unwritable volume, which ticks and rounds keep succeeding
 // through, so every other alert and the health endpoints stay green while
 // the audit trail silently stops; a loop acting on no PRs because it
@@ -124,6 +130,8 @@ func TestSoleSignalAlerts(t *testing.T) {
     unless present_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m] offset 10m))
   or increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
 ) > 0`},
+		{"serve.md", `rate(buzzsaw_http_request_duration_seconds_sum{route=~"GET /v1/(panel|size)"}[10m])
+  / rate(buzzsaw_http_request_duration_seconds_count{route=~"GET /v1/(panel|size)"}[10m]) > 1`},
 		{"serve.md", "absent(buzzsaw_panel_state)"},
 		{"queue.md", "absent(buzzsaw_queue_last_tick_success_seconds)"},
 		{"loop.md", "absent(buzzsaw_loop_last_round_success_seconds)"},

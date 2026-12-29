@@ -103,6 +103,22 @@ spec:
             summary: Buzzsaw serve answers 5xx on a user-facing route
             description: A route outside /readyz answered 5xx in the last 10 minutes (a failed computation's 502, or a handler panic, which the instrument middleware records as a 500). /readyz is excluded because its 503 is deliberate and has its own alert.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawserve5xx
+        - alert: BuzzsawServeLatencyHigh
+          # SLO objective 3 (docs/slo.md): the serialization-only routes only.
+          # /v1/unstick, /v1/loop, /v1/measure and /v1/diagnose wait on GitHub
+          # by design, so a route-agnostic mean would page on correct
+          # behaviour. Both sides carry the route label, so the division is
+          # per route and the regex keeps sum and count on the same routes.
+          expr: |
+            rate(buzzsaw_http_request_duration_seconds_sum{route=~"GET /v1/(panel|size)"}[10m])
+              / rate(buzzsaw_http_request_duration_seconds_count{route=~"GET /v1/(panel|size)"}[10m]) > 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw serve mean latency above 1 second on a cached route
+            description: The mean latency of the labelled serialization-only route (GET /v1/panel or GET /v1/size) has been above 1 second for 15 minutes. The 1 second is objective 3's starting target (docs/slo.md); a site measuring a different norm should retune the constant. A slowdown here is a serve-side regression (a growing panel payload, cache lock contention or serialization cost), not a GitHub problem, so the staleness, readiness and rate alerts stay green.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawservelatencyhigh
         - alert: BuzzsawServeMetricsAbsent
           expr: absent(buzzsaw_panel_state)
           for: 15m

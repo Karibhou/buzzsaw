@@ -207,6 +207,75 @@ For a `panic` line, capture the log (the stack trace and the panic value)
 and file it against the repository, because no remediation on the deployment
 side removes a handler bug.
 
+## BuzzsawServeLatencyHigh
+
+```promql
+rate(buzzsaw_http_request_duration_seconds_sum{route=~"GET /v1/(panel|size)"}[10m])
+  / rate(buzzsaw_http_request_duration_seconds_count{route=~"GET /v1/(panel|size)"}[10m]) > 1
+```
+
+**Symptom.** The mean latency of the labelled route (`GET /v1/panel` or
+`GET /v1/size`) has been above 1 second for more than 15 minutes. Both routes
+are serialization-only: the panel is served from the background-refreshed
+cache and the size model computes locally, so a request never waits on
+GitHub. The panels stay fresh and every other serve alert stays green; the
+hive's consumers (`HIVE_BUZZSAW_URL`) simply wait longer for each response,
+so the dashboard's refresh slows with no page from the staleness, readiness,
+rate or 5xx rules.
+
+The 1 second is objective 3's starting target
+([`docs/slo.md`](../docs/slo.md)), an estimate to retune per site: read your
+own mean over an hour and tighten the rule's constant to what the deployment
+shows. A route with no traffic has no `rate` and the rule is silent for it,
+which is correct: no request, no wait.
+
+The rule matches only these two routes. `/v1/unstick` and `/v1/loop` include
+by-design multi-minute synchronous waits on GitHub when their memo is cold or
+TTL-expired, and `/v1/measure` and `/v1/diagnose` wait on GitHub on every
+request, so a mean over those routes would page on correct behaviour; their
+latency is covered by the inflight gauges
+(`buzzsaw_unstick_inflight`, `buzzsaw_loop_inflight`) and the correctness
+contract, not by this rule.
+
+**Diagnosis.** Tell a payload problem from a contention problem:
+
+- A growing panel payload raises serialization cost per request. Compare the
+  panel's size now against its norm (`kubectl -n <hive-namespace> port-forward
+  deploy/buzzsaw 8088:8088` then
+  `curl -fsS 'localhost:8088/v1/panel?repo=OWNER/REPO' | wc -c`, as in
+  [`deploy/README.md`](../deploy/README.md)) and look at what grew:
+  the history section (see [BuzzsawHistoryWriteErrors](#buzzsawhistorywriteerrors)
+  for the store's retention, `BUZZSAW_HISTORY_RETENTION`), the scoreboard or
+  the recommendation cards. `buzzsaw_http_request_duration_seconds_count`
+  growth rate against the hive's refresh rate tells you whether the mean is
+  dragged by every request or by a few large ones.
+- Cache lock contention: `get` takes the cache mutex to snapshot the entry,
+  and the sweep, publish and eviction paths take the same mutex (a sweep
+  walks every entry under it, so the cost grows with the number of cached
+  panels, and the `/metrics` exposition takes it too). The refresh cadence is
+  `BUZZSAW_PANEL_REFRESH` (default 10m); a mean that spikes on that cadence
+  points at contention rather than payload.
+- `GET /v1/size` accepts neither repos nor a horizon: its only query inputs
+  are the scalar capacity-model tunables (`merges_per_year`, `tier`,
+  `peak_factor`, `heads_per_pr` and the other overrides listed in
+  [`docs/sizing-model.md`](../docs/sizing-model.md)), and `size.Compute` is
+  fixed-arity arithmetic over them, so the cost of a request does not depend
+  on what it carries — and the handler never takes the panel cache mutex. A
+  slow `/v1/size` alongside a healthy `/v1/panel` is therefore neither a
+  payload problem nor cache contention: the process itself is starved (CPU
+  contention from the background refresh or the sweep, GC pauses) or the
+  handler has regressed, so capture the log and file it against the
+  repository; no request-side or deployment knob changes the computation.
+
+**Remediation.** For a grown payload, cap what the panel carries: shorten
+`BUZZSAW_HISTORY_RETENTION`, serve fewer repos from one instance, or file the
+payload growth against the repository when no knob covers it. For contention,
+lengthen `BUZZSAW_PANEL_REFRESH` so refreshes overlap requests less often, or
+move the hive's consumers to scrape less frequently than the refresh. A
+retuned threshold belongs in the rule's constant, not in a silenced alert:
+keep the page and set it to your measured norm. The alert clears without a
+restart once the mean over the window drops below the threshold.
+
 ## BuzzsawServeMetricsAbsent
 
 ```promql
