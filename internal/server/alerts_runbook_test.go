@@ -134,6 +134,11 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
+		{"unstick.md", "buzzsaw_unstick_last_round_success_seconds > 1200"},
+		{"unstick.md", "sum by (action) (increase(buzzsaw_unstick_action_failures_total[30m])) > 0"},
+		{"unstick.md", "increase(buzzsaw_unstick_event_log_errors_total[30m]) > 0"},
+		{"unstick.md", "buzzsaw_unstick_unread_prs > 0"},
+		{"unstick.md", "absent(buzzsaw_unstick_last_round_success_seconds)"},
 	} {
 		for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/" + tc.runbook} {
 			b, err := os.ReadFile(path)
@@ -156,7 +161,7 @@ func TestMetricsAbsentAlertsOutlastRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, component := range []string{"Serve", "Queue", "Loop"} {
+	for _, component := range []string{"Serve", "Queue", "Loop", "Unstick"} {
 		rule := regexp.MustCompile(`- alert: Buzzsaw` + component + `MetricsAbsent\n +expr: absent\(\w+\)\n +for: 15m\n`)
 		if !rule.Match(b) {
 			t.Errorf("Buzzsaw%sMetricsAbsent is missing, or is not a bare absent() held for 15m", component)
