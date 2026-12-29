@@ -14,7 +14,12 @@
 # and the ledger, so the volume is the manifest's reason to exist. The pod
 # restarts on failure by way of a Deployment, /healthz fails when the last
 # successful round is stale, and a restart from a missing state file says
-# so on stderr and in buzzsaw_loop_state_fresh_start on /metrics.
+# so on stderr and in buzzsaw_loop_state_fresh_start on /metrics. The pod
+# template's prometheus.io annotations let annotation-based collectors find
+# that /metrics exposition on port 9103; a Prometheus Operator cluster can
+# instead select the buzzsaw-loop Service with a ServiceMonitor on port
+# "metrics" (see the README Deploy section). Without a scrape the loop's
+# alert rules in deploy/buzzsaw-alerts.yaml have nothing to evaluate.
 # Image tags are published by the ci workflow's publish-image job as
 # sha-<short>, only after build, lint and tests pass.
 apiVersion: v1
@@ -54,6 +59,21 @@ spec:
     metadata:
       labels:
         app: buzzsaw-loop
+      # Scrape discovery for the /metrics exposition on --metrics-addr (the
+      # metrics container port below), which the loop's alert rules in
+      # deploy/buzzsaw-alerts.yaml evaluate: without a scrape, a hung or
+      # failing loop is restarted by the liveness probe with no page and no
+      # explanation reaching a human. Collectors that honor the standard
+      # prometheus.io annotations (Prometheus with annotation-based pod
+      # discovery, and most cluster collectors) need no extra setup; a
+      # Prometheus Operator cluster can instead select the buzzsaw-loop
+      # Service with a ServiceMonitor on port "metrics" and path /metrics.
+      # The port is pinned to the metrics container port below by a test in
+      # internal/server.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9103"
+        prometheus.io/path: /metrics
     spec:
       # A Deployment's pods are restartPolicy: Always: a crashed or probe-
       # killed loop comes back, which is the supervised-run contract.

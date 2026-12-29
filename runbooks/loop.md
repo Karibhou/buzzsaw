@@ -5,7 +5,11 @@ Alert rules for these failure modes ship in
 below quotes its rule's expression, so an operator without
 prometheus-operator can paste it into their own stack. All series come from
 the loop's `--metrics-addr` endpoint (port 9103 in
-[`deploy/buzzsaw-loop.yaml`](../deploy/buzzsaw-loop.yaml)). The same endpoint
+[`deploy/buzzsaw-loop.yaml`](../deploy/buzzsaw-loop.yaml)), whose pod
+template carries the standard `prometheus.io` scrape annotations, so an
+annotation-based collector scrapes it with no extra setup; a Prometheus
+Operator cluster can instead select the `buzzsaw-loop` Service with a
+ServiceMonitor on port `metrics`. The same endpoint
 serves `GET /healthz`, the liveness probe: it answers 200 while the last
 fully successful round is within three pacing intervals and 503 after, so a
 stalled loop is restarted. The alerts are the part that tells a human why.

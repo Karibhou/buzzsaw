@@ -13,7 +13,7 @@ runs in the cluster is exactly the commit the pin names:
 This document is the operator release loop for all of them: first-time setup lives
 in each manifest's header comment, and everything below covers upgrading to
 a new image, verifying the new release, and rolling back, plus how the queue
-Deployment is set up and supervised.
+and loop Deployments are set up and supervised.
 
 ## Pick the image tag
 
@@ -268,12 +268,16 @@ to `queue report` by hand when you need the older window.
 
 ### Metrics
 
-The manifest sets `-metrics-addr 0.0.0.0:9102`. The queue alert rules in
+The manifest sets `-metrics-addr 0.0.0.0:9102`, and its pod template
+carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
+`prometheus.io/path` annotations, so a collector that honors them needs no
+extra setup. The queue alert rules in
 `deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a review gate
-failing open, a lane landing nothing) match whichever scrape job carries this endpoint, so point your
-scrape config at the pods: a pod-target job, or a Service selecting
-`app: buzzsaw-queue` on port 9102 if you scrape through Services. To read
-the endpoint by hand:
+failing open, a lane landing nothing) match whichever scrape job carries
+this endpoint; a collector that does not honor the annotations needs the
+scrape config pointed at the pods: a pod-target job, or a Service
+selecting `app: buzzsaw-queue` on port 9102 if you scrape through
+Services. To read the endpoint by hand:
 
 ```sh
 kubectl -n <namespace> port-forward deploy/buzzsaw-queue 9102:9102
@@ -297,3 +301,36 @@ kubectl -n <namespace> scale deploy/buzzsaw-queue --replicas=0
 
 The events PVC is not deleted with the Deployment; delete it by name when
 you decommission the queue for good and no longer need the audit trail.
+
+## The loop Deployment
+
+`deploy/buzzsaw-loop.yaml` runs `buzzsaw loop --apply --watch` as a
+one-replica Deployment with `restartPolicy: Always` and a `livenessProbe`
+on the `--metrics-addr` listener's `/healthz`: it answers 200 while the
+last fully successful round is within three pacing intervals and 503
+after, so a stalled loop is restarted instead of sitting silent. The guard
+state and event log live on a PersistentVolumeClaim that must survive
+restarts, or every re-admit budget, comment and action dedupe key, and the
+ledger resets. First-time setup (the token secret, `--repo` and
+`--ack-owner`) lives in the manifest's header comment and
+[`docs/loop.md`](../docs/loop.md).
+
+### Metrics
+
+The manifest sets `--metrics-addr 0.0.0.0:9103`, and its pod template
+carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
+`prometheus.io/path` annotations, so a collector that honors them needs no
+extra setup. The loop alert rules in `deploy/buzzsaw-alerts.yaml` (a
+stalled loop, failing actions, a lost guard state) match whichever scrape
+job carries this endpoint. A Prometheus Operator cluster can instead
+select the `buzzsaw-loop` Service with a ServiceMonitor on port `metrics`.
+To read the endpoint by hand:
+
+```sh
+kubectl -n <hive-namespace> port-forward deploy/buzzsaw-loop 9103:9103
+curl -fsS localhost:9103/metrics | grep buzzsaw_loop_last_round_success_seconds
+```
+
+`buzzsaw_loop_last_round_success_seconds` is the run's own health signal:
+how long ago the last round collected and applied without error.
+`buzzsaw_build_info{version="<tag>"}` must match the image pin.

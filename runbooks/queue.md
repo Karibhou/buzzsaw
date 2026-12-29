@@ -4,9 +4,13 @@ Alert rules for these failure modes ship in
 [`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml); each section
 below quotes its rule's expression, so an operator without
 prometheus-operator can paste it into their own stack. All series come from
-the queue's `-metrics-addr` endpoint; every lane's sample carries a `lane`
-label (an unlabelled queue running alone emits none, and the same
-expressions still match). The same endpoint also serves `GET /healthz`, the
+the queue's `-metrics-addr` endpoint (port 9102 in
+[`deploy/buzzsaw-queue.yaml`](../deploy/buzzsaw-queue.yaml)), whose pod
+template carries the standard `prometheus.io` scrape annotations, so an
+annotation-based collector scrapes it with no extra setup. Every lane's
+sample carries a `lane` label (an unlabelled queue running alone emits
+none, and the same expressions still match). The same endpoint also serves
+`GET /healthz`, the
 probe counterpart of the rules below: it answers 200 while every lane (and
 with `-integrate` the integration lane) completes a successful tick at least
 once every 3 poll intervals, and 503 once the longest stretch without one

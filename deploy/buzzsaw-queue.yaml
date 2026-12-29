@@ -76,6 +76,19 @@ spec:
     metadata:
       labels:
         app: buzzsaw-queue
+      # Scrape discovery for the /metrics exposition on -metrics-addr (the
+      # metrics container port below), which the queue alert rules in
+      # deploy/buzzsaw-alerts.yaml evaluate. Collectors that honor the
+      # standard prometheus.io annotations (Prometheus with annotation-based
+      # pod discovery, and most cluster collectors) need no extra setup; a
+      # Prometheus Operator cluster can instead select the pods with a
+      # PodMonitor on port "metrics" and path /metrics (the queue ships no
+      # Service). The port is pinned to the metrics container port below by
+      # a test in internal/server.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9102"
+        prometheus.io/path: /metrics
     spec:
       # The queue is stateless by construction: a pod that dies mid-tick
       # loses nothing lasting, the next rebuilds its view from forge state

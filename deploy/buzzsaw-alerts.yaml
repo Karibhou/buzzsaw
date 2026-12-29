@@ -9,7 +9,10 @@
 # The queue rules match whichever scrape job carries the queue's
 # -metrics-addr endpoint, the serve rules the serve /metrics endpoint, and
 # the loop rules the loop's --metrics-addr endpoint (port 9103); all key on
-# metric names only, never on job or instance labels.
+# metric names only, never on job or instance labels. Every deploy
+# manifest's pod template carries the standard prometheus.io scrape
+# annotations, so an annotation-based collector picks up all three
+# endpoints with no extra setup.
 # Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
 # from the Service's endpoints, so a Prometheus scraping through the Service
 # loses the target while the pod is unready. Scrape the pods directly (for
