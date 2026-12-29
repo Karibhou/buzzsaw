@@ -273,8 +273,9 @@ carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
 `prometheus.io/path` annotations, so a collector that honors them needs no
 extra setup. The queue alert rules in
 `deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a review gate
-failing open, a lane landing nothing) match whichever scrape job carries
-this endpoint; a collector that does not honor the annotations needs the
+failing open, a lane landing nothing, event log writes failing) match
+whichever scrape job carries this endpoint; a collector that does not
+honor the annotations needs the
 scrape config pointed at the pods: a pod-target job, or a Service
 selecting `app: buzzsaw-queue` on port 9102 if you scrape through
 Services. To read the endpoint by hand:
@@ -321,8 +322,9 @@ The manifest sets `--metrics-addr 0.0.0.0:9103`, and its pod template
 carries the standard `prometheus.io/scrape`, `prometheus.io/port` and
 `prometheus.io/path` annotations, so a collector that honors them needs no
 extra setup. The loop alert rules in `deploy/buzzsaw-alerts.yaml` (a
-stalled loop, failing actions, a lost guard state) match whichever scrape
-job carries this endpoint. A Prometheus Operator cluster can instead
+stalled loop, failing actions, a lost guard state, event log writes
+failing) match whichever scrape job carries this endpoint. A Prometheus
+Operator cluster can instead
 select the `buzzsaw-loop` Service with a ServiceMonitor on port `metrics`.
 To read the endpoint by hand:
 

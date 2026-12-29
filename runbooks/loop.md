@@ -108,3 +108,38 @@ at the PVC mount and that the claim is bound.
 
 **Remediation.** Fix the volume so later restarts keep state. Watch
 re-admitted and commented PRs for duplicates until the budgets refill.
+
+## BuzzsawLoopEventLogErrors
+
+```promql
+increase(buzzsaw_loop_event_log_errors_total[30m]) > 0
+```
+
+**Symptom.** Writes to the `--events` history have been failing for more
+than 15 minutes. Rounds keep collecting and applying, so
+[BuzzsawLoopStale](#buzzsawloopstale) stays quiet and `/healthz` keeps
+answering 200; the run is under-recorded while it continues.
+
+**Diagnosis.** A failed write does not stop the run or the log: later events
+are still attempted, so the history has a hole, not an end. stderr carries
+the first failure and then at most one line a minute, naming the variant and
+the error (disk full, volume unmounted). The history lives on the
+`buzzsaw-loop-state` claim with the guard state (`--events` is
+`/state/events.jsonl` in
+[`deploy/buzzsaw-loop.yaml`](../deploy/buzzsaw-loop.yaml)), so the causes
+are that volume, not the forge:
+
+- Full: the log rotates at 512 MiB with two old files kept, so a full 2Gi
+  claim means the bound was already lost. When
+  `buzzsaw_events_rotate_failures_total` climbs alongside, rotation itself
+  is failing and the size cap is not being enforced.
+- Read-only or unwritable: the PVC mounted root-owned without its `fsGroup`
+  (65532) permissions, or the mount is read-only or lost.
+
+**Remediation.** Free, repair or remount the volume; the claim is
+ReadWriteOnce, so the old pod must release it before a replacement can
+write. Writes recover on their own once the volume accepts them, no restart
+needed. The window the failures cover is missing from the history for good:
+re-derive what the loop did in it from the forge state (PR comments, labels
+and reruns it applied) rather than the event log, and note the gap in any
+review that reads it.

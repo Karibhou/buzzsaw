@@ -211,8 +211,9 @@ order:
   means lanes whose changes overlap conflict at integration; those PRs need
   a rebase or routing change, not a queue fix.
 - `buzzsaw_queue_event_log_errors_total` non-zero means the run's audit
-  trail has a hole in it and `queue report` under-reports; fix the volume,
-  then re-diagnose from the forge state.
+  trail has a hole in it and `queue report` under-reports; see
+  [BuzzsawQueueEventLogErrors](#buzzsawqueueeventlogerrors) for the volume
+  repair and the re-derivation.
 
 Then summarise the lane directly: `buzzsaw queue report -events queue.jsonl`
 folds the event log into per-lane columns, including the "Gate fail-open"
@@ -228,3 +229,39 @@ heads are reviewed). Red CI: fix or eject the failing PRs. Integration
 conflicts: rebase the conflicting lane's PRs. A queue that is genuinely
 wedged shows up as [BuzzsawQueueStuck](#buzzsawqueuestuck) first; use that
 runbook before touching this one.
+
+## BuzzsawQueueEventLogErrors
+
+```promql
+increase(buzzsaw_queue_event_log_errors_total[30m]) > 0
+```
+
+**Symptom.** Writes to the `-events` audit trail have been failing for more
+than 15 minutes. Ticks keep succeeding by design, so no tick alert fires and
+`/healthz` keeps answering 200; the run is recorded nowhere while the
+counter climbs, and `queue report` under-reports it. The gap surfaces here
+rather than in an incident review.
+
+**Diagnosis.** A failed write does not stop the run or the log: later events
+are still attempted, so the trail has a hole, not an end. stderr carries the
+first failure and then at most one line a minute
+(`<variant> events: <error>`), naming the error. The causes are the events
+volume, not the forge:
+
+- Full: compare `buzzsaw_queue_event_log_bytes_total`'s growth against the
+  2Gi `buzzsaw-queue-events` claim. Rotation bounds the log to 1536 MiB
+  (512 MiB per file, two old files kept), so a full claim means the bound
+  was already lost.
+- `buzzsaw_events_rotate_failures_total` climbing alongside means rotation
+  itself is failing, so the size cap is not being enforced and the log grows
+  past it; a write failure often follows.
+- Read-only or unwritable: the PVC mounted root-owned without its `fsGroup`
+  (65532) permissions, or the mount is read-only.
+
+**Remediation.** Free, repair or remount the volume; the claim is
+ReadWriteOnce, so the old pod must release it before a replacement can
+write. Writes recover on their own once the volume accepts them, no restart
+needed. The window the failures cover is missing from the trail for good:
+re-derive what landed in it from the forge state (merged PRs, their labels
+and check runs) rather than `queue report`, and note the gap in any
+incident review that reads the trail.
