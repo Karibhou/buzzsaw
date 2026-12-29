@@ -334,6 +334,41 @@ re-derive what landed in it from the forge state (merged PRs, their labels
 and check runs) rather than `queue report`, and note the gap in any
 incident review that reads the trail.
 
+## BuzzsawEventLogRotateFailures
+
+```promql
+increase(buzzsaw_events_rotate_failures_total[30m]) > 0
+```
+
+**Symptom.** Rotating or pruning the `-events` audit trail has been failing
+for more than 15 minutes. Writes keep succeeding in the current file, so
+[BuzzsawQueueEventLogErrors](#buzzsawqueueeventlogerrors), the tick and
+round alerts and `/healthz` all stay green while the
+`-events-rotate-bytes` and `-events-rotate-keep` caps go unenforced and the
+log grows past its 1536 MiB bound (512 MiB per file, two old files kept).
+
+**Diagnosis.** The series is label-free and carries no command prefix (one
+process has one event log, whichever command opened it), so this one rule
+covers the queue, the loop and unstick. Find the owner by checking which
+`-metrics-addr` endpoint carries the climbing series: `:9102` is the queue,
+`:9103` the loop or unstick. stderr names the error (at most one line a
+minute). The causes are on the events volume:
+
+- Permissions: the PVC mounted root-owned without its `fsGroup` (65532), so
+  the process can append to the open file but not create or rename siblings.
+- A read-only mount of the directory, or a rename target that conflicts
+  with an existing path.
+- Growth: compare `buzzsaw_queue_event_log_bytes_total`'s growth against the
+  2Gi claim to estimate how long until the volume is full.
+
+**Remediation.** Repair the volume or its permissions; rotation recovers on
+the next write that crosses the cap, no restart needed. Do this before the
+volume fills: the loop's events file shares the 2Gi `buzzsaw-loop-state`
+claim with the guard state, so a full volume there can stop guard-state
+persistence and force the from-scratch rebuild described under
+[BuzzsawLoopStateFreshStart](loop.md#buzzsawloopstatefreshstart). Once rotation works, remove any surplus old files by
+hand if space is short.
+
 ## BuzzsawQueueMetricsAbsent
 
 ```promql

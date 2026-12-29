@@ -231,6 +231,15 @@ spec:
             summary: Buzzsaw queue event log writes are failing
             description: Writes to the -events audit trail are failing (a full, read-only or unwritable events volume), so queue report under-reports the run while ticks keep succeeding and every other queue alert stays green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueueeventlogerrors
+        - alert: BuzzsawEventLogRotateFailures
+          expr: increase(buzzsaw_events_rotate_failures_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw event log rotation is failing
+            description: Rotating or pruning the -events audit trail is failing while writes still succeed, so the -events-rotate-bytes and -events-rotate-keep caps are not enforced and the log grows past them toward a full volume, with every other alert green. The series is label-free; the scrape target says which command owns it.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsaweventlogrotatefailures
         - alert: BuzzsawQueueMetricsAbsent
           expr: absent(buzzsaw_queue_last_tick_success_seconds)
           for: 15m
