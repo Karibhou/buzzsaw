@@ -82,6 +82,15 @@ and remove the obsolete entries from `.dupl-baseline`. Fix any newly reported
 matches by sharing the implementation where appropriate. Review baseline changes
 alongside the source to make sure they only remove obsolete entries.
 
+## Coverage floor
+
+CI fails a pull request whose total statement coverage, measured from the
+`coverage.out` profile the test step produces, drops below the floor
+recorded in [`.coverage-floor`](.coverage-floor). The gate is
+`go run ./tools/checkcoverage -profile coverage.out`; run it locally the
+same way after `go test -coverprofile=coverage.out ./...`. Raise the floor
+in the same pull request that raises coverage, and never lower it.
+
 ## Conduct
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
