@@ -145,6 +145,52 @@ re-derive what the loop did in it from the forge state (PR comments, labels
 and reruns it applied) rather than the event log, and note the gap in any
 review that reads it.
 
+## BuzzsawLoopUnreadPRs
+
+```promql
+buzzsaw_loop_unread_prs > 0
+```
+
+**Symptom.** Every round for the last 30 minutes could not read some PRs in
+full, so it acted on nothing for them. Such a round still counts as
+successful, so this is the failure mode every other signal misses:
+`buzzsaw_loop_last_round_success_seconds` stays fresh, so `BuzzsawLoopStale`
+stays quiet; no action was attempted, so `BuzzsawLoopActionFailures` stays
+flat; `/healthz` answers 200, so the liveness probe never restarts the pod.
+A single dropped round is transient (a slow forge moment); 30 minutes of
+them is a spent budget or a persistent read failure.
+
+**Diagnosis.** Every such round logs one WARN line to stderr
+(`kubectl logs deploy/buzzsaw-loop`) naming the count and the first cause:
+`some PRs could not be read and are not acted on this round`. The cause says
+which of the three it is:
+
+- `api call budget exhausted`: the round hit its per-run API call budget
+  (`--budget`, default 600, or `BUZZSAW_UNSTICK_BUDGET`) before reading
+  every PR. A round with more PRs than the budget covers drops the rest
+  every time.
+- `rate-limit floor reached (N left)`: the token the loop shares with
+  serve and the queue dropped to the rate floor (default 100,
+  `BUZZSAW_RATE_FLOOR`), so reads stopped rather than drain it. The loop's
+  exposition carries no rate gauge of its own, so
+  `BuzzsawGitHubRateExhausted` cannot catch a loop-side spent budget; this
+  alert is what does.
+- any other text is a failed read (a revoked token, a forge outage). The
+  round report on stdout gives each unread PR's own cause in its route
+  `reason` (a queued, parked or newly ejected PR shows that state there
+  instead), and the WARN line repeats only the first cause. The `--events`
+  log does not list unread PRs.
+
+**Remediation.** Wait out the rate reset (the gauge drops to 0 on the next
+round that reads every PR), reduce the per-round budget (`--budget`,
+default 600, or `BUZZSAW_UNSTICK_BUDGET`) so the loop drains less of the
+shared token between resets, or move the loop to a less-shared token
+(rotate the `buzzsaw-loop-github` secret to a token nothing else uses).
+When the cause is `api call budget exhausted` and the rate budget has room,
+the round needs more calls than the budget covers: raise `--budget` so
+every PR is read. A failed read named in the WARN line is fixed like
+`BuzzsawLoopStale`'s causes: rotate a revoked token or wait out the outage.
+
 ## BuzzsawLoopMetricsAbsent
 
 ```promql

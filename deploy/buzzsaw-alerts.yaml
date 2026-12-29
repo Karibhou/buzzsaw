@@ -230,6 +230,15 @@ spec:
             summary: Buzzsaw loop event log writes are failing
             description: Writes to the --events history are failing (a full, read-only or unwritable state volume), so the run is under-recorded while its rounds keep succeeding and every other loop alert stays green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopeventlogerrors
+        - alert: BuzzsawLoopUnreadPRs
+          expr: buzzsaw_loop_unread_prs > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw loop is not acting on PRs it cannot read
+            description: Rounds have left PRs unread for 30 minutes (API budget, rate floor or a failed read), so those PRs get no action while the rounds still count as successful and /healthz stays 200.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopunreadprs
         - alert: BuzzsawLoopMetricsAbsent
           expr: absent(buzzsaw_loop_last_round_success_seconds)
           for: 15m

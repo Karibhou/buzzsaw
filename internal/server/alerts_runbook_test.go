@@ -37,6 +37,7 @@ func TestAlertRunbookAnchors(t *testing.T) {
 	wantLoop := map[string]bool{
 		"BuzzsawLoopStale":          false,
 		"BuzzsawLoopActionFailures": false, "BuzzsawLoopStateFreshStart": false,
+		"BuzzsawLoopUnreadPRs": false,
 	}
 	heading := regexp.MustCompile(`(?m)^## (.+)$`)
 	for _, g := range rule.Spec.Groups {
@@ -110,8 +111,11 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // (docs/slo.md) pages nobody without this rule; event log writes failing
 // on a full or unwritable volume, which ticks and rounds keep succeeding
 // through, so every other alert and the health endpoints stay green while
-// the audit trail silently stops; and a component whose whole exposition
-// is gone, which leaves every other rule in its group empty.
+// the audit trail silently stops; a loop acting on no PRs because it
+// cannot read them, which still succeeds every round, so
+// last_round_success_seconds, /healthz and the action counters all stay
+// green; and a component whose whole exposition is gone, which leaves
+// every other rule in its group empty.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
@@ -129,6 +133,7 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
+		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
 	} {
 		for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/" + tc.runbook} {
 			b, err := os.ReadFile(path)
