@@ -31,7 +31,7 @@ A before and after comparison needs the loop and queue to be running on v6. As o
 - `buzzsaw loop` is merged (PRs 61 and later) but `--apply` has not been run against Hive, so the unstick ledger is empty and `scoreboard.rescued_by_unstick` is null, not zero.
 - No live batch has been recorded. On 2026-12-16 the queue was deployed at 0 replicas with no PR labeled `queue`. `deploy/buzzsaw-queue.yaml`, added later, sets `replicas: 1`; the live deployment has not been re-checked here. Hive CI no longer blocks one: since 2026-12-17 (hivecommons/hive#24743), `v2-ci` and `v2-tests` on `v6` also run on pushes to the queue's `buzzsaw/queue/**` branches.
 
-So there is no "after" number. When it exists it will be read from the same `scoreboard` fields (merges per hour overall, 1h and 6h, builds per merge, minutes to merge p50 and p90, queue admitted versus direct merges) over an equal window, and added here with its window and the count of PRs behind it. A few days of data at the current volume is needed before a difference is more than noise.
+So there is no "after" number. When it exists it will be read from the same `scoreboard` fields (merges per hour overall, 1h and 6h, builds per merge, minutes to merge p50 and p90, queue admitted versus direct merges) over an equal window, and added here with its window and the count of PRs behind it. A few days of data at the current volume is needed before a difference is more than noise. The steps toward the first after number, and the owner decision the writing steps wait on, are tracked in [#439](https://github.com/hivecommons/buzzsaw/issues/439).
 
 ## Queue evidence so far
 

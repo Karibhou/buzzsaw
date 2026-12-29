@@ -18,6 +18,8 @@ The baseline on `hivecommons/hive` exists. The comparison does not. In order:
 4. Record the result in `docs/results.md`, over a window equal to the baseline's.
 
 Steps 2 and 3 write to Hive, so a repository owner decides when they start.
+The steps, and the owner decision steps 2 and 3 wait on, are tracked in
+[#439](https://github.com/hivecommons/buzzsaw/issues/439).
 
 ## Alongside: releases operators can follow
 
