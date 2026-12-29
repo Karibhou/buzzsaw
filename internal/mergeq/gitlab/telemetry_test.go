@@ -15,13 +15,18 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/gitlab"
 )
 
+// serve starts h and returns its API root.
+func serve(t *testing.T, h http.Handler) string {
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL + "/api/v4"
+}
+
 // newLogged serves scripted answers and collects the lines the adapter logs,
 // so the diagnostics hooks are pinned the same way the rebase handling is.
 func newLogged(t *testing.T, s *scripted) (*scripted, *gitlab.Forge, *[]string) {
 	var lines []string
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	gl := gitlab.New(gitlab.Config{BaseURL: srv.URL + "/api/v4", Repo: "g/p", RetryPause: time.Millisecond,
+	gl := gitlab.New(gitlab.Config{BaseURL: serve(t, s), Repo: "g/p", RetryPause: time.Millisecond,
 		Log: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }})
 	return s, gl, &lines
 }
@@ -54,55 +59,121 @@ func checkRefusedMergeRetries(t *testing.T, code int) {
 	}
 }
 
-func TestConflictDiagnostics(t *testing.T) {
-	const alwaysRefuse = 1000
+// alwaysRefuse is more refusals than the adapter's bound on retrying one.
+const alwaysRefuse = 1000
+
+// Every outcome of merging one member: only a conflict that GitLab confirms on
+// a forced recheck, and that the commits allow, names the PR. A state GitLab
+// has not settled is waited out, or reported as unsettled once the bound is
+// spent. The temporary and scratch branches are deleted whenever staging fails.
+func TestMemberMergeOutcomes(t *testing.T) {
+	const wait = 50 * time.Millisecond
+	const (
+		merged = iota
+		conflict
+		unsettled
+	)
+	refused := func(code, times int) *scripted {
+		return &scripted{status: "mergeable", refuseCode: code, refuseMerges: times}
+	}
 	for _, tc := range []struct {
-		name, status, mergeErr string
-		refuseCode             int
-		want                   string
+		name string
+		s    *scripted
+		wait time.Duration
+		want int
+		log  string
 	}{
-		{name: "conflict", status: "conflict",
-			want: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict" merge_error=""`},
-		{name: "failed rebase", status: "need_rebase", mergeErr: "Rebase failed:\nconflict",
-			want: `path=prepareMerge/rebase_error HTTP 200 detailed_merge_status="mergeable" merge_error="Rebase failed:\nconflict"`},
-		{name: "refused merge 405", status: "mergeable", refuseCode: http.StatusMethodNotAllowed,
-			want: `path=mergeScratch/merge_put HTTP 405 detailed_merge_status="mergeable" merge_error=""`},
-		{name: "refused merge 406", status: "mergeable", refuseCode: http.StatusNotAcceptable,
-			want: `path=mergeScratch/merge_put HTTP 406 detailed_merge_status="mergeable" merge_error=""`},
-		{name: "refused merge 422", status: "mergeable", refuseCode: http.StatusUnprocessableEntity,
-			want: `path=mergeScratch/merge_put HTTP 422 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "real conflict", s: &scripted{status: "conflict", diverged: true}, want: conflict,
+			log: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict" merge_error=""`},
+		{name: "failed rebase", s: &scripted{status: "need_rebase", mergeErr: "Rebase failed:\nconflict"}, want: conflict,
+			log: `path=prepareMerge/rebase_error HTTP 200 detailed_merge_status="mergeable" merge_error="Rebase failed:\nconflict"`},
+		{name: "conflict cleared by a recheck", s: &scripted{status: "conflict", clearAfter: 1}, want: merged,
+			log: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict"`},
+		{name: "conflict cleared by a recheck of a diverged member", s: &scripted{status: "conflict", diverged: true, clearAfter: 3}, want: merged,
+			log: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict"`},
+		{name: "conflict on a fast-forward cleared late", s: &scripted{status: "conflict", clearAfter: 8}, want: merged,
+			log: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict"`},
+		{name: "conflict on a fast-forward never clears", s: &scripted{status: "conflict"}, want: unsettled,
+			log: `path=prepareMerge/status HTTP 200 detailed_merge_status="conflict"`},
+		{name: "checking never settles, attempts", s: &scripted{status: "checking"}, want: unsettled,
+			log: `mergeability still "checking" after 61 polls`},
+		{name: "checking never settles, time", s: &scripted{status: "unchecked"}, wait: wait, want: unsettled,
+			log: `mergeability still "unchecked"`},
+		{name: "refused 405 resolves", s: refused(http.StatusMethodNotAllowed, 4), want: merged,
+			log: `path=mergeScratch/merge_put HTTP 405 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "refused 406 resolves", s: refused(http.StatusNotAcceptable, 4), want: merged,
+			log: `path=mergeScratch/merge_put HTTP 406 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "refused 422 resolves", s: refused(http.StatusUnprocessableEntity, 4), want: merged,
+			log: `path=mergeScratch/merge_put HTTP 422 detailed_merge_status="mergeable" merge_error=""`},
+		{name: "refused 422 never resolves", s: refused(http.StatusUnprocessableEntity, alwaysRefuse), want: unsettled,
+			log: `path=mergeScratch/merge_put HTTP 422 detailed_merge_status="mergeable" merge_error=""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &scripted{status: tc.status, mergeErr: tc.mergeErr, refuseCode: tc.refuseCode}
-			if tc.refuseCode != 0 {
-				s.refuseMerges = alwaysRefuse
+			s, gl, lines := newLogged(t, tc.s)
+			if tc.wait != 0 {
+				gl = gitlab.New(gitlab.Config{BaseURL: serve(t, s), Repo: "g/p", RetryPause: time.Millisecond, MergeabilityWait: tc.wait,
+					Log: func(format string, args ...any) { *lines = append(*lines, fmt.Sprintf(format, args...)) }})
 			}
-			_, gl, lines := newLogged(t, s)
 			_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
 			var ce *forge.ConflictError
-			if !errors.As(err, &ce) || ce.PR != 2 {
-				t.Fatalf("want ConflictError for PR 2, got %v", err)
+			isConflict := errors.As(err, &ce) && ce.PR == 2
+			isUnsettled := err != nil && strings.Contains(err.Error(), "GitLab did not finish checking mergeability")
+			if (err == nil) != (tc.want == merged) || isConflict != (tc.want == conflict) || isUnsettled != (tc.want == unsettled) {
+				t.Fatalf("err = %v, want outcome %d", err, tc.want)
 			}
-			checkConflictLog(t, *lines, gl.RetryStats().NotFoundRetries, tc.want)
+			if (s.mergedSHA != "") != (tc.want == merged) {
+				t.Fatalf("merged %q, want outcome %d", s.mergedSHA, tc.want)
+			}
+			if !strings.Contains(strings.Join(*lines, "\n"), tc.log) {
+				t.Fatalf("log must name %q, got %q", tc.log, *lines)
+			}
+			checkCleanup(t, s, tc.want != merged)
 		})
 	}
 }
 
-func checkConflictLog(t *testing.T, lines []string, retries int64, want string) {
+// checkCleanup requires that the scratch branch is always deleted, and the
+// temporary branch whenever staging failed.
+func checkCleanup(t *testing.T, s *scripted, failed bool) {
 	t.Helper()
-	if int64(len(lines)) != retries+1 || !strings.Contains(lines[len(lines)-1], want) {
-		t.Fatalf("want %d retry lines followed by one conflict with %q, got %q", retries, want, lines)
+	calls := strings.Join(s.calls, "\n")
+	if !strings.Contains(calls, "DELETE /api/v4/projects/g/p/repository/branches/buzzsaw/scratch/"+memberSHA) {
+		t.Fatalf("scratch branch must be deleted, got:\n%s", calls)
+	}
+	if strings.Contains(calls, "DELETE /api/v4/projects/g/p/repository/branches/"+batchRef) != failed {
+		t.Fatalf("temporary branch deleted must be %v, got:\n%s", failed, calls)
 	}
 }
 
-// A mergeability check that never settles spends its poll budget silently and
-// only then fails the member; the spent budget must be counted and logged so
-// the wait is visible before the terminal error surfaces.
+// A landing whose merge GitLab never stops refusing is an error that keeps the
+// batch, and ErrBaseMoved only when the base did move meanwhile.
+func TestUnsettledLandingIsNotBaseMovedUnlessItMoved(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		s := &scripted{status: "mergeable", refuseCode: http.StatusUnprocessableEntity, refuseMerges: alwaysRefuse}
+		if moved {
+			s.tipAfterCheck = "dddd"
+		}
+		_, gl, _ := newLogged(t, s)
+		if err := gl.FastForward(context.Background(), "main", memberSHA); err == nil || errors.Is(err, forge.ErrBaseMoved) != moved {
+			t.Fatalf("got %v, want base moved %v", err, moved)
+		}
+	}
+}
+
+func checkConflictLog(t *testing.T, lines []string, want string) {
+	t.Helper()
+	if len(lines) != 1 || !strings.Contains(lines[0], want) {
+		t.Fatalf("want one conflict line with %q, got %q", want, lines)
+	}
+}
+
+// A mergeability check that never settles spends its poll budget; it must be
+// counted and logged so the wait is visible next to the error.
 func TestMergeabilityPollBudgetIsCountedAndLogged(t *testing.T) {
 	_, gl, lines := newLogged(t, &scripted{status: "checking"})
-	_, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
-	if err == nil || !strings.Contains(err.Error(), "cannot be merged") {
-		t.Fatalf("a spent poll budget must surface the terminal status, got %v", err)
+	_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
+	if err == nil {
+		t.Fatal("a spent poll budget must fail the staging")
 	}
 	if st := gl.RetryStats(); st.NotFoundExhausted != 1 || st.NotFoundRetries != 0 {
 		t.Fatalf("retry stats = %+v, want one spent poll budget and no merge retries", st)

@@ -33,6 +33,13 @@ type scripted struct {
 	// next one merges, to pin the refused-merge retry handling.
 	refuseMerges int
 	refuseCode   int
+	// diverged makes the target's tip no ancestor of the member, so a content
+	// conflict is possible.
+	diverged bool
+	// clearAfter is how many forced rechecks (merge_ref reads) the host needs
+	// before status becomes mergeable; 0 leaves the status alone.
+	clearAfter int
+	rechecks   int
 	// member is what the host reports for the member's own merge request,
 	// memberUpdates the updates it received, each answered with updateCode.
 	member        map[string]string
@@ -55,7 +62,20 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(p, "/repository/merge_base"):
 		s.checked = true
-		write(200, map[string]string{"id": baseTip})
+		id := baseTip
+		if s.diverged {
+			id = "0000"
+		}
+		write(200, map[string]string{"id": id})
+	case strings.HasSuffix(p, "/merge_ref"):
+		if s.rechecks++; s.rechecks == s.clearAfter {
+			s.status = "mergeable"
+		}
+		if s.status != "mergeable" {
+			write(400, map[string]string{"message": "Merge request is not mergeable"})
+			return
+		}
+		write(200, map[string]string{"commit_id": "eeee"})
 	case r.Method == "GET" && s.mergedSHA != "" && strings.HasSuffix(p, "/repository/branches/"+batchRef):
 		write(200, map[string]any{"commit": map[string]string{"id": s.mergedSHA}})
 	case r.Method == "GET" && s.checked && s.tipAfterCheck != "" && strings.Contains(p, "/repository/branches/"):
@@ -132,7 +152,7 @@ func TestLandingNeverRebases(t *testing.T) {
 			if err == nil || errors.Is(err, forge.ErrBaseMoved) != tc.moved {
 				t.Fatalf("got %v, want base moved %v", err, tc.moved)
 			}
-			checkConflictLog(t, *lines, 0, `path=prepareMerge/status HTTP 200 detailed_merge_status="need_rebase" merge_error=""`)
+			checkConflictLog(t, *lines, `path=prepareMerge/status HTTP 200 detailed_merge_status="need_rebase" merge_error=""`)
 			for _, c := range s.calls {
 				if strings.HasSuffix(c, "/rebase") {
 					t.Fatalf("landing must not rebase: %v", s.calls)

@@ -22,7 +22,10 @@ const (
 	firstScratch = 5000
 )
 
-type scratchMR struct{ source, target string }
+type scratchMR struct {
+	source, target string
+	conflict       bool
+}
 
 // mock serves the GitLab v4 subset the adapter uses, backed by the fake git model.
 type mock struct {
@@ -110,7 +113,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out(200, map[string]string{"id": id})
 	case r.Method == "POST" && mrList.MatchString(p):
 		m.nextMR++
-		m.mrs[m.nextMR] = scratchMR{s("source_branch"), s("target_branch")}
+		m.mrs[m.nextMR] = scratchMR{source: s("source_branch"), target: s("target_branch")}
 		out(201, map[string]int{"iid": m.nextMR})
 	case r.Method == "PUT" && mrMerg.MatchString(p):
 		if m.refusesMerges {
@@ -125,6 +128,9 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, ok := m.f.MergeInto(mr.target, head); !ok {
+			// The recheck behind the refusal finds the conflict.
+			mr.conflict = true
+			m.mrs[num(mrMerg)] = mr
 			out(406, map[string]string{"message": "Branch cannot be merged"})
 			return
 		}
@@ -157,7 +163,11 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = m.f.Comment(context.Background(), num(notes), s("body"))
 		out(201, nil)
 	case r.Method == "GET" && mrOne.MatchString(p):
-		out(200, map[string]string{"detailed_merge_status": "mergeable", "sha": m.mrSHA(num(mrOne))})
+		status := "mergeable"
+		if m.mrs[num(mrOne)].conflict {
+			status = "conflict"
+		}
+		out(200, map[string]string{"detailed_merge_status": status, "sha": m.mrSHA(num(mrOne))})
 	case r.Method == "PUT" && mrOne.MatchString(p):
 		if strings.Contains(s("add_labels"), "failed") {
 			m.f.MarkFailed(num(mrOne))

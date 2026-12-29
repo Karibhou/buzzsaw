@@ -39,23 +39,31 @@ import (
 )
 
 const (
-	pageSize      = 100
-	maxPages      = 50
-	mergeRetries  = 3
-	retryPause    = 500 * time.Millisecond
-	scratchPrefix = "buzzsaw/scratch/"
-	scratchTitle  = "buzzsaw: "
-	shaDisplayLen = 12
-	defaultAPI    = "https://gitlab.com/api/v4"
+	pageSize = 100
+	maxPages = 50
+	// mergeRetries bounds the rechecks of a scratch merge request that GitLab
+	// refuses to merge or reports as conflicting although it cannot conflict.
+	mergeRetries = 10
+	// conflictRechecks is how many forced rechecks must repeat a conflict
+	// before a member that could conflict is reported as conflicting.
+	conflictRechecks = 3
+	retryPause       = 500 * time.Millisecond
+	scratchPrefix    = "buzzsaw/scratch/"
+	scratchTitle     = "buzzsaw: "
+	shaDisplayLen    = 12
+	defaultAPI       = "https://gitlab.com/api/v4"
 	// mergeabilityPolls bounds the wait for GitLab's asynchronous check.
 	mergeabilityPolls = 60
-	statusMergeable   = "mergeable"
-	statusConflict    = "conflict"
-	statusNeedRebase  = "need_rebase"
-	statusChecking    = "checking"
-	statusUnchecked   = "unchecked"
-	statusPreparing   = "preparing"
-	stateOpened       = "opened"
+	// mergeabilityWait bounds the whole wait for one scratch merge request,
+	// polls, rechecks and refused merges together.
+	mergeabilityWait = time.Minute
+	statusMergeable  = "mergeable"
+	statusConflict   = "conflict"
+	statusNeedRebase = "need_rebase"
+	statusChecking   = "checking"
+	statusUnchecked  = "unchecked"
+	statusPreparing  = "preparing"
+	stateOpened      = "opened"
 	// throttleWaitMax bounds the wait honored from a 429's Retry-After, so a
 	// nonsensical header cannot stall the queue: a longer demand is waited
 	// out in steps of this length, one log line each.
@@ -73,6 +81,9 @@ type Config struct {
 	HTTP    *http.Client
 	// RetryPause overrides the wait between mergeability retries (tests).
 	RetryPause time.Duration
+	// MergeabilityWait overrides the total wait for GitLab to finish checking
+	// one scratch merge request (tests).
+	MergeabilityWait time.Duration
 	// Log, when set, receives diagnostics for merge conflicts, refused-merge
 	// retries, spent mergeability poll budgets, throttle waits and failed closes.
 	Log func(format string, args ...any)
@@ -131,6 +142,9 @@ func New(c Config) *Forge {
 	}
 	if c.RetryPause == 0 {
 		c.RetryPause = retryPause
+	}
+	if c.MergeabilityWait == 0 {
+		c.MergeabilityWait = mergeabilityWait
 	}
 	c.Labels = c.Labels.WithDefaults()
 	cl := restclient.Client{BaseURL: strings.TrimRight(c.BaseURL, "/") + "/projects/" + url.PathEscape(c.Repo),
@@ -289,10 +303,22 @@ func (f *Forge) isAncestor(ctx context.Context, anc, desc string) (bool, error) 
 	return mb.ID == anc, nil
 }
 
+// errUnsettled means GitLab never gave a usable mergeability verdict within
+// the bound. It is not a conflict: the member stays queued.
+var errUnsettled = errors.New("GitLab did not finish checking mergeability")
+
+func unsettled(iid int, reason string, cause error) error {
+	if cause != nil {
+		return fmt.Errorf("gitlab: %w of !%d: %s: %w", errUnsettled, iid, reason, cause)
+	}
+	return fmt.Errorf("gitlab: %w of !%d: %s", errUnsettled, iid, reason)
+}
+
 // mergeScratch lands commit sha into target through a scratch branch and merge
 // request. head is the commit GitLab merged: sha itself, or its replacement when
 // the request was rebased, or empty when target already contained sha.
-// conflict is true when GitLab refuses the merge. With rebase set, a
+// conflict is true when GitLab reports a conflict and a forced recheck confirms
+// it; a check that does not finish in time is errUnsettled. With rebase set, a
 // request that is not a fast-forward is rebased onto target first, which GitLab
 // requires under the "Fast-forward merge" method to add a second member to a
 // batch; landing on the base never rebases, so an untested commit cannot land.
@@ -312,34 +338,85 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		map[string]any{"source_branch": scratch, "target_branch": target, "title": scratchTitle + title}, &mr); err != nil {
 		return "", false, err
 	}
-	state, conflictPath, err := f.prepareMerge(ctx, mr.IID, rebase)
-	if err != nil {
-		return "", false, err
-	}
-	if conflictPath != "" {
-		f.logConflict(mr.IID, target, title, conflictPath, state.httpStatus, state)
-		return "", true, nil
-	}
-	head = state.SHA
+	deadline := time.Now().Add(f.c.MergeabilityWait)
 	path := fmt.Sprintf("/merge_requests/%d/merge", mr.IID)
+	conflicts := 0 // consecutive reads of a conflict, one per recheck after the first
 	for attempt := 0; ; attempt++ {
-		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": head}, nil)
-		st := restclient.Status(err)
-		if !mergeRefused(st) {
-			return head, false, err
+		state, conflictPath, err := f.prepareMerge(ctx, mr.IID, rebase, deadline)
+		if err != nil {
+			return "", false, err
 		}
-		if attempt >= mergeRetries {
-			f.logConflict(mr.IID, target, title, "mergeScratch/merge_put", st, state)
-			return head, true, err
+		spent := attempt >= mergeRetries || !time.Now().Before(deadline)
+		var reason string
+		var refusal error
+		switch {
+		case conflictPath == pathStatus && state.Status == statusConflict:
+			if conflicts++; conflicts > conflictRechecks {
+				possible, err := f.conflictPossible(ctx, target, state.SHA)
+				if err != nil {
+					return "", false, err
+				}
+				if possible {
+					f.logConflict(mr.IID, target, title, conflictPath, state.httpStatus, state)
+					return "", true, nil
+				}
+			}
+			reason = fmt.Sprintf("path=%s HTTP %d detailed_merge_status=%q", conflictPath, state.httpStatus, state.Status)
+		case conflictPath != "":
+			f.logConflict(mr.IID, target, title, conflictPath, state.httpStatus, state)
+			return "", true, nil
+		default:
+			conflicts = 0
+			refusal = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": state.SHA}, nil)
+			st := restclient.Status(refusal)
+			if !mergeRefused(st) {
+				return state.SHA, false, refusal
+			}
+			reason = fmt.Sprintf("path=mergeScratch/merge_put HTTP %d detailed_merge_status=%q merge_error=%q", st, state.Status, state.MergeError)
+			if !spent {
+				f.stats.mergeRetries.Add(1)
+			}
 		}
-		f.stats.mergeRetries.Add(1)
-		f.logf("gitlab: merge of !%d into %s refused (HTTP %d), retrying (%d/%d)", mr.IID, target, st, attempt+1, mergeRetries)
-		select {
-		case <-ctx.Done():
-			return "", false, ctx.Err()
-		case <-time.After(f.c.RetryPause):
+		if spent {
+			f.logf("gitlab: gave up on scratch !%d (%q) into %q after %d attempts: %s", mr.IID, title, target, attempt+1, reason)
+			return "", false, unsettled(mr.IID, reason, refusal)
+		}
+		f.logf("gitlab: merge of !%d into %s refused, rechecking (%d/%d): %s", mr.IID, target, attempt+1, mergeRetries, reason)
+		if err := f.recheck(ctx, mr.IID); err != nil {
+			return "", false, err
 		}
 	}
+}
+
+// recheck waits RetryPause and then asks GitLab to check the merge request
+// again. A merge request GitLab once marked unmergeable stays so until a push
+// or a recheck, so polling or repeating the merge alone cannot clear a wrong
+// verdict. Reading merge_ref is the REST call that forces a synchronous
+// recheck; it answers 400 while the request is not mergeable, and the status
+// read that follows decides, so a refused read is not an error.
+func (f *Forge) recheck(ctx context.Context, iid int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(f.c.RetryPause):
+	}
+	err := f.get(ctx, fmt.Sprintf("/merge_requests/%d/merge_ref", iid), nil)
+	if st := restclient.Status(err); st == http.StatusBadRequest || st == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+// conflictPossible reports whether merging head into target can conflict at
+// all: when target's tip is an ancestor of head the merge is a fast-forward,
+// so a conflict GitLab reports is about its own state, not the content.
+func (f *Forge) conflictPossible(ctx context.Context, target, head string) (bool, error) {
+	tip, err := f.BaseTip(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	ff, err := f.isAncestor(ctx, tip, head)
+	return !ff, err
 }
 
 // mergeRefused reports whether a merge request answered with HTTP status st was
@@ -370,10 +447,9 @@ func (f *Forge) logConflict(iid int, target, title, path string, status int, mr 
 }
 
 // pollMR reads the merge request until done reports true or the poll budget
-// is spent, and returns the last state. A spent budget is counted and logged
-// rather than returned as an error: the caller still gets the last state, so
-// a slow mergeability check surfaces as a terminal status, not a failed tick.
-func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (mrState, error) {
+// is spent, by attempts or by deadline, and returns the last state. A spent
+// budget is counted, logged and returned as errUnsettled.
+func (f *Forge) pollMR(ctx context.Context, iid int, deadline time.Time, done func(mrState) bool) (mrState, error) {
 	for attempt := 0; ; attempt++ {
 		var mr mrState
 		status, err := f.request(ctx, http.MethodGet, fmt.Sprintf("/merge_requests/%d?include_rebase_in_progress=true", iid), nil, &mr)
@@ -381,12 +457,13 @@ func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (m
 			return mr, err
 		}
 		mr.httpStatus = status
-		if done(mr) || attempt >= mergeabilityPolls {
-			if !done(mr) {
-				f.stats.pollExhausted.Add(1)
-				f.logf("gitlab: merge request !%d mergeability still %q after %d polls (measured), continuing with the last state", iid, mr.Status, attempt+1)
-			}
+		if done(mr) {
 			return mr, nil
+		}
+		if attempt >= mergeabilityPolls || !time.Now().Before(deadline) {
+			f.stats.pollExhausted.Add(1)
+			f.logf("gitlab: merge request !%d mergeability still %q after %d polls (measured), giving up", iid, mr.Status, attempt+1)
+			return mr, unsettled(iid, fmt.Sprintf("detailed_merge_status=%q after %d polls", mr.Status, attempt+1), nil)
 		}
 		select {
 		case <-ctx.Done():
@@ -400,11 +477,14 @@ func mergeabilityKnown(mr mrState) bool {
 	return mr.Status != statusChecking && mr.Status != statusUnchecked && mr.Status != statusPreparing
 }
 
+// pathStatus is the decision path of a conflict read from detailed_merge_status.
+const pathStatus = "prepareMerge/status"
+
 // prepareMerge waits for GitLab's asynchronous mergeability check, rebases when
 // allowed and needed, and returns the last MR state and the decision path
 // when that state indicates a conflict.
-func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (mrState, string, error) {
-	mr, err := f.pollMR(ctx, iid, mergeabilityKnown)
+func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool, deadline time.Time) (mrState, string, error) {
+	mr, err := f.pollMR(ctx, iid, deadline, mergeabilityKnown)
 	if err != nil {
 		return mr, "", err
 	}
@@ -415,7 +495,7 @@ func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (mrState
 		settled := func(m mrState) bool {
 			return !m.RebaseRunning && mergeabilityKnown(m) && (m.Status != statusNeedRebase || m.MergeError != "")
 		}
-		if mr, err = f.pollMR(ctx, iid, settled); err != nil {
+		if mr, err = f.pollMR(ctx, iid, deadline, settled); err != nil {
 			return mr, "", err
 		}
 		if mr.MergeError != "" {
@@ -426,7 +506,7 @@ func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (mrState
 	case statusMergeable:
 		return mr, "", nil
 	case statusConflict, statusNeedRebase:
-		return mr, "prepareMerge/status", nil
+		return mr, pathStatus, nil
 	}
 	return mr, "", fmt.Errorf("gitlab: merge request !%d cannot be merged: %s", iid, mr.Status)
 }
@@ -590,16 +670,16 @@ func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	}
 	_, conflict, err := f.mergeScratch(ctx, base, sha, "Land queue batch", false)
 	if conflict {
-		if err == nil {
-			err = errNotMergeable
-		}
+		err = errNotMergeable
+	}
+	switch {
+	case err == nil:
+		f.closeRebased(ctx, base, sha)
+		return nil
+	case errors.Is(err, errNotMergeable), errors.Is(err, errUnsettled):
 		return forge.RefusedLanding(ctx, f, base, err, func(tip string) (bool, error) { return f.isAncestor(ctx, tip, sha) })
 	}
-	if err != nil {
-		return err
-	}
-	f.closeRebased(ctx, base, sha)
-	return nil
+	return err
 }
 
 func (f *Forge) DeleteRef(ctx context.Context, name string) error {
