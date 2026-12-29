@@ -39,11 +39,14 @@ func (m *MetricsWriter) gauge(repo, name, help, labels string, v float64) {
 
 // WriteMetrics writes the panel as Prometheus text. Review series appear only
 // when review time is known; nothing is written as 0 for unknown data. The
-// capacity state gauge appears when the detector is enabled and reports
-// unknown as a real value, not as missing data. To write more than one panel
-// into a single exposition use NewMetricsWriter, which shares the family
-// headers; one WriteMetrics call per panel duplicates them and produces an
-// exposition the Prometheus parser rejects.
+// pace gauges appear only when the panel carries a pace line (Build always
+// sets one), so a rule can compare the rate against the site's own target
+// with no hardcoded constant. The capacity state gauge appears when the
+// detector is enabled and reports unknown as a real value, not as missing
+// data. To write more than one panel into a single exposition use
+// NewMetricsWriter, which shares the family headers; one WriteMetrics call
+// per panel duplicates them and produces an exposition the Prometheus
+// parser rejects.
 func (p Panel) WriteMetrics(w io.Writer) {
 	p.writeMetrics(NewMetricsWriter(w))
 }
@@ -51,6 +54,10 @@ func (p Panel) WriteMetrics(w io.Writer) {
 func (p Panel) writeMetrics(m *MetricsWriter) {
 	gauge := func(name, help, labels string, v float64) { m.gauge(p.Repo, name, help, labels, v) }
 	gauge("panel_merges_per_hr", "Merged PRs per hour in the window.", "", p.MergesPerHr)
+	if p.Pace.AvgPerHr > 0 {
+		gauge("panel_pace_avg_per_hr", "Pace line, average merges per hour for the site profile (the pace object's avg_per_hr).", "", p.Pace.AvgPerHr)
+		gauge("panel_pace_peak_per_hr", "Pace line, peak merges per hour for the site profile (the pace object's peak_per_hr).", "", p.Pace.PeakPerHr)
+	}
 	if p.QueueSeconds != nil {
 		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.5"`, p.QueueSeconds.P50)
 		gauge("panel_runner_queue_seconds", "Runner queue wait (job created to started), p50 and p90.", `,quantile="0.9"`, p.QueueSeconds.P90)

@@ -12,8 +12,12 @@
 # the loop rules the loop's --metrics-addr endpoint (port 9103), and the
 # unstick rules the --metrics-addr endpoint of a supervised
 # `buzzsaw unstick --apply --loop` run; all key on metric names only, never
-# on job or instance labels. Every deploy manifest's pod template carries the
-# standard prometheus.io scrape annotations, so an annotation-based collector
+# on job or instance labels. One serve rule is the exception in what it
+# reads: BuzzsawMergePaceBelowLine compares two serve series but gates on
+# the queue's buzzsaw_queue_queued, so it needs the serve and the queue
+# endpoint scraped into one Prometheus, and stays silent where no queue
+# runs (its comment says why). Every deploy manifest's pod template carries
+# the standard prometheus.io scrape annotations, so an annotation-based collector
 # picks up the serve, queue and loop endpoints with no extra setup. No
 # manifest ships for unstick, so point your collector at that run yourself.
 # The Buzzsaw*MetricsAbsent rules fire when a component's series are gone
@@ -119,6 +123,30 @@ spec:
             summary: Buzzsaw serve mean latency above 1 second on a cached route
             description: The mean latency of the labelled serialization-only route (GET /v1/panel or GET /v1/size) has been above 1 second for 15 minutes. The 1 second is objective 3's starting target (docs/slo.md); a site measuring a different norm should retune the constant. A slowdown here is a serve-side regression (a growing panel payload, cache lock contention or serialization cost), not a GitHub problem, so the staleness, readiness and rate alerts stay green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawservelatencyhigh
+        - alert: BuzzsawMergePaceBelowLine
+          # SLO objective 5 (docs/slo.md): the window merge rate against the
+          # pace line, gated on work being offered exactly as the objective
+          # states. The rate and pace series come from the serve /metrics
+          # endpoint, the gate from the queue's -metrics-addr endpoint, so the
+          # rule needs both scraped into one Prometheus; like every other rule
+          # here it keys on metric names only. The gate is the queue-offered
+          # shape: no exported series yet captures mergeable PRs waiting
+          # outside the queue, and with the queue not running (0 replicas, the
+          # deployment shape objective 5's caveat documents) no
+          # buzzsaw_queue_queued series exists, so the gate is never satisfied
+          # and the rule stays silent; that shape is a follow-up. on() joins
+          # the repo-labelled rate to the lane-labelled gate, which share no
+          # labels, and max() collapses the lanes into one work-offered flag.
+          expr: |
+            (buzzsaw_panel_merges_per_hr < buzzsaw_panel_pace_avg_per_hr)
+            and on() (max(buzzsaw_queue_queued) > 0)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw merge rate below the pace line while work is offered
+            description: The labelled repo's window merge rate has been below the site's pace line for 30 minutes while the queue holds admitted PRs, the degraded state serve SLO objective 5 (docs/slo.md) defines. PRs may still be landing, just below the line, so every stall, tick and error alert stays green; review waits are a benign cause, so check the review gauges before acting.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawmergepacebelowline
         - alert: BuzzsawServeMetricsAbsent
           expr: absent(buzzsaw_panel_state)
           for: 15m

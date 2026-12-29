@@ -113,7 +113,10 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // mean, which no GitHub-side signal shows: the panels stay fresh, /readyz
 // stays 200 and the 5xx counter stays flat, so a serve-side regression (a
 // growing panel payload, cache lock contention or serialization cost)
-// degrades the dashboard's responsiveness with every alert green; event log
+// degrades the dashboard's responsiveness with every alert green; a merge
+// rate below the site's pace line while the queue holds admitted PRs, serve
+// SLO objective 5's degraded state, which lands PRs too, so the stall, tick
+// and error alerts all stay green; event log
 // writes failing
 // on a full or unwritable volume, which ticks and rounds keep succeeding
 // through, so every other alert and the health endpoints stay green while
@@ -139,6 +142,8 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
+		{"queue.md", `(buzzsaw_panel_merges_per_hr < buzzsaw_panel_pace_avg_per_hr)
+and on() (max(buzzsaw_queue_queued) > 0)`},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},

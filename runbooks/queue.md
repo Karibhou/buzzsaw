@@ -7,7 +7,9 @@ prometheus-operator can paste it into their own stack. All series come from
 the queue's `-metrics-addr` endpoint (port 9102 in
 [`deploy/buzzsaw-queue.yaml`](../deploy/buzzsaw-queue.yaml)), whose pod
 template carries the standard `prometheus.io` scrape annotations, so an
-annotation-based collector scrapes it with no extra setup. Every lane's
+annotation-based collector scrapes it with no extra setup, except the
+merge-pace rule at the end, whose compared series come from the serve
+`/metrics` endpoint; its section says so. Every lane's
 sample carries a `lane` label (an unlabelled queue running alone emits
 none, and the same expressions still match). The same endpoint also serves
 `GET /healthz`, the
@@ -229,6 +231,72 @@ heads are reviewed). Red CI: fix or eject the failing PRs. Integration
 conflicts: rebase the conflicting lane's PRs. A queue that is genuinely
 wedged shows up as [BuzzsawQueueStuck](#buzzsawqueuestuck) first; use that
 runbook before touching this one.
+
+## BuzzsawMergePaceBelowLine
+
+```promql
+(buzzsaw_panel_merges_per_hr < buzzsaw_panel_pace_avg_per_hr)
+and on() (max(buzzsaw_queue_queued) > 0)
+```
+
+**Symptom.** The labelled repo's window merge rate has been below the site's
+pace line for 30 minutes while the queue holds admitted PRs: the degraded
+state serve SLO objective 5 ([docs/slo.md](../docs/slo.md)) defines.
+Unlike [BuzzsawQueueMergesStalled](#buzzsawqueuemergesstalled), which needs
+a lane holding PRs with zero landings for 6 hours, this rule fires while PRs
+are still landing, just below the line, so the stall, tick and error alerts
+all stay green. The two compared series come from the serve `/metrics`
+endpoint, the one exception in this runbook: `buzzsaw_panel_merges_per_hr`
+is the window rate the panel computed and `buzzsaw_panel_pace_avg_per_hr`
+the pace line its `pace` object carries (28.5 per hour on average for the
+default 250k profile, 86 at peak). The gate reads this endpoint's
+`buzzsaw_queue_queued`, collapsed over lanes by `max()` and joined with
+`on()` because the rate carries a `repo` label and the gate a `lane` label,
+with none in common.
+
+**Diagnosis.** Read the scoreboard first:
+`GET /v1/panel?repo=OWNER/REPO` carries `last_1h_per_hr` and `last_6h_per_hr`
+(the trailing rates, which move faster than the window average the rule
+reads), `pct_of_avg_pace` (the rule's comparison as a percentage) and
+`gap_to_avg_per_hr` (how far below the line, in merges per hour). Then tell
+the three causes apart:
+
+- Review waits: `buzzsaw_queue_review_pending` and
+  `buzzsaw_queue_review_throttled` name PRs waiting for reviewers, and
+  `buzzsaw_queue_review_oldest_wait_seconds` how long the oldest has waited.
+  A lane whose PRs all wait for reviews lands below the line by design.
+- A stuck batch or lane: landings slowed by red CI, integration conflicts or
+  a spent rate budget surface as
+  [BuzzsawQueueMergesStalled](#buzzsawqueuemergesstalled) or
+  [BuzzsawQueueLaneNotIntegrating](#buzzsawqueuelanenotintegrating); use
+  those runbooks, this alert only says the rate is low.
+- Supply below the line: the window rate cannot exceed the rate PRs are
+  opened at. Objective 5's caveat measures Hive itself below the line for
+  exactly this reason (6.33 merges per hour against 28.5, with PR supply
+  below it; see [docs/slo.md](../docs/slo.md)). Compare `last_1h_per_hr`
+  against recent PR opens; when supply is the cause, this alert is
+  information about the target, not an outage.
+
+`buzzsaw queue report -events queue.jsonl` summarises the landing pace per
+lane (merges per hour, admit to land p50 and p90) alongside. The 30 minute
+hold rides out review waits and batch cadence, mirroring
+[BuzzsawQueueMergesStalled](#buzzsawqueuemergesstalled)'s hold, and the pace
+line itself is an estimate, the profile constant the panel carries.
+
+**Remediation.** Review waits: assign reviews, and the review gauges fall as
+heads are reviewed. A stuck batch or lane: follow the
+[BuzzsawQueueMergesStalled](#buzzsawqueuemergesstalled) or
+[BuzzsawQueueLaneNotIntegrating](#buzzsawqueuelanenotintegrating)
+remediation. Supply below the line: nothing to fix on the queue, which
+cannot merge more than senders offer.
+
+**No-queue shape.** With the queue at 0 replicas (the deployment shape
+objective 5's caveat documents, where merges proceed outside the queue), the
+gate series does not exist and this rule cannot fire. The pace gauges are
+exported regardless, so a site in that shape can write its own gate (for
+example on open PR supply) against them; no exported series yet captures
+mergeable PRs waiting outside the queue, which is why the shipped rule stops
+at the queue-offered shape.
 
 ## BuzzsawQueueEventLogErrors
 

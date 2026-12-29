@@ -47,8 +47,11 @@ The pace line is the target merges per hour for the site's profile. For the defa
 
 Objective (estimate): when work is offered (PRs labeled `queue` are admitted, or mergeable PRs are waiting), the trailing merge rate is at or above the pace line. Below the line the queue is degraded even when it is otherwise healthy: panels fresh, no errors, no ejections. When no work is offered the objective does not bind; the queue cannot merge what nobody sends.
 
+The queue-offered shape of this objective pages through `BuzzsawMergePaceBelowLine` in `deploy/buzzsaw-alerts.yaml` (a warning held 30 minutes; runbook in [runbooks/queue.md](../runbooks/queue.md)). The rule gates on `buzzsaw_queue_queued > 0`, the offered-work signal the queue exports, so it does not fire where no queue runs; the no-queue shape documented in the caveat below has no gate series yet, and the pace gauges below are exported there too, so a site can write its own gate against them.
+
 SLIs (all measured):
 - `buzzsaw_panel_merges_per_hr{repo}` from `/metrics`, the window merge rate the panel computed.
+- `buzzsaw_panel_pace_avg_per_hr{repo}` and `buzzsaw_panel_pace_peak_per_hr{repo}` from `/metrics`, the pace line the panel's `pace` object carries, so a rule compares rate to pace with no hardcoded site constant.
 - The scoreboard in `/v1/panel`: `last_1h_per_hr`, `last_6h_per_hr`, `pct_of_avg_pace` and `gap_to_avg_per_hr`, derived from merged PR timestamps.
 - `buzzsaw queue report` over the event log: merges per hour, builds per merge, and admit to land p50 and p90 for the queue's own landing pace.
 
