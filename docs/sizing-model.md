@@ -3,20 +3,48 @@
 Implemented in `internal/size`. All defaults except Hive's 135 runner minutes per
 head are **unverified assumptions**; the CLI output says so.
 
-1. Little's law: in-flight work = peak merges per hour x wall hours.
+1. Little's law: in-flight work = peak merges per hour x wall hours. Peak merges
+   per hour is the average rate (`--merges-per-year`) times `--peak-factor`, and
+   wall hours is the target wait W (`--queue-wait-min`).
 2. Runner minutes per merged PR: `R = H1*M1 + M2/B*K`, where H1 is first-stage
-   heads per PR, M1 minutes per first-stage head, M2 minutes for the second-stage
-   (queue) run, B the batch size, and `K = 1 + (1 - p^B) * c` the batch retry
-   factor (p = per-PR pass probability, c = cost of a split).
-3. Concurrent runners = `peak * R / 60 / U` (U = target utilization).
+   heads per PR (`--h1`), M1 minutes per first-stage head (`--m1`), M2 minutes
+   for the second-stage (queue) run (`--m2`), B the batch size (`--batch`), and
+   `K = 1 + (1 - p^B) * c` the batch retry factor (p = per-PR pass probability,
+   `--pass-rate`; c = cost of a split, fixed at 1 in every preset with no flag
+   to change it).
+3. Concurrent runners = `peak * R / 60 / U` (U = target utilization,
+   `--utilization`).
 4. Nodes = `ceil(owned runners / runners per node)`, where runners per node is
-   `min(floor(node_cpu/runner_cpu), floor(node_mem/runner_mem))`, which is 2 with
-   the defaults.
-5. Base churn: without a queue, heads per PR grow as `(1-q)^(-landings per CI wall)`.
-   It is calibrated to 2.5 at 250k and flagged as livelock above 10.
+   `min(floor(node_cpu/runner_cpu), floor(node_mem/runner_mem))` (the node and
+   runner sizes come from `--node-cpu`, `--node-mem-gib`, `--runner-cpu` and
+   `--runner-mem-gib`), which is 2 with the defaults. `--runners-per-node`
+   (over HTTP: `runners_per_node`) overrides that derivation with a positive
+   number, for hardware that packs runners differently than the CPU and memory
+   ratios imply; 0 keeps the derivation. "Owned runners" is defined below.
+5. Base churn: without a queue, heads per PR grow as `(1-q)^(-landings per CI wall)`
+   (q = probability one landing makes a PR stale, `--stale-prob`; the CI wall is
+   `--ci-wall-min`). It is calibrated to 2.5 at 250k and flagged as livelock
+   above 10.
 
 Merge queue by tier: batched (250k), speculative pipeline (1M), partitioned lanes
 (5M).
+
+## Donors and owned runners
+
+A donor is a runner outside the pool this model sizes, for example a shared
+fleet or another team's runners, that absorbs stage-1 work (the per-PR fast
+checks). `--donor-share` (over HTTP: `donor_share`), validated from 0 to 1 and
+defaulting to 0 in every tier preset, is the share of stage-1 runner minutes
+the model assumes donors absorb. Donors may absorb stage 1 only: stage 2 (the
+per-batch full suite) always runs on the pool being sized, so the owned
+minutes per merged PR are `Stage2Min + Stage1Min * (1 - donor share)`, and
+that owned figure never drops below the stage-2 cost, even at `--donor-share 1`.
+
+The owned figure, not R, drives the node and cost outputs: `owned_runners`,
+`peak_nodes` (the "nodes at peak" row of `buzzsaw size`) and
+`compute_cost_per_year_usd` (priced with `--node-cost-hr`) all shrink as the
+donor share grows. `peak_runners` and `avg_runners` still count every runner,
+donated or owned, so the job-count cap below sees the full demand.
 
 ## Job-count cap and self-hosted overflow
 
