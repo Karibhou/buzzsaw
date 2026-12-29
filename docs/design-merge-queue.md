@@ -235,9 +235,10 @@ the outcome (ok false and the error for a lost one), `queue report` folds lost n
 and one stderr line at error severity names the variant, the PR and the error, like a tick error.
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
-(fake and GitHub) has leftovers from a crashed run deleted; the integration lane runs the same sweep under its own
+(the fake and all four forges: GitHub, Forgejo, Gitea and GitLab) has leftovers from a crashed run deleted; the integration lane runs the same sweep under its own
 `buzzsaw/integrate` prefix, so a restart mid-build does not leak its branches (and the scratch pull requests behind
-them on Forgejo and Gitea) forever. When a CI dispatch fails and the rollback delete of the temp branch fails too,
+them on Forgejo and Gitea) forever. The Forgejo and Gitea v1 API has no prefix filter, so
+those adapters read all branch pages and filter. When a CI dispatch fails and the rollback delete of the temp branch fails too,
 the failure is counted in `buzzsaw_queue_cleanup_errors_total` (and its `buzzsaw_queue_integrate_` counterpart) and
 named in the logged tick error instead of being discarded. A failed dispatch has its own signal too:
 `buzzsaw_queue_trigger_errors_total` (and its `buzzsaw_queue_integrate_` counterpart) counts every CI trigger the
@@ -247,8 +248,7 @@ that fails every batch no longer reads as build progress. The GitHub Actions and
 prefix (300 bytes) of the error response body in the tick's error log, so the host's reason (a workflow that does not
 declare `workflow_dispatch`, a missing input, an unknown ref) is visible instead of only the status line; each
 credential the adapter sent is redacted first, because a misbehaving endpoint can echo what it was given. The GitLab
-trigger keeps dropping the body: its host can quote the private token in prose. Forgejo, Gitea and GitLab do not list refs yet, so an
-operator must delete orphans there. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
+trigger keeps dropping the body: its host can quote the private token in prose. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
 so ordering falls back to priority, then PR number.
 
 ## Simulation (v0, `go test ./internal/mergeq -run Simulate -v`)
