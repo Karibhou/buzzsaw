@@ -136,7 +136,7 @@ any non-GET request) and skipped by default. Run it with
 plus the forge's token variable. Run once against github.com (public repo, no token).
 
 Live conformance tier: the same suite also runs in CI against containerised hosts, and
-those runs exercise the write path (the tests create repositories and branches): Forgejo 11
+those runs exercise the write path (the tests create repositories and branches): Forgejo 15
 and Gitea 1.24 in the `forge-live` job of `ci.yml` on every pull request
 (`TestLiveForgejoGiteaConforms`), and GitLab CE 17.11 in the `gitlab-live` job of `live.yml`
 on pull requests touching the adapters and on demand (`TestLiveGitLabConforms`). Not done:
