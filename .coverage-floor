@@ -1,6 +1,7 @@
 # Total statement coverage floor, in percent, enforced by
-# tools/checkcoverage in CI. Main measured 61.9% when the floor was
-# recorded; the 1% drop the retired codecov.yml gate allowed makes the
-# floor 60.9%. Raise the floor in the same pull request that raises
-# coverage; never lower it.
-60.9
+# tools/checkcoverage in CI. Main measured 61.9% when the gate was
+# introduced and the floor was 60.9%; the org audit of 2026-12-30 set the
+# bar at 85%, and the coverage work in the same change lifts main above it,
+# so the floor rises to 85.0%. Raise the floor in the same pull request
+# that raises coverage; never lower it.
+85.0
