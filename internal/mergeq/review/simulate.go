@@ -135,22 +135,26 @@ func Simulate(p Policy, demand, reviewsPerHr float64) SimResult {
 // first; the readiness policy then orders by Prioritize and never spends a
 // slot on a head a restack will supersede, so that review waste is avoided.
 func nextReview(p Policy, pool []*simPR, now int) int {
-	var cands []Candidate
-	idx := map[int]int{}
+	if p == PolicyFIFO {
+		if len(pool) == 0 {
+			return -1
+		}
+		return 0
+	}
+	// One O(n) pass applying Prioritize's ordering for these candidates
+	// (all queued, none restacked, all sized, no wait times): CI green
+	// first, then smaller size, then the lower index, which the strict
+	// comparison keeps by retaining the first-encountered candidate.
+	best := -1
 	for i, pr := range pool {
-		if pr.ciAt > now && p == PolicyReadiness {
+		if pr.ciAt > now {
 			continue
 		}
-		idx[i] = i
-		cands = append(cands, Candidate{Number: i, Queued: true, CIGreen: pr.ciAt <= now, Size: pr.size})
+		if best < 0 || pr.size < pool[best].size {
+			best = i
+		}
 	}
-	if len(cands) == 0 {
-		return -1
-	}
-	if p == PolicyFIFO {
-		return cands[0].Number
-	}
-	return Prioritize(cands, 1)[0]
+	return best
 }
 
 // WriteSimTable writes the sensitivity table as markdown.
