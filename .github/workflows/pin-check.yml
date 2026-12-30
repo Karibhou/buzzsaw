@@ -7,6 +7,10 @@ name: pin-check
 # weekly schedule (and on demand) it also compares each pin with the digest
 # its tag points at now and opens an issue on drift, so a repushed or moved
 # tag is surfaced instead of silently changing what CI runs.
+#
+# The workflow-level grant is read-only so a pull_request run (including one
+# from a fork touching this file) holds no write scope. Only file-drift, which
+# the schedule and workflow_dispatch triggers gate, gets issues: write.
 on:
   workflow_dispatch:
   schedule:
@@ -18,17 +22,16 @@ on:
       - .github/workflows/pin-check.yml
 permissions:
   contents: read
-  issues: write
 jobs:
   check-pins:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      drift: ${{ steps.check.outputs.drift }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check pinned image digests against their tags
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
+        id: check
         run: |
           set -euo pipefail
           ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json'
@@ -139,23 +142,45 @@ jobs:
 
           echo "Pins drifted from their tags (measured):"
           printf '%s' "$drift"
-          if [ "$EVENT_NAME" != schedule ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
-            # A pull request only verifies the pins resolve; drift found
-            # here is reported, not filed, so a moved tag cannot fail an
-            # otherwise unrelated change.
-            exit 0
-          fi
+          # A pull request only verifies the pins resolve; drift found
+          # here is reported, not filed, so a moved tag cannot fail an
+          # otherwise unrelated change. The filing itself lives in the
+          # file-drift job, whose if-gate keeps it off pull requests.
+          {
+            printf 'drift<<DRIFT_EOF\n'
+            printf '%s' "$drift"
+            printf '\nDRIFT_EOF\n'
+          } >> "$GITHUB_OUTPUT"
 
+  # Files the drift issue. Gated to the schedule and workflow_dispatch
+  # triggers, so the pull_request path never runs it, and it is the only
+  # place the workflow holds issues: write.
+  file-drift:
+    needs: check-pins
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && needs.check-pins.outputs.drift != ''
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: File or comment on the pin drift issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRIFT: ${{ needs.check-pins.outputs.drift }}
+        run: |
+          set -euo pipefail
           title="[pin-check] digest-pinned CI images drifted from their tags"
           bodyfile="$(mktemp)"
           {
             echo "The weekly pin-check run found pinned images whose tags have moved:"
             echo
-            printf '%s' "$drift"
+            printf '%s' "$DRIFT"
             echo
             echo "Whoever can move an upstream tag controls what CI runs on every pull request, so re-pin each image to the digest its tag points at now. When the move is a version bump, update the tested-version table in \`docs/forges.md\` together with the pin, and prefer upstream release lines still in security maintenance."
           } > "$bodyfile"
-          existing="$(gh issue list --state open --limit 100 --json number,title \
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --json number,title \
             --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$bodyfile"
