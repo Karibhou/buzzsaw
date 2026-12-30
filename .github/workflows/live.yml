@@ -112,6 +112,19 @@ jobs:
           echo "::add-mask::$SECRET"
           kubectl create secret generic buzzsaw-secret --from-literal=secret="$SECRET"
           kubectl apply -f test/live/tekton.yaml
+          # The el-buzzsaw-queue Deployment is not in the recipe: the Tekton
+          # Triggers controller creates it while reconciling the
+          # EventListener, and kubectl wait fails at once with NotFound when
+          # the object does not exist yet, so a single wait right after the
+          # apply spends none of its budget on that creation window. Retry
+          # with a short per-attempt budget until the controller has created
+          # the Deployment, then probe once more with the full budget, the
+          # same shape as the GitLab token retry above, so the step still
+          # fails when the Deployment never goes Available.
+          for i in $(seq 1 30); do
+            kubectl wait --for=condition=Available deployment/el-buzzsaw-queue --timeout=10s && break
+            sleep 5
+          done
           kubectl wait --for=condition=Available deployment/el-buzzsaw-queue --timeout=180s
           echo "BUZZSAW_LIVE_TEKTON_SECRET=$SECRET" >> "$GITHUB_ENV"
       - name: Port-forward the EventListener

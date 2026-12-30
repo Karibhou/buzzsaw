@@ -57,3 +57,35 @@ func TestTektonLiveWorkflowVerifiesManifestDigests(t *testing.T) {
 		}
 	}
 }
+
+// TestTektonLiveWorkflowRetriesEventListenerDeploymentWait keeps the live
+// workflow's tekton-live job waiting on the el-buzzsaw-queue Deployment
+// through the window in which the Tekton Triggers controller has not yet
+// created it. The Deployment is not in test/live/tekton.yaml: the
+// EventListener's controller creates it while reconciling, and kubectl wait
+// errors at once with NotFound when the object is missing, so a single wait
+// right after kubectl apply spends none of its budget on the creation
+// window and the job fails spuriously whenever the apply lands inside the
+// controller's warm-up, before the Go test even starts (issue #555).
+func TestTektonLiveWorkflowRetriesEventListenerDeploymentWait(t *testing.T) {
+	workflow, err := os.ReadFile("../../../.github/workflows/live.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(workflow)
+	apply := strings.Index(text, "kubectl apply -f test/live/tekton.yaml")
+	if apply < 0 {
+		t.Fatal("live.yml no longer applies test/live/tekton.yaml")
+	}
+	rest := text[apply:]
+	wait := regexp.MustCompile(`kubectl wait --for=condition=Available deployment/el-buzzsaw-queue`)
+	waits := wait.FindAllStringIndex(rest, -1)
+	if len(waits) < 2 {
+		t.Errorf("live.yml waits on deployment/el-buzzsaw-queue %d time(s) after the apply; the controller-created Deployment needs a retried wait plus a final probe so its creation window cannot fail the job", len(waits))
+		return
+	}
+	last := waits[len(waits)-1][0]
+	if strings.LastIndex(rest[:last], "for i in $(seq 1") < 0 {
+		t.Error("live.yml's last wait on deployment/el-buzzsaw-queue is not preceded by a retry loop")
+	}
+}
