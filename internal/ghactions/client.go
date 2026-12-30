@@ -3,18 +3,17 @@ package ghactions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/ghtoken"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
@@ -38,28 +37,19 @@ const (
 // a wait reads as ordinary latency.
 const waitLogThreshold = 30 * time.Second
 
-// Token resolves a GitHub token from GH_TOKEN, then `gh auth token`.
-// GITHUB_TOKEN is deliberately removed from the gh environment so gh uses its
-// stored credentials.
+// Token resolves a GitHub token from GH_TOKEN, then `gh auth token`, through
+// the shared ghtoken contract. GITHUB_TOKEN is deliberately not consulted and
+// is removed from the gh environment so gh uses its stored credentials.
 func Token() (string, error) {
-	if t := strings.TrimSpace(os.Getenv("GH_TOKEN")); t != "" {
-		return t, nil
-	}
-	cmd := exec.Command("gh", "auth", "token")
-	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "GITHUB_TOKEN=") {
-			cmd.Env = append(cmd.Env, e)
-		}
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		return "", errors.New("no GitHub token: set GH_TOKEN or run `gh auth login`")
-	}
-	t := strings.TrimSpace(string(out))
-	if t == "" {
-		return "", errors.New("no GitHub token: `gh auth token` returned nothing")
-	}
-	return t, nil
+	return TokenForURL("")
+}
+
+// TokenForURL is Token for callers that name the API base URL they will call
+// (unstick's and loop's GitHub Enterprise --api-url): the gh fallback asks
+// for that URL's host credential, so it cannot hand back one stored for a
+// different instance. An empty URL means github.com.
+func TokenForURL(apiURL string) (string, error) {
+	return ghtoken.ResolveForURL(apiURL, ghtoken.GHTokenEnv)
 }
 
 // Budget is the GitHub core rate-limit budget as last observed: the remaining

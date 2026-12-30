@@ -268,8 +268,10 @@ switch the arg back to `run` and re-apply. `queue shadow` supports
 ### Authentication
 
 The default wiring reads the forge token from the `GITHUB_TOKEN` variable
-(the queue adapter's default for the github forge) backed by the
-`buzzsaw-queue-github` secret. On GitHub, App auth is the recommended
+backed by the `buzzsaw-queue-github` secret. On the github forge the queue
+resolves `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, the one
+contract every command shares (`docs/forges.md`), so a pod with none of them
+set warns at startup and runs unauthenticated instead of failing silently. On GitHub, App auth is the recommended
 shape: create a GitHub App with contents, pull_requests and issues write
 plus checks, statuses and metadata read, then mount its private key as a
 secret and set the App id:

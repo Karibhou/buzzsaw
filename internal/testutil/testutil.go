@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,21 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
+
+// WriteFakeGH installs an executable gh script on PATH that stands in for
+// the real gh in tests. The script is a unix shell script, so a test that
+// needs it is skipped on Windows.
+func WriteFakeGH(t *testing.T, script string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gh is a shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
 
 // Epoch is the fixed base time for fixtures.
 var Epoch = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

@@ -96,13 +96,16 @@ type queueFlags struct {
 	poll, maxWait, duration, listCache                                                     time.Duration
 	eventsRotateBytes                                                                      int64
 	eventsRotateKeep                                                                       int
+	// token caches the forge token, resolved once by forgeToken.
+	token         string
+	tokenResolved bool
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.forgeName, "forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
 	fs.StringVar(&q.repo, "repo", "", "repository as OWNER/REPO (required)")
 	fs.StringVar(&q.base, "base", "main", "base branch the queue lands on")
-	fs.StringVar(&q.tokenEnv, "token-env", "", "environment variable holding the API token (default per forge: GITHUB_TOKEN, FORGEJO_TOKEN, GITEA_TOKEN)")
+	fs.StringVar(&q.tokenEnv, "token-env", "", "environment variable holding the API token (default per forge: GITHUB_TOKEN then GH_TOKEN then gh auth token, FORGEJO_TOKEN, GITEA_TOKEN, GITLAB_TOKEN)")
 	fs.StringVar(&q.apiURL, "api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo/Gitea: https://host/api/v1; env "+forges.URLEnv+")")
 	fs.DurationVar(&q.listCache, "list-cache", 0, "Forgejo/Gitea only: share one open pull request list between lanes for this long (0 lists once per lane tick)")
 	fs.BoolVar(&q.gitMerge, "git-merge", false, "Forgejo/Gitea only: build each batch with the git binary and push it (needs push access) instead of one scratch pull request per member; falls back to pull requests on git errors")
@@ -225,12 +228,31 @@ func (q *queueFlags) resolveLabels(fs *flag.FlagSet) error {
 	return nil
 }
 
-func (q *queueFlags) options(dry bool) forges.Options {
-	env := q.tokenEnv
-	if env == "" {
-		env = forges.DefaultTokenEnv(q.forgeName)
+// forgeToken resolves the forge API token once (forges.ResolveToken). With
+// App auth the adapter mints its own tokens, so a missing forge token is only
+// a warning there for the trigger; without it the queue would call the API
+// unauthenticated, so the warning names that. The resolved API URL names the
+// host the gh auth token fallback takes its credential for.
+func (q *queueFlags) forgeToken() string {
+	if q.tokenResolved {
+		return q.token
 	}
-	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
+	q.tokenResolved = true
+	tok, err := forges.ResolveToken(q.forgeName, q.tokenEnv, forges.ResolveURL(q.apiURL))
+	if err != nil && q.appID == 0 {
+		warnNoToken("queue", err)
+	}
+	q.token = tok
+	return tok
+}
+
+// warnNoToken logs that a command goes on without an API token.
+func warnNoToken(cmd string, err error) {
+	oplog.Warnf("%s: %v; calling the forge API unauthenticated (on GitHub that is 60 requests an hour, and private repositories return 404)", cmd, err)
+}
+
+func (q *queueFlags) options(dry bool) forges.Options {
+	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: q.forgeToken(), DryRun: dry,
 		Labels:          q.labels,
 		ExcludeBranches: q.excludeBranches(), AllowForks: q.allowForks, Log: oplog.Warnf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
 }
@@ -386,10 +408,7 @@ func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
 	// explicit -trigger-token-env.
 	var tok string
 	if q.trigger != citrigger.KindTekton {
-		tok = os.Getenv(forges.DefaultTokenEnv(q.forgeName))
-		if q.tokenEnv != "" {
-			tok = os.Getenv(q.tokenEnv)
-		}
+		tok = q.forgeToken()
 	}
 	if q.triggerTokenEnv != "" {
 		tok = os.Getenv(q.triggerTokenEnv)
@@ -399,7 +418,7 @@ func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
 		secret = os.Getenv(q.triggerSecretEnv)
 	}
 	return citrigger.Open(citrigger.Options{Kind: q.trigger, Repo: q.repo, URL: q.triggerURL, Secret: secret,
-		Token: tok, Workflow: q.triggerWorkflow, APIURL: q.apiURL})
+		Token: tok, Workflow: q.triggerWorkflow, APIURL: forges.ResolveURL(q.apiURL)})
 }
 
 func (q *queueFlags) adapter(dry bool) (forge.Forge, error) {
@@ -795,7 +814,7 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 	ciMin := fs.Float64("ci-minutes", defaultCIMinutes, "runner minutes of one full build")
 	repo := fs.String("repo", "", "compare with PRs actually merged in OWNER/REPO")
 	base := fs.String("base", "main", "base branch for the comparison")
-	tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "environment variable holding the API token")
+	tokenEnv := fs.String("token-env", "", "environment variable holding the API token (default GITHUB_TOKEN, then GH_TOKEN, then gh auth token)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -827,7 +846,11 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	first, last := evs[0].T, evs[len(evs)-1].T
-	f := github.New(github.Config{Token: os.Getenv(*tokenEnv), Repo: *repo, DryRun: true})
+	tok, err := forges.ResolveToken(forges.GitHub, *tokenEnv, "")
+	if err != nil {
+		warnNoToken("queue report", err)
+	}
+	f := github.New(github.Config{Token: tok, Repo: *repo, DryRun: true})
 	ctx, stop := signalContext()
 	defer stop()
 	merged, err := f.MergedSince(ctx, *base, first)

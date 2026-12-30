@@ -31,11 +31,13 @@ func TestOpenTriggerTokenDefault(t *testing.T) {
 	const forgeToken = "forge-secret"
 	t.Setenv(forges.DefaultTokenEnv(forges.GitHub), forgeToken)
 	t.Setenv("TEKTON_TOKEN", "tekton-secret")
+	t.Setenv(forges.URLEnv, "https://ghe.example.com/api/v3")
 
 	cases := []struct {
-		name    string
-		q       queueFlags
-		wantTok string
+		name        string
+		q           queueFlags
+		wantTok     string
+		wantBaseURL string
 	}{
 		{
 			name:    "tekton never takes the forge token",
@@ -54,6 +56,15 @@ func TestOpenTriggerTokenDefault(t *testing.T) {
 				repo: "org/r", triggerWorkflow: "ci.yml"},
 			wantTok: forgeToken,
 		},
+		{
+			// The trigger must call the resolved forge URL, the host its
+			// token was resolved for, not just the raw --api-url flag.
+			name: "github-actions dispatches to the resolved forge URL",
+			q: queueFlags{forgeName: forges.GitHub, trigger: citrigger.KindGitHubActions,
+				repo: "org/r", triggerWorkflow: "ci.yml"},
+			wantTok:     forgeToken,
+			wantBaseURL: "https://ghe.example.com/api/v3",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,17 +72,20 @@ func TestOpenTriggerTokenDefault(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got string
+			var got, base string
 			switch v := trig.(type) {
 			case citrigger.Tekton:
 				got = v.Token
 			case citrigger.GitHubActions:
-				got = v.Token
+				got, base = v.Token, v.BaseURL
 			default:
 				t.Fatalf("openTrigger built %T, want Tekton or GitHubActions", trig)
 			}
 			if got != tc.wantTok {
 				t.Fatalf("trigger token = %q, want %q", got, tc.wantTok)
+			}
+			if tc.wantBaseURL != "" && base != tc.wantBaseURL {
+				t.Fatalf("trigger API URL = %q, want %q", base, tc.wantBaseURL)
 			}
 		})
 	}

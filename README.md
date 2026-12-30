@@ -13,7 +13,6 @@ Per-run speedups are not enough at high merge rates. The metric that matters is 
 ```sh
 make build
 export GH_TOKEN=$(gh auth token)   # or rely on `gh auth token` automatically
-export GITHUB_TOKEN=$GH_TOKEN      # queue commands read GITHUB_TOKEN (docs/forges.md)
 
 bin/buzzsaw measure  --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --branch main
 bin/buzzsaw diagnose --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16

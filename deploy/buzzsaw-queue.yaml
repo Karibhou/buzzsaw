@@ -161,11 +161,11 @@ spec:
             # - -trigger-token-env
             # - BUZZSAW_TRIGGER_TOKEN
           env:
-            # GITHUB_TOKEN is the queue adapter's default token variable for
-            # the github forge (serve's panel client uses GH_TOKEN; the two
-            # commands read different variables). For forgejo, gitea or
-            # gitlab, name the forge's variable (FORGEJO_TOKEN and so on)
-            # and add "-forge" to the args.
+            # GITHUB_TOKEN is the queue's first token variable for the
+            # github forge; it then tries GH_TOKEN and `gh auth token`,
+            # the same contract every command shares (docs/forges.md).
+            # For forgejo, gitea or gitlab, name the forge's variable
+            # (FORGEJO_TOKEN and so on) and add "-forge" to the args.
             - name: GITHUB_TOKEN
               valueFrom:
                 secretKeyRef:

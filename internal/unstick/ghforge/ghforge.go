@@ -33,11 +33,12 @@ type Forge struct {
 // New wraps a queue adapter. Build that adapter with DryRun set for read-only use.
 func New(g *github.Forge) *Forge { return &Forge{g: g} }
 
-// Open builds an adapter with a token from GH_TOKEN or `gh auth token`. A
-// readOnly adapter refuses every write at the transport, so a bug in the
-// classifier or planner cannot change anything.
+// Open builds an adapter with a token from GH_TOKEN or `gh auth token` for
+// the host of apiURL (a GitHub Enterprise base URL; the default is
+// github.com). A readOnly adapter refuses every write at the transport, so a
+// bug in the classifier or planner cannot change anything.
 func Open(repo, apiURL string, readOnly bool) (*Forge, error) {
-	tok, err := ghactions.Token()
+	tok, err := ghactions.TokenForURL(apiURL)
 	if err != nil {
 		return nil, err
 	}
