@@ -189,7 +189,7 @@ jobs:
             cli: forgejo
             envprefix: FORGEJO
           - kind: gitea
-            image: docker.io/gitea/gitea:1.24@sha256:918955f16b1e91732af6c449bb2db3a34271748dbed1ccfbae48f8a2fb5480b8
+            image: docker.io/gitea/gitea:29@sha256:33bc0c980fc8e4b4760f14b4c0beeed6c0539127f8c14d7b1a474091b54b2605
             cli: gitea
             envprefix: GITEA
     env:

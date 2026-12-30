@@ -59,7 +59,7 @@ Beyond the mock tier, the same suite runs against real hosts. Results below are 
 | Host | Where it runs | Entry point |
 |---|---|---|
 | Forgejo 15 (LTS) container | job `forge-live (forgejo)` in `ci.yml`, every pull request | `TestLiveForgejoGiteaConforms` |
-| Gitea 1.24 container | job `forge-live (gitea)` in `ci.yml`, every pull request | `TestLiveForgejoGiteaConforms` |
+| Gitea 29 container | job `forge-live (gitea)` in `ci.yml`, every pull request | `TestLiveForgejoGiteaConforms` |
 | GitLab CE 17.11 container | job `gitlab-live` in `live.yml`, on pull requests touching the adapters and on demand | `TestLiveGitLabConforms` |
 
 The host images are pinned by digest (`name:tag@sha256:...` in the workflow files), so a moved or repushed upstream tag cannot change what CI runs without the change showing in a reviewed diff. Dependabot's docker ecosystem watches only the `Dockerfile`, so the scheduled `pin-check` workflow re-resolves every pinned tag weekly (the trivy scanner image included) and opens an issue when a pin no longer matches its tag. When bumping a host version, update the pin and this table together, and prefer upstream release lines still in security maintenance: the table above records the line, not the exact patch, and the pinned digest is the exact bytes CI runs.
