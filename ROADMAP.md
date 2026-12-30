@@ -35,7 +35,8 @@ The Tekton `ci.Adapter` for `measure` and `diagnose` has landed
 `--adapter tekton` reads PipelineRuns and TaskRuns through a kubeconfig.
 What remains before it carries the whole cost picture: a PR source for
 forges other than GitHub (merged PRs and changed files come from the
-GitHub adapter today), and `serve` on Tekton.
+GitHub adapter today), and `serve` on Tekton. Both are tracked in
+[#481](https://github.com/hivecommons/buzzsaw/issues/481).
 
 ## Later
 
