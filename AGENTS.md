@@ -6,7 +6,7 @@ Buzzsaw is a Go 1.24 project. See `CONTRIBUTING.md` for the full workflow.
 
 - `make build` builds `bin/buzzsaw`.
 - `make fmt` runs `gofmt -s -w .`.
-- `make lint` checks gofmt, runs `go vet ./...` and runs the duplication check (`go run ./tools/checkdupl`).
+- `make lint` checks gofmt, runs `go vet ./...`, the duplication check (`go run ./tools/checkdupl`), the changelog fragment check (`go run ./tools/assemble-changelog -check`) and the dash check (`go run ./tools/checkdashes`).
 - `make test` runs `go test -p 2 ./...`.
 - `make check` runs build, lint and test. Run it before pushing.
 
@@ -18,4 +18,4 @@ Buzzsaw is a Go 1.24 project. See `CONTRIBUTING.md` for the full workflow.
 - Standard library first. Name constants instead of using magic numbers; make tunables flags or environment variables with defaults.
 - Add table-driven tests for new behavior. Use golden files under `testdata/` for output formats, and fake the GitHub client rather than calling the network.
 - Label estimates as `estimate` and measurements as `measured` in all output.
-- Do not use em or en dashes in code, docs or commit messages.
+- Do not use em or en dashes in code, docs or commit messages. `make lint` checks the files, not the commit messages.
