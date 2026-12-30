@@ -3,6 +3,7 @@ package restclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -92,6 +93,44 @@ func TestDoBadJSONAndMarshalErrors(t *testing.T) {
 	}
 	if _, err := c.Do(context.Background(), http.MethodPost, "/", make(chan int), nil); err == nil {
 		t.Fatal("want marshal error")
+	}
+}
+
+func TestDoAPIErrorRedactsCredential(t *testing.T) {
+	cases := []struct {
+		name      string
+		headerVal string
+		body      string
+		want      string
+	}{
+		{name: "scheme-qualified header value echoed whole",
+			headerVal: "token sekrit", body: "bad token sekrit for repo",
+			want: "forge: HTTP 500: bad [redacted] for repo"},
+		{name: "credential alone echoed",
+			headerVal: "token sekrit", body: "invalid token: sekrit",
+			want: "forge: HTTP 500: invalid token: [redacted]"},
+		{name: "bare header value echoed",
+			headerVal: "sekrit", body: "denied: sekrit",
+			want: "forge: HTTP 500: denied: [redacted]"},
+		{name: "a short credential inside a word does not mangle the reason",
+			headerVal: "token t", body: "Update is not a fast forward",
+			want: "forge: HTTP 500: Update is not a fast forward"},
+		{name: "no credential leaves the reason",
+			body: "plain reason", want: "forge: HTTP 500: plain reason"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			c := &Client{BaseURL: srv.URL, HeaderName: "Authorization", HeaderVal: tc.headerVal}
+			_, err := c.Do(context.Background(), http.MethodGet, "/", nil, nil)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err=%v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

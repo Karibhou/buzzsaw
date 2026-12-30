@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/redact"
 )
 
 const (
@@ -30,8 +32,28 @@ type APIError struct {
 
 func (e *APIError) Error() string { return fmt.Sprintf("forge: HTTP %d: %s", e.Status, e.Body) }
 
-func newAPIError(status int, body []byte) *APIError {
-	return &APIError{Status: status, Body: strings.TrimSpace(string(body[:min(len(body), maxErrBody)]))}
+// newAPIError builds the error for a non-2xx response, quoting a bounded
+// prefix of the body. cred, when set, is redacted first, because a
+// misbehaving endpoint can echo what it was given.
+func newAPIError(status int, body []byte, cred string) *APIError {
+	msg := strings.TrimSpace(string(body[:min(len(body), maxErrBody)]))
+	for _, c := range credForms(cred) {
+		msg = redact.Cred(msg, c)
+	}
+	return &APIError{Status: status, Body: msg}
+}
+
+// credForms lists the forms the auth credential can be echoed back in: the
+// whole header value ("token sekrit" for the scheme-qualified adapters) and
+// the credential alone, which is the part after the scheme.
+func credForms(headerVal string) []string {
+	if headerVal == "" {
+		return nil
+	}
+	if i := strings.LastIndex(headerVal, " "); i >= 0 && i+1 < len(headerVal) {
+		return []string{headerVal, headerVal[i+1:]}
+	}
+	return []string{headerVal}
 }
 
 // Status returns the HTTP status carried by err, or 0.
@@ -93,7 +115,7 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (int,
 	}
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, newAPIError(resp.StatusCode, body)
+		return resp.StatusCode, newAPIError(resp.StatusCode, body, c.HeaderVal)
 	}
 	if out != nil && len(body) > 0 {
 		if err := json.Unmarshal(body, out); err != nil {

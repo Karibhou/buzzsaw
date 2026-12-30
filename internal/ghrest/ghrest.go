@@ -6,10 +6,11 @@
 // API version bump, a retry policy, a different API root, rate-budget
 // participation) lands in one place instead of being repeated per caller.
 //
-// The package is a leaf: it depends on nothing else in this repository, and
-// takes the budget and retry accounting it reports to through the small
-// BudgetObserver and RetryObserver interfaces, which the ghactions
-// process-wide accounting implements.
+// The package is a leaf: its only dependency in this repository is the
+// internal/redact credential redactor, which the forge REST client shares so
+// both clients keep one redaction contract. It takes the budget and retry
+// accounting it reports to through the small BudgetObserver and RetryObserver
+// interfaces, which the ghactions process-wide accounting implements.
 package ghrest
 
 import (
@@ -20,11 +21,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/redact"
 )
 
 // Defaults every caller shares.
@@ -57,9 +59,6 @@ const (
 	// is logged; shorter waits are normal pacing and would only add noise.
 	rateWaitLogThreshold = 30 * time.Second
 )
-
-// redactedCred replaces a credential a misbehaving endpoint echoed back.
-const redactedCred = "[redacted]"
 
 // ErrDryRun is returned for a write attempted on a dry-run client.
 var ErrDryRun = errors.New("github: dry run, write refused")
@@ -375,17 +374,8 @@ func (c *Client) countUpstream() {
 // misbehaving endpoint can echo what it was given.
 func newAPIError(status int, body []byte, tok string) *APIError {
 	msg := strings.TrimSpace(string(body[:min(len(body), MaxErrBody)]))
-	if tok != "" {
-		msg = redactCred(msg, tok)
-	}
+	msg = redact.Cred(msg, tok)
 	return &APIError{Status: status, Body: msg}
-}
-
-// redactCred replaces the credential a misbehaving endpoint quoted back.
-// The match is bounded to whole words: a short token that appears inside an
-// ordinary word of the host's message must not mangle the reason.
-func redactCred(msg, tok string) string {
-	return regexp.MustCompile(`\b`+regexp.QuoteMeta(tok)+`\b`).ReplaceAllString(msg, redactedCred)
 }
 
 func (c *Client) baseURL() string {
