@@ -56,7 +56,14 @@ spec:
             - {name: repo}
           steps:
             - name: echo
-              image: busybox:1.36
+              # Digest-pinned: this step runs on every tekton-live job, and
+              # pin-check.yml watches the references here like the workflow
+              # pins. Bump the tag and the digest together, by hand. The
+              # reference is fully qualified because pin-check.yml reads the
+              # registry off the name: a bare "busybox:1.36" would be read
+              # as host "busybox" (its dotted tag looks like a host) and
+              # fail to resolve; keep the docker.io/library/ prefix.
+              image: docker.io/library/busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
               script: echo "build $(params.sha) of $(params.ref) for $(params.prs)"
 ---
 apiVersion: triggers.tekton.dev/v1beta1

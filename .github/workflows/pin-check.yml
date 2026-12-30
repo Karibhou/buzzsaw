@@ -1,12 +1,15 @@
 name: pin-check
-# Watches every digest-pinned third-party image the CI workflows run (the
-# forge hosts in ci.yml and live.yml, plus the trivy scanner). Dependabot's
-# docker ecosystem only sees the Dockerfile, so without this check nothing
-# would notice an upstream tag moving off its pinned digest. On pull requests
-# that touch the pins it verifies each pinned digest still resolves; on the
-# weekly schedule (and on demand) it also compares each pin with the digest
-# its tag points at now and opens an issue on drift, so a repushed or moved
-# tag is surfaced instead of silently changing what CI runs.
+# Watches every digest-pinned third-party image the CI runs: the forge
+# hosts and the trivy scanner pinned in ci.yml and live.yml, the kind node
+# image pinned in live.yml, and the recipe images pinned in
+# test/live/tekton.yaml.
+# Dependabot's docker ecosystem only sees the Dockerfile, so without this
+# check nothing would notice an upstream tag moving off its pinned digest.
+# On pull requests that touch the pins it verifies each pinned digest
+# still resolves; on the weekly schedule (and on demand) it also compares
+# each pin with the digest its tag points at now and opens an issue on
+# drift, so a repushed or moved tag is surfaced instead of silently
+# changing what CI runs.
 #
 # The workflow-level grant is read-only so a pull_request run (including one
 # from a fork touching this file) holds no write scope. Only file-drift, which
@@ -20,6 +23,7 @@ on:
       - .github/workflows/ci.yml
       - .github/workflows/live.yml
       - .github/workflows/pin-check.yml
+      - test/live/tekton.yaml
 permissions:
   contents: read
 jobs:
@@ -103,9 +107,9 @@ jobs:
           }
 
           pins="$(grep -hoE '[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+@sha256:[0-9a-f]{64}' \
-            .github/workflows/ci.yml .github/workflows/live.yml | sort -u)"
+            .github/workflows/ci.yml .github/workflows/live.yml test/live/tekton.yaml | sort -u)"
           if [ -z "$pins" ]; then
-            echo "no digest-pinned images found in ci.yml or live.yml; the grep pattern or the file list is stale" >&2
+            echo "no digest-pinned images found in the watched files; the grep pattern or the file list is stale" >&2
             exit 1
           fi
 
