@@ -5,6 +5,7 @@ package measure
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -20,7 +21,17 @@ const (
 	decimals  = 2
 	// rateDecimals keeps rates such as 0.0123 readable as percentages.
 	rateDecimals = 4
+	// DefaultMinSamples is the fewest merged changes the change CI split
+	// (Report.ChangeCI) needs before it is reported.
+	DefaultMinSamples = 5
 )
+
+// Options tune Compute. The zero value uses every default.
+type Options struct {
+	// MinSamples is the fewest merged changes behind the change CI split
+	// before that section is reported; zero uses DefaultMinSamples.
+	MinSamples int
+}
 
 // Dist is a latency distribution.
 type Dist struct {
@@ -53,6 +64,41 @@ type MergedPRs struct {
 	MinutesPerPRP90 float64 `json:"minutes_per_pr_p90"`
 }
 
+// ChangeCI splits a merged change's CI time into waiting for a runner and
+// running. A change is a merged PR; its CI time is measured on the head that
+// merged, across every attempt on that head, from the first job queued to the
+// last job completed. Wall time is that whole span. Blocked waiting is the
+// part of it during which at least one job was queued and none was running;
+// running is the part during which at least one job was running. The two need
+// not sum to the wall: between attempts, with nothing queued and nothing
+// running, time is neither. Every figure comes from job timestamps; changes
+// whose jobs lack a timestamp the adapter could not supply (a run timed at
+// run level, for example) are not counted, so N can be below
+// MergedPRs.Count. Skipped jobs are not required jobs: they never wait for a
+// runner and are excluded.
+type ChangeCI struct {
+	// N is the number of merged changes the figures are based on.
+	N                 int     `json:"n"`
+	WallMinutesP50    float64 `json:"wall_minutes_p50"`
+	WallMinutesP90    float64 `json:"wall_minutes_p90"`
+	BlockedMinutesP50 float64 `json:"blocked_waiting_minutes_p50"`
+	BlockedMinutesP90 float64 `json:"blocked_waiting_minutes_p90"`
+	RunningMinutesP50 float64 `json:"running_minutes_p50"`
+	RunningMinutesP90 float64 `json:"running_minutes_p90"`
+	// WaitingShare is the median over changes of blocked waiting as a share
+	// of that change's wall time.
+	WaitingShare float64 `json:"waiting_share"`
+}
+
+// round makes the split's JSON stable: minutes to two decimals, the share to
+// four.
+func (c *ChangeCI) round() {
+	for _, p := range []*float64{&c.WallMinutesP50, &c.WallMinutesP90, &c.BlockedMinutesP50, &c.BlockedMinutesP90, &c.RunningMinutesP50, &c.RunningMinutesP90} {
+		*p = stats.Round(*p, decimals)
+	}
+	c.WaitingShare = stats.Round(c.WaitingShare, rateDecimals)
+}
+
 // Report is the measure output. It is the JSON contract consumed by the HTTP
 // API and, later, a Hive dashboard panel.
 type Report struct {
@@ -81,6 +127,10 @@ type Report struct {
 	Merged            MergedPRs `json:"merged_prs"`
 	Workflows         []Sink    `json:"workflow_sinks"`
 	JobSinks          []Sink    `json:"job_sinks"`
+	// ChangeCI is the per merged change wait/run split of CI time; nil when
+	// no PR source resolved the merged set, or when fewer changes than the
+	// minimum sample carry the job timestamps the split needs.
+	ChangeCI *ChangeCI `json:"change_ci,omitempty"`
 	// MinutesBasis explains minutes_per_head_mean when some runs in the
 	// window were timed by run-level estimate; nil when none were.
 	MinutesBasis *ci.MinutesBasis `json:"minutes_basis,omitempty"`
@@ -133,8 +183,12 @@ func headsOf(runs []ci.Run) map[string]*head {
 }
 
 // Compute builds a Report from runs. prs may be nil, which skips the merged-PR
-// section.
-func Compute(ctx context.Context, runs []ci.Run, prs PRSource) (Report, error) {
+// and change CI sections. opts tune the report; none uses every default.
+func Compute(ctx context.Context, runs []ci.Run, prs PRSource, opts ...Options) (Report, error) {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	hs := headsOf(runs)
 	rep := Report{Label: label, Heads: len(hs), Runs: len(runs)}
 
@@ -196,11 +250,12 @@ func Compute(ctx context.Context, runs []ci.Run, prs PRSource) (Report, error) {
 	rep.Workflows, rep.JobSinks = sinks(runs, rep.Heads)
 
 	if prs != nil {
-		m, err := mergedPRs(ctx, runs, hs, prs)
+		m, samples, err := mergedPRs(ctx, runs, hs, prs)
 		if err != nil {
 			return rep, err
 		}
 		rep.Merged = m
+		rep.ChangeCI = newChangeCI(samples, o.MinSamples)
 	}
 	// Count from the runs themselves, not an adapter-wide counter: the counter
 	// is reset per ListRuns and says nothing about a filtered or overlapping
@@ -318,7 +373,7 @@ func MergedSet(ctx context.Context, nums []int, prs PRSource) (map[int]bool, err
 	return merged, panics.First(firstErr, panicked...)
 }
 
-func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSource) (MergedPRs, error) {
+func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSource) (MergedPRs, []changeSample, error) {
 	prh := PRHeads(runs)
 	nums := make([]int, 0, len(prh))
 	for n := range prh {
@@ -327,9 +382,14 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 	sort.Ints(nums)
 	merged, err := MergedSet(ctx, nums, prs)
 	if err != nil {
-		return MergedPRs{}, err
+		return MergedPRs{}, nil, err
+	}
+	byHead := map[string][]ci.Run{}
+	for _, r := range runs {
+		byHead[r.HeadSHA] = append(byHead[r.HeadSHA], r)
 	}
 	var mins, heads []float64
+	var samples []changeSample
 	for _, n := range nums {
 		if !merged[n] {
 			continue
@@ -342,8 +402,201 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 		}
 		mins = append(mins, m)
 		heads = append(heads, float64(len(prh[n])))
+		if sha, ok := mergedHead(runs, prh[n]); ok {
+			if s, ok := changeSplit(byHead[sha]); ok {
+				samples = append(samples, s)
+			}
+		}
 	}
-	return MergedPRs{Count: len(mins), HeadsPerPRMean: stats.Mean(heads), MinutesPerPR: stats.Mean(mins), MinutesPerPRP50: stats.Median(mins), MinutesPerPRP90: stats.Percentile(mins, 0.9)}, nil
+	return MergedPRs{Count: len(mins), HeadsPerPRMean: stats.Mean(heads), MinutesPerPR: stats.Mean(mins), MinutesPerPRP50: stats.Median(mins), MinutesPerPRP90: stats.Percentile(mins, 0.9)}, samples, nil
+}
+
+// changeSample is one merged change's measured CI time split, in minutes.
+type changeSample struct {
+	wall, blocked, running float64
+}
+
+// mergedHead picks the head of a merged PR that the merge used: the head
+// whose latest queue creation is latest. A PR's last pushed head is the one
+// that merges, and with a merge queue the group head is a late head too and
+// is the head that merges; heads pushed earlier were superseded by a push or
+// a rebase, so their CI is not part of the change's final CI time. A head's
+// push signal is the latest of its run's creation time and its jobs' queue
+// times, so job timestamps decide whenever they are later than the run's
+// creation; a history whose runs carry no creation time falls back to job
+// queue times alone. ok is false when the PR has no head with a run.
+func mergedHead(runs []ci.Run, heads map[string]bool) (string, bool) {
+	best, bestAt := "", time.Time{}
+	for _, r := range runs {
+		if !heads[r.HeadSHA] {
+			continue
+		}
+		at := r.CreatedAt
+		for _, j := range r.Jobs {
+			if j.CreatedAt.After(at) {
+				at = j.CreatedAt
+			}
+		}
+		if at.IsZero() {
+			continue
+		}
+		if best == "" || at.After(bestAt) {
+			best, bestAt = r.HeadSHA, at
+		}
+	}
+	return best, best != ""
+}
+
+// changeSplit measures one change's CI time from the job timestamps of every
+// attempt on one head: the wall from the first job queued to the last job
+// completed, the part of that wall during which at least one job was queued
+// and none was running (blocked waiting), and the part during which at least
+// one job was running. A job that never started counts as queued until the
+// change's CI ended, the last completion the timestamps show. ok is false
+// when the timestamps the split needs are missing: a job with no queue time
+// (a run timed at run level), or no job that completed.
+func changeSplit(runs []ci.Run) (s changeSample, ok bool) {
+	var queued, running []span
+	var first, last time.Time
+	sawCompletion := false
+	for _, r := range runs {
+		for _, j := range r.Jobs {
+			if j.Conclusion == ci.ConclusionSkipped {
+				continue
+			}
+			if j.CreatedAt.IsZero() {
+				return s, false
+			}
+			if first.IsZero() || j.CreatedAt.Before(first) {
+				first = j.CreatedAt
+			}
+			if j.Ran() {
+				running = append(running, span{j.StartedAt, j.CompletedAt})
+				queued = append(queued, span{j.CreatedAt, j.StartedAt})
+				if j.CompletedAt.After(last) {
+					last = j.CompletedAt
+					sawCompletion = true
+				}
+			} else {
+				// Never started: queued until the change's CI ended, which
+				// is resolved once last is known below.
+				queued = append(queued, span{j.CreatedAt, time.Time{}})
+			}
+		}
+	}
+	if first.IsZero() || !sawCompletion || !last.After(first) {
+		return s, false
+	}
+	for i := range queued {
+		if queued[i].end.IsZero() {
+			queued[i].end = last
+		}
+	}
+	run := union(running, first, last)
+	wait := union(queued, first, last)
+	s.wall = last.Sub(first).Minutes()
+	s.running = minutes(run)
+	s.blocked = minutes(wait) - minutes(intersect(wait, run))
+	if s.blocked < 0 {
+		s.blocked = 0
+	}
+	return s, true
+}
+
+// newChangeCI aggregates the per change samples into the reported split; nil
+// when fewer than minSamples changes carry the timestamps the split needs.
+func newChangeCI(samples []changeSample, minSamples int) *ChangeCI {
+	if minSamples <= 0 {
+		minSamples = DefaultMinSamples
+	}
+	if len(samples) < minSamples {
+		return nil
+	}
+	wall := make([]float64, len(samples))
+	blocked := make([]float64, len(samples))
+	running := make([]float64, len(samples))
+	share := make([]float64, len(samples))
+	for i, s := range samples {
+		wall[i], blocked[i], running[i] = s.wall, s.blocked, s.running
+		share[i] = s.blocked / s.wall
+	}
+	return &ChangeCI{
+		N:                 len(samples),
+		WallMinutesP50:    stats.Percentile(wall, 0.5),
+		WallMinutesP90:    stats.Percentile(wall, 0.9),
+		BlockedMinutesP50: stats.Percentile(blocked, 0.5),
+		BlockedMinutesP90: stats.Percentile(blocked, 0.9),
+		RunningMinutesP50: stats.Percentile(running, 0.5),
+		RunningMinutesP90: stats.Percentile(running, 0.9),
+		WaitingShare:      stats.Median(share),
+	}
+}
+
+// span is a half-open time span [start, end).
+type span struct{ start, end time.Time }
+
+// union merges overlapping spans, drops empty ones and clips the rest to
+// [lo, hi], so a clock skew that starts a job before it was created cannot
+// leak time outside the change's wall.
+func union(in []span, lo, hi time.Time) []span {
+	spans := make([]span, 0, len(in))
+	for _, s := range in {
+		if s.end.Before(s.start) {
+			s.end = s.start
+		}
+		if s.start.Before(lo) {
+			s.start = lo
+		}
+		if s.end.After(hi) {
+			s.end = hi
+		}
+		if s.end.After(s.start) {
+			spans = append(spans, s)
+		}
+	}
+	slices.SortFunc(spans, func(a, b span) int { return a.start.Compare(b.start) })
+	var out []span
+	for _, s := range spans {
+		if n := len(out); n > 0 && !s.start.After(out[n-1].end) {
+			if s.end.After(out[n-1].end) {
+				out[n-1].end = s.end
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// intersect returns the overlap of two merged, sorted span lists.
+func intersect(a, b []span) []span {
+	var out []span
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		lo, hi := a[i].start, a[i].end
+		if b[j].start.After(lo) {
+			lo = b[j].start
+		}
+		if b[j].end.Before(hi) {
+			hi = b[j].end
+		}
+		if hi.After(lo) {
+			out = append(out, span{lo, hi})
+		}
+		if a[i].end.Before(b[j].end) {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
+}
+
+func minutes(spans []span) float64 {
+	var total time.Duration
+	for _, s := range spans {
+		total += s.end.Sub(s.start)
+	}
+	return total.Minutes()
 }
 
 func round(r *Report) {
@@ -352,6 +605,9 @@ func round(r *Report) {
 		&r.QueueSeconds.P50, &r.QueueSeconds.P90, &r.QueueSeconds.Max,
 		&r.Merged.HeadsPerPRMean, &r.Merged.MinutesPerPR, &r.Merged.MinutesPerPRP50, &r.Merged.MinutesPerPRP90} {
 		f(p)
+	}
+	if r.ChangeCI != nil {
+		r.ChangeCI.round()
 	}
 	for _, p := range []*float64{&r.JobFailureRate, &r.JobCancelRate, &r.RunFailureRate, &r.RunCancelRate, &r.CancelledShare} {
 		*p = stats.Round(*p, rateDecimals)

@@ -109,6 +109,12 @@ type Panel struct {
 	QueueSeconds       *Dist  `json:"queue_seconds"`
 	QueueSecondsN      int    `json:"queue_seconds_n"`
 	QueueSecondsDefine string `json:"queue_seconds_defined_as"`
+	// ChangeCI is the per merged change split of CI time into waiting for a
+	// runner and running; absent until min_samples merged changes with full
+	// job timestamps are in the window. It is computed in the same refresh
+	// as the rest of the panel, so reading it costs no extra calls.
+	ChangeCI          *measure.ChangeCI `json:"change_ci,omitempty"`
+	ChangeCIDefinedAs string            `json:"change_ci_defined_as"`
 	// Capacity is the runner capacity detector status; absent when the detector is disabled.
 	Capacity *capacity.Status `json:"capacity,omitempty"`
 	// ReviewTime is reviewer wait and in review time per head; set when review evidence was read.
@@ -139,6 +145,8 @@ func Build(rep measure.Report, d diagnose.Diagnosis, issueURLs map[string]string
 		MinutesPerMergedAvg: rep.Merged.MinutesPerPR,
 		HeadsPerMergedPR:    rep.Merged.HeadsPerPRMean,
 		QueueSecondsDefine:  QueueDefinedAs,
+		ChangeCI:            rep.ChangeCI,
+		ChangeCIDefinedAs:   ChangeCIDefinedAs,
 		ciMinutesPerHead:    rep.MinutesPerHead, ciWallP50: rep.WallMinutesP50,
 		Sinks: []Sink{}, Recommendations: []Card{},
 	}

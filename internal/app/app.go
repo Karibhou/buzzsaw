@@ -39,6 +39,9 @@ type Source struct {
 	Until    string
 	Branch   string
 	MaxPages int
+	// MinSamples is the fewest merged changes behind the measure change CI
+	// split before that section is reported; zero uses the measure default.
+	MinSamples int
 	// JobBudget overrides the adapter job-fetch budget when non-nil.
 	JobBudget *int
 	CacheDir  string
@@ -252,7 +255,7 @@ func Measure(ctx context.Context, s Source, now time.Time) (measure.Report, erro
 	if err != nil {
 		return measure.Report{}, err
 	}
-	rep, err := measure.Compute(ctx, runs, ad)
+	rep, err := measure.Compute(ctx, runs, ad, measure.Options{MinSamples: s.MinSamples})
 	rep.Backend, rep.Repo, rep.Branch, rep.Since, rep.Until = ad.Name(), ad.Repo(), s.Branch, since, until
 	return rep, err
 }
@@ -320,7 +323,7 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	if err != nil {
 		return panel.Panel{}, err
 	}
-	rep, err := measure.Compute(ctx, runs, ad)
+	rep, err := measure.Compute(ctx, runs, ad, measure.Options{MinSamples: s.MinSamples})
 	if err != nil {
 		return panel.Panel{}, err
 	}

@@ -308,6 +308,11 @@ func sourceFrom(q url.Values) (app.Source, error) {
 	if s.MaxPages > maxPagesCap {
 		return s, fmt.Errorf("max_pages must be at most %d", maxPagesCap)
 	}
+	// min_samples gates the measure change CI split; diagnose and the panel
+	// read the same parameter into their own options for rule firing.
+	if s.MinSamples, err = intParam(q, "min_samples"); err != nil {
+		return s, err
+	}
 	return s, nil
 }
 

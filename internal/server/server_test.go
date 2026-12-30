@@ -30,7 +30,7 @@ func fakeBackend(t *testing.T) Backend {
 	fx := testutil.Fixture()
 	return Backend{
 		Measure: func(ctx context.Context, s app.Source) (measure.Report, error) {
-			rep, err := measure.Compute(ctx, fx.Runs, fx)
+			rep, err := measure.Compute(ctx, fx.Runs, fx, measure.Options{MinSamples: s.MinSamples})
 			rep.Repo = s.Repo
 			return rep, err
 		},
@@ -41,7 +41,7 @@ func fakeBackend(t *testing.T) Backend {
 			return diagnose.Diagnose(ctx, fx, fx.Runs, rep, o)
 		},
 		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
-			rep, _ := measure.Compute(ctx, fx.Runs, fx)
+			rep, _ := measure.Compute(ctx, fx.Runs, fx, measure.Options{MinSamples: 2})
 			rep.Repo = s.Repo
 			rep.Since, rep.Until = testutil.Epoch, testutil.Epoch.Add(2*time.Hour)
 			o.MinSamples = 2
@@ -63,9 +63,22 @@ func TestEndpoints(t *testing.T) {
 			if err := json.Unmarshal(b, &r); err != nil || r.Heads != 5 || r.Repo != "acme/widgets" {
 				t.Errorf("%v %+v", err, r)
 			}
+			if r.ChangeCI != nil {
+				t.Errorf("three changes below the default min_samples: change_ci = %+v, want null", r.ChangeCI)
+			}
+		}},
+		{"measure min_samples opens the split", "/v1/measure?repo=acme/widgets&min_samples=2", 200, func(t *testing.T, b []byte) {
+			var r measure.Report
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.ChangeCI == nil || r.ChangeCI.N != 3 {
+				t.Errorf("change_ci = %+v, want a split over the fixture's three merged PRs", r.ChangeCI)
+			}
 		}},
 		{"measure needs repo", "/v1/measure", 400, nil},
 		{"measure bad max_pages", "/v1/measure?repo=a/b&max_pages=x", 400, nil},
+		{"measure bad min_samples", "/v1/measure?repo=a/b&min_samples=x", 400, nil},
 		{"measure max_pages at cap", "/v1/measure?repo=acme/widgets&max_pages=100", 200, nil},
 		{"measure max_pages over cap", "/v1/measure?repo=a/b&max_pages=101", 400, nil},
 		{"diagnose max_pages over cap", "/v1/diagnose?repo=a/b&max_pages=1000000", 400, nil},
@@ -90,6 +103,9 @@ func TestEndpoints(t *testing.T) {
 			var p panel.Panel
 			if err := json.Unmarshal(b, &p); err != nil || p.Repo != "acme/widgets" || p.Pace.PeakPerHr != 86 || len(p.Recommendations) == 0 {
 				t.Errorf("%v %+v", err, p)
+			}
+			if p.ChangeCI == nil || p.ChangeCI.N != 3 || p.ChangeCIDefinedAs == "" {
+				t.Errorf("change_ci = %+v (defined_as %q), want a split over the fixture's three merged PRs", p.ChangeCI, p.ChangeCIDefinedAs)
 			}
 		}},
 		{"panel needs repo", "/v1/panel", 400, nil},

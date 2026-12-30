@@ -33,6 +33,12 @@ func (r Report) WriteTable(w io.Writer) {
 		row("heads per merged PR (mean)", "%.2f", r.Merged.HeadsPerPRMean)
 		row("runner minutes per MERGED PR (mean, p50, p90)", "%.0f, %.0f, %.0f", r.Merged.MinutesPerPR, r.Merged.MinutesPerPRP50, r.Merged.MinutesPerPRP90)
 	}
+	if c := r.ChangeCI; c != nil {
+		row("change CI wall minutes (p50, p90)", "%.1f, %.1f", c.WallMinutesP50, c.WallMinutesP90)
+		row("change CI blocked waiting minutes (p50, p90)", "%.1f, %.1f", c.BlockedMinutesP50, c.BlockedMinutesP90)
+		row("change CI running minutes (p50, p90)", "%.1f, %.1f", c.RunningMinutesP50, c.RunningMinutesP90)
+		row("change CI waiting share (median)", "%.1f%% (n=%d)", c.WaitingShare*100, c.N)
+	}
 	tw.Flush()
 	fmt.Fprintln(w, "\nTop workflows by minutes per head:")
 	writeSinks(w, r.Workflows, false)

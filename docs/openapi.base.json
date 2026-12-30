@@ -16,7 +16,8 @@
           {"$ref": "#/components/parameters/since"},
           {"$ref": "#/components/parameters/until"},
           {"$ref": "#/components/parameters/branch"},
-          {"$ref": "#/components/parameters/max_pages"}
+          {"$ref": "#/components/parameters/max_pages"},
+          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}, "description": "Minimum merged changes with full job timestamps before change_ci is reported"}
         ],
         "responses": {
           "200": {"description": "Measurement report", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MeasureReport"}}}},
@@ -36,7 +37,7 @@
           {"$ref": "#/components/parameters/branch"},
           {"$ref": "#/components/parameters/max_pages"},
           {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200, "maximum": 400}, "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit"},
-          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}},
+          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}, "description": "Minimum observations behind a diagnose rule before it fires"},
           {"name": "cache_cap_gb", "in": "query", "schema": {"type": "number", "default": 10}, "description": "Included Actions cache per repository in GB."},
           {"name": "cache_overage_usd", "in": "query", "schema": {"type": "number", "default": 0.07}, "description": "Paid cache price in USD per GB-month above the cap."},
           {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["json", "issues"], "default": "json"}, "description": "issues returns rendered issue titles and bodies; nothing is created."}
@@ -60,7 +61,7 @@
           {"$ref": "#/components/parameters/branch"},
           {"$ref": "#/components/parameters/max_pages"},
           {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200, "maximum": 400}, "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit"},
-          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}}
+          {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}, "description": "One parameter, two effects: the minimum merged changes with full job timestamps before change_ci is reported, and the minimum observations before each diagnose rule fires. They cannot be set independently; lowering min_samples to surface change_ci on a small repository also lowers every rule's firing threshold."}
         ],
         "responses": {
           "200": {"description": "Panel document", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Panel"}}}},
@@ -231,9 +232,24 @@
           "job_failure_rate": {"type": "number"}, "job_cancel_rate": {"type": "number"}, "run_failure_rate": {"type": "number"}, "run_cancel_rate": {"type": "number"},
           "cancelled_minutes_share": {"type": "number"},
           "merged_prs": {"type": "object", "properties": {"count": {"type": "integer"}, "heads_per_pr_mean": {"type": "number"}, "minutes_per_pr_mean": {"type": "number"}, "minutes_per_pr_p50": {"type": "number"}, "minutes_per_pr_p90": {"type": "number"}}},
+          "change_ci": {"$ref": "#/components/schemas/ChangeCI"},
           "workflow_sinks": {"type": "array", "items": {"$ref": "#/components/schemas/Sink"}},
           "job_sinks": {"type": "array", "items": {"$ref": "#/components/schemas/Sink"}},
           "minutes_basis": {"$ref": "#/components/schemas/MinutesBasis"}
+        }
+      },
+      "ChangeCI": {
+        "type": "object",
+        "description": "Per merged change split of CI time into waiting for a runner and running, measured from job timestamps on the head that merged, across every attempt on that head. Wall time runs from the change's first job queued to its last job completed; blocked waiting is the part of it during which at least one job was queued and none was running; running is the part during which at least one job was running. The two need not sum to the wall: time between attempts, with nothing queued and nothing running, is neither. The change_ci key is omitted, never null, when no PR source resolved the merged set or fewer than min_samples changes carry full job timestamps; changes whose jobs lack a timestamp the adapter could not supply are not counted, so n can be below the merged PR count.",
+        "properties": {
+          "n": {"type": "integer", "description": "Merged changes the figures are based on."},
+          "wall_minutes_p50": {"type": "number"},
+          "wall_minutes_p90": {"type": "number"},
+          "blocked_waiting_minutes_p50": {"type": "number"},
+          "blocked_waiting_minutes_p90": {"type": "number"},
+          "running_minutes_p50": {"type": "number"},
+          "running_minutes_p90": {"type": "number"},
+          "waiting_share": {"type": "number", "description": "Median over changes of blocked waiting as a share of that change's wall time."}
         }
       },
       "MinutesBasis": {
@@ -439,6 +455,8 @@
           "queue_seconds": {"type": ["object", "null"], "properties": {"p50": {"type": "number"}, "p90": {"type": "number"}}, "description": "Runner queue wait (job created_at to started_at, measured), including the wait so far of jobs still queued when the live queue was read. Null when there are no samples (quick phase without a live queue read), never 0."},
           "queue_seconds_n": {"type": "integer", "description": "Jobs behind queue_seconds."},
           "queue_seconds_defined_as": {"type": "string"},
+          "change_ci": {"$ref": "#/components/schemas/ChangeCI"},
+          "change_ci_defined_as": {"type": "string", "description": "States what change_ci measures; computed in the same panel refresh, so reading it costs no extra API calls."},
           "capacity": {"$ref": "#/components/schemas/Capacity"},
           "review_time": {"$ref": "#/components/schemas/ReviewTime"},
           "history": {"$ref": "#/components/schemas/History"},

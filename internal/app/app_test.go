@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/loop"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 type fakeAPI struct {
@@ -67,5 +69,36 @@ func TestRescuedFromLedger(t *testing.T) {
 	}
 	if n, _ := rescued(s, prs); n == nil || *n != 1 {
 		t.Errorf("want 1 merged rescued PR (deduped, unmerged ignored), got %v", n)
+	}
+}
+
+// TestMeasureChangeCISplitThreading covers the min-samples knob on Source:
+// the same window reports the per change split only once the knob drops to
+// the changes the fixture merged, both for measure and for the panel.
+func TestMeasureChangeCISplitThreading(t *testing.T) {
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	def, err := Measure(context.Background(), Source{Repo: "acme/widgets", Adapter: testutil.Fixture(), NoCache: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.ChangeCI != nil {
+		t.Errorf("default minimum: change_ci = %+v, want null below five changes", def.ChangeCI)
+	}
+	rep, err := Measure(context.Background(), Source{Repo: "acme/widgets", Adapter: testutil.Fixture(), NoCache: true, MinSamples: 2}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ChangeCI == nil || rep.ChangeCI.N != 3 {
+		t.Fatalf("min_samples 2: change_ci = %+v, want a split over three merged PRs", rep.ChangeCI)
+	}
+	pn, err := Panel(context.Background(), Source{Repo: "acme/widgets", Adapter: testutil.Fixture(), NoCache: true, MinSamples: 2}, now, diagnose.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pn.ChangeCI == nil {
+		t.Fatal("panel change_ci is null, want the same split as measure")
+	}
+	if pn.ChangeCI.N != rep.ChangeCI.N || pn.ChangeCIDefinedAs == "" {
+		t.Errorf("panel change_ci = %+v (defined_as %q), want the measure split (n=%d)", pn.ChangeCI, pn.ChangeCIDefinedAs, rep.ChangeCI.N)
 	}
 }

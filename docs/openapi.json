@@ -406,6 +406,38 @@
         },
         "type": "object"
       },
+      "ChangeCI": {
+        "description": "Per merged change split of CI time into waiting for a runner and running, measured from job timestamps on the head that merged, across every attempt on that head. Wall time runs from the change's first job queued to its last job completed; blocked waiting is the part of it during which at least one job was queued and none was running; running is the part during which at least one job was running. The two need not sum to the wall: time between attempts, with nothing queued and nothing running, is neither. The change_ci key is omitted, never null, when no PR source resolved the merged set or fewer than min_samples changes carry full job timestamps; changes whose jobs lack a timestamp the adapter could not supply are not counted, so n can be below the merged PR count.",
+        "properties": {
+          "blocked_waiting_minutes_p50": {
+            "type": "number"
+          },
+          "blocked_waiting_minutes_p90": {
+            "type": "number"
+          },
+          "n": {
+            "description": "Merged changes the figures are based on.",
+            "type": "integer"
+          },
+          "running_minutes_p50": {
+            "type": "number"
+          },
+          "running_minutes_p90": {
+            "type": "number"
+          },
+          "waiting_share": {
+            "description": "Median over changes of blocked waiting as a share of that change's wall time.",
+            "type": "number"
+          },
+          "wall_minutes_p50": {
+            "type": "number"
+          },
+          "wall_minutes_p90": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "Concurrency": {
         "description": "Measured hosted versus self-hosted split of job history, by runs-on labels. Self-hosted minutes are never counted as hosted. With job_cap set, compares the measured hosted peak of concurrent jobs against the plan's job-count cap, which limits jobs at once rather than runner minutes.",
         "properties": {
@@ -905,6 +937,9 @@
           "cancelled_minutes_share": {
             "type": "number"
           },
+          "change_ci": {
+            "$ref": "#/components/schemas/ChangeCI"
+          },
           "heads": {
             "type": "integer"
           },
@@ -1152,6 +1187,13 @@
           },
           "capacity": {
             "$ref": "#/components/schemas/Capacity"
+          },
+          "change_ci": {
+            "$ref": "#/components/schemas/ChangeCI"
+          },
+          "change_ci_defined_as": {
+            "description": "States what change_ci measures; computed in the same panel refresh, so reading it costs no extra API calls.",
+            "type": "string"
           },
           "computed_at": {
             "format": "date-time",
@@ -2112,6 +2154,7 @@
             }
           },
           {
+            "description": "Minimum observations behind a diagnose rule before it fires",
             "in": "query",
             "name": "min_samples",
             "schema": {
@@ -2253,6 +2296,15 @@
           },
           {
             "$ref": "#/components/parameters/max_pages"
+          },
+          {
+            "description": "Minimum merged changes with full job timestamps before change_ci is reported",
+            "in": "query",
+            "name": "min_samples",
+            "schema": {
+              "default": 5,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -2307,6 +2359,7 @@
             }
           },
           {
+            "description": "One parameter, two effects: the minimum merged changes with full job timestamps before change_ci is reported, and the minimum observations before each diagnose rule fires. They cannot be set independently; lowering min_samples to surface change_ci on a small repository also lowers every rule's firing threshold.",
             "in": "query",
             "name": "min_samples",
             "schema": {

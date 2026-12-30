@@ -1,0 +1,18 @@
+{
+  "runs": [
+    {
+      "id": 1,
+      "workflow": "tests",
+      "conclusion": "success",
+      "head_sha": "h1",
+      "attempt": 1,
+      "created_at": "2026-12-01T00:00:00Z",
+      "prs": [{"number": 1, "base_ref": "main"}],
+      "jobs": [
+        {"name": "unit (1)", "conclusion": "success", "created_at": "2026-12-01T00:00:00Z", "started_at": "2026-12-01T00:10:00Z", "completed_at": "2026-12-01T00:40:00Z"},
+        {"name": "unit (2)", "conclusion": "success", "created_at": "2026-12-01T00:05:00Z", "started_at": "2026-12-01T00:12:00Z", "completed_at": "2026-12-01T00:30:00Z"}
+      ]
+    }
+  ],
+  "merged": [1]
+}

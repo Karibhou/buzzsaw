@@ -48,6 +48,62 @@ differently sized shard groups (dashboard and rest), so the imbalance finding is
 partly structural; treat it as a prompt to look, not a verdict. No docs-only
 recommendation fired in this window.
 
+## Per change CI time: waiting for a runner versus running
+
+`queue seconds` answers one job's question: how long did that job wait? A
+dashboard needs the change's question answered instead: of the time a change
+spends in CI, how much was waiting for a runner and how much was work? The
+two cannot be derived from each other, because a change's jobs wait and run
+in parallel and in several attempts; subtracting a per job median from a
+per change total is a guess. `measure` therefore reports the split directly
+(`change_ci` in `--json`, the `change CI ...` rows in the table):
+
+- A change is a merged PR. Its CI time is measured on the head that merged
+  (with a merge queue, the group head; heads pushed earlier were superseded),
+  across every attempt on that head, so a rerun triggered by a first attempt
+  that failed for lack of a runner shows that wait.
+- Wall time runs from the change's first job queued to its last job
+  completed. Of that, blocked waiting is the part during which at least one
+  job was queued and none was running, and running is the part during which
+  at least one job was running. The two need not sum to the wall: between
+  attempts, with nothing queued and nothing running, time is neither.
+- Every figure is measured from job timestamps (created, started,
+  completed), never estimated. Skipped jobs are not required jobs: they
+  never wait for a runner. Where the adapter could not supply a timestamp
+  (a run timed at run level because the job fetch budget ran out), that
+  change is not counted, so `n` can sit below the merged PR count, and with
+  fewer changes than `--min-samples` (default 5, `min_samples` on the
+  endpoints) the whole section is left out of the document rather than
+  reported as a number built on a smaller sample.
+
+On `/v1/panel`, `min_samples` is one parameter with two effects: it gates
+`change_ci` as above, and it is also the minimum observations before each
+diagnose rule fires (on `/v1/diagnose` it is only the rule threshold). The
+two cannot be set independently, so a dashboard lowering `min_samples` to
+surface `change_ci` on a small repository also lowers every rule's firing
+threshold; check the panel's recommendation cards for rules that started
+firing on the smaller sample.
+
+Worked example, one change, two jobs on one head:
+
+```
+job A   queued 10:00, started 10:10, completed 10:40
+job B   queued 10:05, started 10:40, completed 10:50
+```
+
+Wall time is 10:00 to 10:50, 50 minutes. Running is the union of the two
+runs, [10:10, 10:50], 40 minutes. Blocked waiting is the part of the wall
+with a job queued and nothing running: [10:00, 10:10], 10 minutes (from
+10:10 to 10:40 job B is queued but job A is running, so the change is not
+blocked waiting for a runner). The waiting share is 10 of 50, 20 percent.
+An operator reading waiting dominate adds runners; reading running dominate
+speeds up the pipeline.
+
+The same section is served on `/v1/panel` as `change_ci` (with
+`change_ci_defined_as` stating the definition), computed in the same refresh
+as the rest of the panel, so a dashboard reading it costs no extra API
+calls.
+
 `buzzsaw diagnose --format issues` renders each recommendation as an issue (title,
 body, `buzzsaw` label, hidden id marker) without creating anything.
 
@@ -101,7 +157,8 @@ backend is configured, see `docs/loop.md`). Both are memoised for
 
 The panel endpoint returns one document: merges per hour
 against the 250k pace line (28.5 avg, 86 peak), minutes and heads per merged PR,
-queue p50 and p90, the top five minute sinks per head, and recommendation cards.
+queue p50 and p90, the per change CI wait/run split (`change_ci`), the top five
+minute sinks per head, and recommendation cards.
 A card has `issue_url` when a `buzzsaw` labeled issue with the matching hidden id
 marker exists (read only, best effort). The authoritative endpoint spec is
 `docs/openapi.json` and the recommendation schema is

@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/measure"
 )
 
 func runMeasure(args []string, stdout, stderr io.Writer) int {
@@ -13,6 +14,7 @@ func runMeasure(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var src app.Source
 	sourceFlags(fs, &src)
+	fs.IntVar(&src.MinSamples, "min-samples", measure.DefaultMinSamples, "minimum merged changes with full job timestamps before the per change CI wait/run split is reported")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
