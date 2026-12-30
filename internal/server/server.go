@@ -57,9 +57,18 @@ type Backend struct {
 	Loop     func(ctx context.Context, q UnstickQuery) (loop.Report, error)
 }
 
-// LiveBackend uses the real GitHub adapter. cacheDir may be empty.
-func LiveBackend(cacheDir string, noCache bool) Backend {
-	with := func(s app.Source) app.Source { s.CacheDir, s.NoCache = cacheDir, noCache; return s }
+// LiveBackend uses the real adapters selected by base: the backend
+// (github-actions or tekton), its PR source and the cache location come from
+// serve's configuration, while each request supplies the repository and
+// window through the query. base.CacheDir may be empty. Unstick and loop
+// still read the GitHub forge (docs/forges.md).
+func LiveBackend(base app.Source) Backend {
+	with := func(s app.Source) app.Source {
+		s.Backend, s.Kubeconfig, s.Namespace = base.Backend, base.Kubeconfig, base.Namespace
+		s.PRSource, s.ForgeURL, s.TokenEnv = base.PRSource, base.ForgeURL, base.TokenEnv
+		s.CacheDir, s.NoCache = base.CacheDir, base.NoCache
+		return s
+	}
 	return Backend{
 		Measure: func(ctx context.Context, s app.Source) (measure.Report, error) {
 			return app.Measure(ctx, with(s), time.Now().UTC())
@@ -70,8 +79,8 @@ func LiveBackend(cacheDir string, noCache bool) Backend {
 		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
 			return app.Panel(ctx, with(s), time.Now().UTC(), o)
 		},
-		Unstick: liveUnstick(cacheDir, noCache),
-		Loop:    liveLoop(cacheDir, noCache),
+		Unstick: liveUnstick(base.CacheDir, base.NoCache),
+		Loop:    liveLoop(base.CacheDir, base.NoCache),
 	}
 }
 

@@ -353,6 +353,9 @@ func cacheSurface(key string) string {
 		return "run"
 	case strings.HasPrefix(key, "unstick/checks/"):
 		return "unstick_checks"
+	case strings.HasPrefix(key, "forgepr/"):
+		// The forge PR source (internal/forgeprs) shares this cache.
+		return "forgepr"
 	}
 	return "other"
 }

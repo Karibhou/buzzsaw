@@ -27,16 +27,20 @@ Release what is on `main` and keep the deploy manifests on a build that a
 release describes. The procedure is in [`docs/release.md`](docs/release.md).
 This does not wait on the Hive steps above.
 
-## Next: finishing the Tekton adapter
+## Next: the Tekton adapter is complete
 
 The Tekton `ci.Adapter` for `measure` and `diagnose` has landed
 ([#435](https://github.com/hivecommons/buzzsaw/issues/435),
 [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md)):
 `--adapter tekton` reads PipelineRuns and TaskRuns through a kubeconfig.
-What remains before it carries the whole cost picture: a PR source for
-forges other than GitHub (merged PRs and changed files come from the
-GitHub adapter today), and `serve` on Tekton. Both are tracked in
-[#481](https://github.com/hivecommons/buzzsaw/issues/481).
+What closed the remaining gaps
+([#481](https://github.com/hivecommons/buzzsaw/issues/481)): PR state now
+comes from the forge that hosts the repository, so a Tekton deployment on
+Forgejo or Gitea (`--pr-source forgejo|gitea`) reports merged PRs and
+changed files without a GitHub token, and `serve` takes the same backend
+flags, so the HTTP endpoints serve a Tekton source. Run and job numbers,
+merged PRs and the panel all work off Tekton now; what is still GitHub only
+on a Tekton source is `unstick` and `loop` (see Later).
 
 ## Later
 
@@ -46,6 +50,8 @@ No order between these, and none has a release target.
   re-measure the saving after merge. Both are described in
   [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
 - `unstick` and `loop` on Forgejo, Gitea and GitLab, which have the queue only.
+- A PR source on GitLab (Forgejo and Gitea ship one; GitLab's merge request
+  API is a separate shape).
 - A queue adapter for a plain git remote, see
   [`docs/design-merge-queue.md`](docs/design-merge-queue.md).
 - Evidence for the 1M and 5M tiers with real CI. Today they rest on testbed runs

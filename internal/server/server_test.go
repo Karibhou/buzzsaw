@@ -131,22 +131,19 @@ func TestEndpoints(t *testing.T) {
 func TestRepoEndpointsRejectInvalidRepo(t *testing.T) {
 	// A zero-value backend makes any accidental dispatch fail the test.
 	h := New(Backend{})
-	tests := []struct {
-		name string
-		repo string
-	}{
-		{"missing", ""},
-		{"missing owner", "/widgets"},
-		{"missing name", "acme/"},
-		{"extra segment", "acme/widgets/archive"},
-		{"punctuation", "acme/widgets:preview"},
-		{"double dot", "acme/widgets..preview"},
-		{"single dot", "acme/."},
+	tests := map[string]string{
+		"missing":       "",
+		"missing owner": "/widgets",
+		"missing name":  "acme/",
+		"extra segment": "acme/widgets/archive",
+		"punctuation":   "acme/widgets:preview",
+		"double dot":    "acme/widgets..preview",
+		"single dot":    "acme/.",
 	}
 	for _, endpoint := range []string{"/v1/measure", "/v1/diagnose", "/v1/panel", "/v1/unstick"} {
-		for _, tc := range tests {
-			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
-				target := endpoint + "?repo=" + url.QueryEscape(tc.repo)
+		for name, repo := range tests {
+			t.Run(endpoint+"/"+name, func(t *testing.T) {
+				target := endpoint + "?repo=" + url.QueryEscape(repo)
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 				if rec.Code != http.StatusBadRequest {

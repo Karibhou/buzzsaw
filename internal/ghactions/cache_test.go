@@ -108,6 +108,7 @@ func TestDirCacheCountsHitsAndMissesBySurface(t *testing.T) {
 		{"files/o/r/45", "files"},
 		{"run/o/r/123", "run"},
 		{"unstick/checks/o/r/deadbeef", "unstick_checks"},
+		{"forgepr/host/o/r/pr/45", "forgepr"},
 		{"somewhere/else", "other"},
 	}
 	for _, tt := range tests {

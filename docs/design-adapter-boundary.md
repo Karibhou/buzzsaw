@@ -60,11 +60,25 @@ started on a `buzzsaw/queue/**` branch reads as a `merge_group` event with every
 PR of the batch.
 
 PR state is not carried by Tekton custom resources, so `PullRequest` and
-`PullRequestFiles` are delegated to the forge that hosts the repository:
-`internal/app` wires the GitHub adapter in as that delegate (it needs `GH_TOKEN`,
-like the GitHub Actions backend). A Tekton deployment whose forge is not GitHub
-needs a PR source on that forge before `measure` and `diagnose` can report
-merged PRs; run and job numbers work without one.
+`PullRequestFiles` are delegated to the forge that hosts the repository. The
+delegate is selectable with `--pr-source` (default `github`, which wires the
+GitHub adapter in and needs `GH_TOKEN`, like the GitHub Actions backend).
+`forgejo` and `gitea` name the Forgejo and Gitea v1 REST API
+(`internal/forgeprs`, `--api-url https://host/api/v1`, token from
+`FORGEJO_TOKEN` or `GITEA_TOKEN`): with those, `GH_TOKEN` is not required at
+all, and a closed PR's state and its file list are cached on disk the way the
+GitHub adapter caches them. GitLab is not a PR source yet. The panel's
+GitHub-only enrichment (issue links, queue landing comments) is skipped for a
+non-GitHub PR source instead of failing against a forge that does not host
+the repository.
+
+`serve` takes the same flags (`--adapter`, `--kubeconfig`, `--namespace`,
+`--pr-source`, `--api-url`, `--token-env`), so the HTTP endpoints serve a
+Tekton source with its PR source through the same `internal/app` path the
+CLI uses; the backend is configured at startup, not per request, and an
+unknown name or a non-GitHub PR source without its API root refuses to start.
+`/v1/unstick` and `/v1/loop` still read the GitHub forge (see
+`docs/forges.md`).
 
 ## Recommendations and the filing interfaces
 

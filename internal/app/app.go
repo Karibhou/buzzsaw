@@ -14,9 +14,11 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/forgeprs"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
@@ -47,6 +49,18 @@ type Source struct {
 	// Namespace lists Tekton resources in this namespace for the tekton
 	// backend; empty uses the kubeconfig context's namespace, else "default".
 	Namespace string
+	// PRSource names the forge that serves PR state (merged state, changed
+	// files) for the tekton backend: "github" (default), "forgejo" or
+	// "gitea". The github-actions backend ignores it, and so does a tekton
+	// source whose repository is on GitHub. A forge other than GitHub needs
+	// no GH_TOKEN.
+	PRSource string
+	// ForgeURL is the API root of a non-GitHub PR source, for example
+	// https://host/api/v1; empty reads BUZZSAW_FORGE_URL.
+	ForgeURL string
+	// TokenEnv names the environment variable holding the PR source token;
+	// empty uses the forge's default (FORGEJO_TOKEN, GITEA_TOKEN).
+	TokenEnv string
 	// Adapter overrides adapter construction; used by tests.
 	Adapter ci.Adapter
 	// Review overrides the review source for the panel; by default a hive gate
@@ -100,6 +114,59 @@ func DefaultCacheDir() string {
 	return ".buzzsaw-cache"
 }
 
+// PR source names accepted by Source.PRSource; the non-GitHub ones are the
+// merge queue's forge names, because a repository's PR source and queue
+// forge are the same host.
+const (
+	prSourceGitHub  = "github"
+	prSourceForgejo = forges.Forgejo
+	prSourceGitea   = forges.Gitea
+)
+
+// ValidateBackend checks the backend and PR source selection without
+// building anything: an unknown name, or a non-GitHub PR source without its
+// API base URL, fails here rather than on the first request, so serve can
+// refuse to start on a misconfiguration.
+func (s Source) ValidateBackend() error {
+	switch s.Backend {
+	case "", "github-actions", "tekton":
+	default:
+		return fmt.Errorf("unsupported backend %q (supported: github-actions, tekton)", s.Backend)
+	}
+	if s.Backend != "tekton" {
+		return nil
+	}
+	switch strings.ToLower(s.PRSource) {
+	case "", prSourceGitHub:
+		return nil
+	case prSourceForgejo, prSourceGitea:
+		if s.forgeURL() == "" {
+			return fmt.Errorf("%s PR source needs an API base URL (--api-url or %s), for example https://host/api/v1", strings.ToLower(s.PRSource), forges.URLEnv)
+		}
+		return nil
+	}
+	return fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+}
+
+// forgeURL is the explicit API root of a non-GitHub PR source, else the
+// environment fallback every forge shares.
+func (s Source) forgeURL() string {
+	if s.ForgeURL != "" {
+		return s.ForgeURL
+	}
+	return os.Getenv(forges.URLEnv)
+}
+
+// forgeToken is the token of a non-GitHub PR source, read from TokenEnv or
+// the forge's default variable.
+func (s Source) forgeToken() string {
+	env := s.TokenEnv
+	if env == "" {
+		env = forges.DefaultTokenEnv(strings.ToLower(s.PRSource))
+	}
+	return os.Getenv(env)
+}
+
 // NewAdapter builds the adapter for the source.
 func (s Source) NewAdapter() (ci.Adapter, error) {
 	if s.Adapter != nil {
@@ -108,13 +175,7 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 	if strings.Count(s.Repo, "/") != 1 || strings.HasPrefix(s.Repo, "/") || strings.HasSuffix(s.Repo, "/") {
 		return nil, fmt.Errorf("--repo must be OWNER/REPO, got %q", s.Repo)
 	}
-	switch s.Backend {
-	case "", "github-actions", "tekton":
-	default:
-		return nil, fmt.Errorf("unsupported backend %q (supported: github-actions, tekton)", s.Backend)
-	}
-	tok, err := ghactions.Token()
-	if err != nil {
+	if err := s.ValidateBackend(); err != nil {
 		return nil, err
 	}
 	var cache ghactions.Cache = ghactions.NopCache{}
@@ -125,13 +186,59 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 		}
 		cache = ghactions.DirCache{Dir: dir}
 	}
-	gh := ghactions.New(s.Repo, ghactions.NewClient(tok), cache)
 	if s.Backend != "tekton" {
-		return gh, nil
+		tok, err := ghactions.Token()
+		if err != nil {
+			return nil, err
+		}
+		return ghactions.New(s.Repo, ghactions.NewClient(tok), cache), nil
 	}
-	// Tekton holds run state only; the forge still owns PR state (merged
-	// state, changed files), so the GitHub adapter serves those calls.
-	return tekton.New(s.Repo, tekton.Options{Kubeconfig: s.Kubeconfig, Namespace: s.Namespace, PRs: gh})
+	// Tekton holds run state only; the forge that hosts the repository owns
+	// PR state (merged state, changed files), so a PR source serves those
+	// calls. GitHub is the default; a deployment whose forge is Forgejo or
+	// Gitea names it with --pr-source and needs no GitHub token.
+	prs, err := s.prSource(cache)
+	if err != nil {
+		return nil, err
+	}
+	return tekton.New(s.Repo, tekton.Options{Kubeconfig: s.Kubeconfig, Namespace: s.Namespace, PRs: prs})
+}
+
+// prSource builds the PR-state delegate for the tekton backend.
+func (s Source) prSource(cache ghactions.Cache) (tekton.PRSource, error) {
+	switch strings.ToLower(s.PRSource) {
+	case "", prSourceGitHub:
+		tok, err := ghactions.Token()
+		if err != nil {
+			return nil, err
+		}
+		return ghactions.New(s.Repo, ghactions.NewClient(tok), cache), nil
+	case prSourceForgejo, prSourceGitea:
+		return forgeprs.New(forgeprs.Config{
+			Kind:    strings.ToLower(s.PRSource),
+			BaseURL: s.forgeURL(),
+			Token:   s.forgeToken(),
+			Repo:    s.Repo,
+			Cache:   cache,
+		})
+	}
+	return nil, fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+}
+
+// githubBacked reports whether PR state comes from GitHub: the
+// github-actions backend, or the tekton backend with the default GitHub PR
+// source. The panel's best-effort enrichment (issue links, queue landing
+// comments) reads the GitHub API, so it runs only for a GitHub-backed
+// source.
+func (s Source) githubBacked() bool {
+	if s.Backend != "tekton" {
+		return true
+	}
+	switch strings.ToLower(s.PRSource) {
+	case "", prSourceGitHub:
+		return true
+	}
+	return false
 }
 
 // Fetch lists runs for the source window.
@@ -214,7 +321,9 @@ func IssueLinks(ctx context.Context, api ghactions.API, repo string) (map[string
 // Panel fetches runs once and builds the dashboard panel document. The
 // enrichment lookups (issue links, merged PRs, queue merges, merge count) are
 // best effort: a failure leaves the panel without that data and is counted
-// and logged (noteEnrichError) rather than failing the refresh.
+// and logged (noteEnrichError) rather than failing the refresh. The lookups
+// that read the GitHub API (issue links, queue merges) run only when the
+// source is GitHub-backed (see githubBacked).
 func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) (panel.Panel, error) {
 	ad, runs, since, until, err := s.Fetch(ctx, now)
 	if err != nil {
@@ -230,7 +339,7 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		return panel.Panel{}, err
 	}
 	var links map[string]string
-	if s.Adapter == nil {
+	if s.Adapter == nil && s.githubBacked() {
 		if tok, terr := ghactions.Token(); terr == nil {
 			links = s.enrichLinks(ctx, ghactions.NewClient(tok))
 		}
@@ -249,7 +358,7 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 		} else {
 			mergedList = prs
 			var queue map[int]bool
-			if s.Adapter == nil {
+			if s.Adapter == nil && s.githubBacked() {
 				if tok, terr := ghactions.Token(); terr == nil {
 					queue = s.enrichQueue(ctx, ghactions.NewClient(tok), since)
 				}

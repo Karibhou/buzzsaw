@@ -1177,7 +1177,7 @@
             "type": "integer"
           },
           "merged_prs_seen": {
-            "description": "Merged PRs the GitHub API reports in the window.",
+            "description": "Merged PRs the API reports in the window.",
             "type": "integer"
           },
           "merges_per_hr": {

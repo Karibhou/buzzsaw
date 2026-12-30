@@ -1,7 +1,10 @@
 # Using Buzzsaw with Hive
 
-Buzzsaw reads GitHub only (read-only token scope is enough). Validation run
-against `hivecommons/hive`, base branch `v6`, a 24 hour window:
+Buzzsaw reads GitHub (read-only token scope is enough); on the `tekton`
+adapter, `measure`, `diagnose` and `serve` can take their PR state from a
+Forgejo or Gitea source instead (`--pr-source`, see `docs/forges.md`).
+The validation run below used the GitHub backend, against
+`hivecommons/hive`, base branch `v6`, a 24 hour window:
 
 ```
 export GH_TOKEN=$(gh auth token)
