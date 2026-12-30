@@ -35,7 +35,7 @@
           {"$ref": "#/components/parameters/until"},
           {"$ref": "#/components/parameters/branch"},
           {"$ref": "#/components/parameters/max_pages"},
-          {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200}, "description": "Last N merged PRs used for the replay safety check."},
+          {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200, "maximum": 400}, "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit"},
           {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}},
           {"name": "cache_cap_gb", "in": "query", "schema": {"type": "number", "default": 10}, "description": "Included Actions cache per repository in GB."},
           {"name": "cache_overage_usd", "in": "query", "schema": {"type": "number", "default": 0.07}, "description": "Paid cache price in USD per GB-month above the cap."},
@@ -59,7 +59,7 @@
           {"$ref": "#/components/parameters/until"},
           {"$ref": "#/components/parameters/branch"},
           {"$ref": "#/components/parameters/max_pages"},
-          {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200}},
+          {"name": "replay_prs", "in": "query", "schema": {"type": "integer", "default": 200, "maximum": 400}, "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit"},
           {"name": "min_samples", "in": "query", "schema": {"type": "integer", "default": 5}}
         ],
         "responses": {

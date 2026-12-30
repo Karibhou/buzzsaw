@@ -70,6 +70,11 @@ func TestEndpoints(t *testing.T) {
 		{"measure max_pages over cap", "/v1/measure?repo=a/b&max_pages=101", 400, nil},
 		{"diagnose max_pages over cap", "/v1/diagnose?repo=a/b&max_pages=1000000", 400, nil},
 		{"panel max_pages over cap", "/v1/panel?repo=a/b&max_pages=101", 400, nil},
+		{"diagnose bad replay_prs", "/v1/diagnose?repo=a/b&replay_prs=x", 400, nil},
+		{"diagnose replay_prs at cap", "/v1/diagnose?repo=acme/widgets&replay_prs=400", 200, nil},
+		{"diagnose replay_prs over cap", "/v1/diagnose?repo=a/b&replay_prs=401", 400, nil},
+		{"panel replay_prs at cap", "/v1/panel?repo=acme/widgets&replay_prs=400", 200, nil},
+		{"panel replay_prs over cap", "/v1/panel?repo=a/b&replay_prs=1000000", 400, nil},
 		{"diagnose ok", "/v1/diagnose?repo=acme/widgets", 200, func(t *testing.T, b []byte) {
 			var d diagnose.Diagnosis
 			if err := json.Unmarshal(b, &d); err != nil || len(d.Recommendations) == 0 {

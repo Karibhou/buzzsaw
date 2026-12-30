@@ -33,6 +33,12 @@ const (
 	// token, so an unbounded value lets one request pin the request timeout
 	// and drain the shared rate limit. Twice the adapter default of 50.
 	maxPagesCap = 100
+	// replayPRsCap bounds the client-controlled replay_prs parameter the
+	// same way: every replayed PR costs one PullRequestFiles call on the
+	// server token, so an unbounded value lets one request pin the request
+	// timeout and drain the shared rate limit. Twice the diagnose default
+	// of 200.
+	replayPRsCap = 400
 )
 
 // drainTimeout is the budget in-flight requests get to finish once Serve
@@ -158,7 +164,7 @@ func New(b Backend, opts ...Option) http.Handler {
 			return
 		}
 		var opts diagnose.Options
-		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+		if opts.ReplayPRs, err = replayPRsParam(q); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
@@ -192,7 +198,7 @@ func New(b Backend, opts ...Option) http.Handler {
 			return
 		}
 		var opts diagnose.Options
-		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+		if opts.ReplayPRs, err = replayPRsParam(q); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
@@ -295,6 +301,19 @@ func sourceFrom(q url.Values) (app.Source, error) {
 		return s, fmt.Errorf("max_pages must be at most %d", maxPagesCap)
 	}
 	return s, nil
+}
+
+// replayPRsParam reads the replay_prs query parameter of the diagnose and
+// panel routes, bounding it the way sourceFrom bounds max_pages.
+func replayPRsParam(q url.Values) (int, error) {
+	n, err := intParam(q, "replay_prs")
+	if err != nil {
+		return 0, err
+	}
+	if n > replayPRsCap {
+		return 0, fmt.Errorf("replay_prs must be at most %d", replayPRsCap)
+	}
+	return n, nil
 }
 
 func validateRepo(repo string) error {

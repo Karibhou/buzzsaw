@@ -2102,11 +2102,12 @@
             "$ref": "#/components/parameters/max_pages"
           },
           {
-            "description": "Last N merged PRs used for the replay safety check.",
+            "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit",
             "in": "query",
             "name": "replay_prs",
             "schema": {
               "default": 200,
+              "maximum": 400,
               "type": "integer"
             }
           },
@@ -2296,10 +2297,12 @@
             "$ref": "#/components/parameters/max_pages"
           },
           {
+            "description": "Last N merged PRs used for the replay safety check; capped at 400 because the API is unauthenticated and each replayed PR spends GitHub rate limit",
             "in": "query",
             "name": "replay_prs",
             "schema": {
               "default": 200,
+              "maximum": 400,
               "type": "integer"
             }
           },
