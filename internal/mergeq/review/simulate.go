@@ -57,7 +57,6 @@ type SimResult struct {
 type simPR struct {
 	arrive, ciAt int
 	size         int
-	reviewed     bool
 	reviewDoneAt int
 	reviewStart  int
 	started      bool

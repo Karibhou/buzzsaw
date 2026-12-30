@@ -38,13 +38,12 @@ type Source struct {
 	HeadChecks []string
 	now        func() time.Time
 
-	mu       sync.Mutex
-	cands    []forge.PR
-	candsAt  time.Time
-	candsErr error
-	green    map[string]bool
-	final    map[int]github.PRInfo // merged or closed PRs never change again
-	tip      string
+	mu      sync.Mutex
+	cands   []forge.PR
+	candsAt time.Time
+	green   map[string]bool
+	final   map[int]github.PRInfo // merged or closed PRs never change again
+	tip     string
 }
 
 // NewSource caches live reads for ttl.

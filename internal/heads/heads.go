@@ -49,9 +49,6 @@ const (
 	// queueGainShare is the share of today's minutes per PR a queue must save
 	// before it is worth adopting; below it the verdict is no queue.
 	queueGainShare = 0.05
-	// headsRunPerWindow is how many heads still run in a batching window that
-	// holds more than one: the first at once, the last at the window close.
-	headsRunPerWindow = 2
 )
 
 var mergeMessagePrefixes = []string{"Merge branch ", "Merge remote-tracking branch ", "Merge pull request ", "Merge main into", "Merge master into"}
