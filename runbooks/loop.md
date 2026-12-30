@@ -149,8 +149,9 @@ are that volume, not the forge:
 - Full: the log rotates at 512 MiB with two old files kept, so a full 2Gi
   claim means the bound was already lost. The dir cache sharing the claim
   (`--cache-dir /state`) carries its own byte budget
-  (`BUZZSAW_DIR_CACHE_BYTES`, default 512MiB) and enforces it on every save,
-  so suspect the events bound first; when
+  (`BUZZSAW_DIR_CACHE_BYTES`, pinned to 256MiB by the manifest; the process
+  default is 512MiB) and enforces it on every save, so suspect the events
+  bound first; when
   `buzzsaw_events_rotate_failures_total` climbs alongside, rotation itself
   is failing and the size cap is not being enforced.
 - Read-only or unwritable: the PVC mounted root-owned without its `fsGroup`

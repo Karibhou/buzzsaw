@@ -65,9 +65,11 @@ const DirCacheBytesEnv = "BUZZSAW_DIR_CACHE_BYTES"
 // does not bound the volume: one jobs entry can hold a thousand full job
 // records and one files entry three thousand file names, so a few thousand
 // entries can reach several times the serve claim. The default is sized
-// against the shipped claims (estimate): half the serve deployment's 1Gi
-// cache claim, and on the loop deployment a bounded share of the 2Gi state
-// claim the events log also rotates inside.
+// against the serve deployment's claims alone (estimate): half its 1Gi
+// cache claim. The loop deployment cannot ship the default: its /state
+// claim also holds the event log, whose rotation keeps 1536 MiB at the
+// cap, and 512 MiB plus that bound is the whole 2 Gi claim, so
+// deploy/buzzsaw-loop.yaml pins BUZZSAW_DIR_CACHE_BYTES below the leftover.
 const defaultDirCacheBytes int64 = 512 << 20
 
 // DirCacheBytes reads the disk cache byte budget from the environment. The

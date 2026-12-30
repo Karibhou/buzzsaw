@@ -41,9 +41,17 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      # The state file is kilobytes; the event log rotates at 512 MiB with
-      # two old files kept (docs/loop.md, Observability), so 2 Gi leaves
-      # headroom over that bound.
+      # Every tenant of the claim, not just the event log: the guard state
+      # file is kilobytes; the event log rotates at 512 MiB with two old
+      # files kept (docs/loop.md, Observability), 1536 MiB at the cap; the
+      # disk cache --cache-dir /state enables is bounded by the
+      # BUZZSAW_DIR_CACHE_BYTES the container env below pins to 256 MiB,
+      # because the 512 MiB process default plus the events bound is the
+      # whole claim and the write that fails on a volume with no bytes left
+      # is the guard state save. 2048 MiB minus those 1792 MiB leaves
+      # 256 MiB of headroom for the state file, its .tmp save and the
+      # cache's w-* temporaries, and the rotated event files' directory
+      # entries.
       storage: 2Gi
 ---
 apiVersion: apps/v1
@@ -111,6 +119,20 @@ spec:
                 secretKeyRef:
                   name: buzzsaw-loop-github
                   key: token
+            # The disk cache --cache-dir /state enables shares the state
+            # claim with the guard state and the event log. The process
+            # default (512 MiB) plus the event log's rotation bound
+            # (1536 MiB at the cap) is the whole 2 Gi claim, so pin the
+            # cache below the leftover: 256 MiB leaves 256 MiB of true
+            # headroom, and the failed-save eviction enforces the budget
+            # on a volume that is already full. The value is a plain byte
+            # count, not a 256Mi size string: the knob parses an integer,
+            # and an unparseable value falls back to the 512 MiB default.
+            # The cache is an API-spend optimization, not a correctness
+            # requirement, and the loop's per-round budget already bounds
+            # spend, so a smaller cache costs API budget, never behavior.
+            - name: BUZZSAW_DIR_CACHE_BYTES
+              value: "268435456"
             # Operational log verbosity: debug, info (the default), warn or
             # error. debug also logs one line per served request; the level
             # tags every line so a log pipeline can route on severity.
