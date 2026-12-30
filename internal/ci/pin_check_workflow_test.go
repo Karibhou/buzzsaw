@@ -21,10 +21,13 @@ echo "$1 $2 $3" >> "$CALLS"
 if [ "$2" = list ]; then printf '%s' "$EXISTING"; fi
 `
 
-// TestPinCheckFilesDrift runs the filing script of the pin-check workflow's
-// file-drift job in an empty directory, as the job has no checkout. That job
-// is skipped on pull requests, so no CI run would show it failing to file.
-func TestPinCheckFilesDrift(t *testing.T) {
+// runFilingJob runs the single script step of one of the pin-check
+// workflow's filing jobs (file-drift, file-stale-version) in an empty
+// directory, as those jobs have no checkout. They are skipped on pull
+// requests, so no CI run would show them failing to file. The reportEnv
+// assignment feeds the job's report variable (DRIFT or STALE).
+func runFilingJob(t *testing.T, job, reportEnv string) {
+	t.Helper()
 	data, err := os.ReadFile("../../.github/workflows/pin-check.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -39,9 +42,9 @@ func TestPinCheckFilesDrift(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	steps := workflow.Jobs["file-drift"].Steps
+	steps := workflow.Jobs[job].Steps
 	if len(steps) != 1 || steps[0].Run == "" {
-		t.Fatalf("pin-check.yml file-drift has %d steps, want one script", len(steps))
+		t.Fatalf("pin-check.yml %s has %d steps, want one script", job, len(steps))
 	}
 	for _, c := range []struct{ name, existing, want string }{
 		{"no open issue", "", "issue create --repo"},
@@ -58,7 +61,7 @@ func TestPinCheckFilesDrift(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"TMPDIR="+dir, "CALLS="+calls, "EXISTING="+c.existing,
-				"GITHUB_REPOSITORY=o/r", "DRIFT=- image: pinned a, tag now at b\n")
+				"GITHUB_REPOSITORY=o/r", reportEnv)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the filing script failed: %v\n%s", err, out)
 			}
@@ -71,4 +74,12 @@ func TestPinCheckFilesDrift(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPinCheckFilesDrift(t *testing.T) {
+	runFilingJob(t, "file-drift", "DRIFT=- image: pinned a, tag now at b\n")
+}
+
+func TestPinCheckFilesStaleVersion(t *testing.T) {
+	runFilingJob(t, "file-stale-version", "STALE=forgejo: pinned 11 is not maintained upstream, maintained 17 (latest), 15 (lts) (measured)\n")
 }

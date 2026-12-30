@@ -1,0 +1,8 @@
+[
+  {"tag_name": "v29.0.0", "prerelease": false},
+  {"tag_name": "v29.1.0-rc0", "prerelease": true},
+  {"tag_name": "v28.5.0", "prerelease": false},
+  {"tag_name": "v28.4.0", "prerelease": false},
+  {"tag_name": "v28.5.0-rc0", "prerelease": true},
+  {"tag_name": "v1.27.3", "prerelease": false}
+]

@@ -11,9 +11,16 @@ name: pin-check
 # drift, so a repushed or moved tag is surfaced instead of silently
 # changing what CI runs.
 #
+# The same weekly run also checks version currency: a digest can keep
+# matching its tag on a release line the upstream no longer maintains, so
+# check-forge-versions compares the pinned forge lines with the lines each
+# upstream still maintains and file-stale-version opens an issue when one
+# has fallen out of security maintenance.
+#
 # The workflow-level grant is read-only so a pull_request run (including one
-# from a fork touching this file) holds no write scope. Only file-drift, which
-# the schedule and workflow_dispatch triggers gate, gets issues: write.
+# from a fork touching this file) holds no write scope. Only file-drift and
+# file-stale-version, which the schedule and workflow_dispatch triggers
+# gate, get issues: write.
 on:
   workflow_dispatch:
   schedule:
@@ -24,6 +31,7 @@ on:
       - .github/workflows/live.yml
       - .github/workflows/pin-check.yml
       - test/live/tekton.yaml
+      - tools/checkforgeversions/**
 permissions:
   contents: read
 jobs:
@@ -156,9 +164,83 @@ jobs:
             printf '\nDRIFT_EOF\n'
           } >> "$GITHUB_OUTPUT"
 
+  # Checks version currency: a pinned forge line can fall out of security
+  # maintenance while its tag still points at the pinned digest, which the
+  # digest watch above cannot see. The tool reads the pins from the live
+  # conformance workflows, asks each upstream which lines it maintains, and
+  # reports one measured line per forge. An unmaintained pin is reported,
+  # not failed (the tool exits 0 and writes the stale report to a file), so
+  # a pull request that touches the pins is not failed by staleness it did
+  # not cause; the filing lives in file-stale-version, whose if-gate keeps
+  # it off pull requests. A non-zero status (a pin missing from the
+  # workflows, an upstream that cannot be read or parsed) fails the job, so
+  # the check degrades loudly.
+  check-forge-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      stale: ${{ steps.versions.outputs.stale }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check pinned forge versions against upstream maintenance
+        id: versions
+        run: |
+          set -euo pipefail
+          stalefile="$(mktemp)"
+          go run ./tools/checkforgeversions -stale-report "$stalefile"
+          if [ -s "$stalefile" ]; then
+            {
+              printf 'stale<<VERSIONS_EOF\n'
+              cat "$stalefile"
+              printf 'VERSIONS_EOF\n'
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  # Files the stale-version issue. Gated to the schedule and
+  # workflow_dispatch triggers, like file-drift, so the pull_request path
+  # never runs it, and it is the only other place the workflow holds
+  # issues: write.
+  file-stale-version:
+    needs: check-forge-versions
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && needs.check-forge-versions.outputs.stale != ''
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: File or comment on the stale forge version issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STALE: ${{ needs.check-forge-versions.outputs.stale }}
+        run: |
+          set -euo pipefail
+          title="[pin-check] live conformance tier pinned to an unmaintained forge version"
+          bodyfile="$(mktemp)"
+          {
+            echo "The weekly pin-check run found a forge host version that its upstream no longer maintains:"
+            echo
+            printf '%s' "$STALE"
+            echo
+            echo "The digest watch cannot surface this on its own: an end-of-life tag keeps matching its pinned digest. Bump the pin to a maintained release line, update the tested-version table in \`docs/forges.md\` together with the pin, and keep the bump even when it forces adapter or test changes: say what changed."
+          } > "$bodyfile"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$bodyfile"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body-file "$bodyfile" --label security
+          fi
+
   # Files the drift issue. Gated to the schedule and workflow_dispatch
-  # triggers, so the pull_request path never runs it, and it is the only
-  # place the workflow holds issues: write.
+  # triggers, so the pull_request path never runs it; it and
+  # file-stale-version are the only places the workflow holds
+  # issues: write.
   file-drift:
     needs: check-pins
     if: >-
