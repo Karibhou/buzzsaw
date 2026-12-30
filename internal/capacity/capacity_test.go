@@ -220,6 +220,65 @@ func TestManagerMissingDataStatus(t *testing.T) {
 	}
 }
 
+// TestManagerInsufficientDataStatus pins the status against the detector's
+// own gate: wherever Step declines with insufficient data, the panel must
+// report unknown with the cause, not ok (#531).
+func TestManagerInsufficientDataStatus(t *testing.T) {
+	few := func(n int) *Dist { return &Dist{P50: 60, P90: 120, N: n} }
+	cases := []struct {
+		name    string
+		o       Observation
+		state   string
+		summary string
+	}{
+		{
+			"no samples and the live queue was not read",
+			Observation{At: t0},
+			StateUnknown,
+			"Runner capacity: unknown (no queue samples and the live queue was not read)",
+		},
+		{
+			"few samples and the live queue was not read",
+			Observation{At: t0, Recent: few(4)},
+			StateUnknown,
+			"Runner capacity: unknown (no queue samples and the live queue was not read)",
+		},
+		{
+			"few samples with a sub-threshold queued count",
+			Observation{At: t0, Recent: few(4), PendingKnown: true, Queued: 2, Running: 1},
+			StateUnknown,
+			"Runner capacity: unknown (too few queue samples to judge)",
+		},
+		{
+			"few samples with an idle queue",
+			Observation{At: t0, Recent: few(4), PendingKnown: true},
+			StateOK,
+			"Runner capacity: ok",
+		},
+		{
+			"few samples with the queue over the threshold are judged by the queue trigger",
+			Observation{At: t0, Recent: few(4), PendingKnown: true, Queued: 150, Running: 40},
+			StateWatching,
+			"Runner capacity: queue wait elevated, watching",
+		},
+		{
+			"enough samples with the live queue not read still judges",
+			Observation{At: t0, Recent: few(DefaultMinSamples)},
+			StateOK,
+			"Runner capacity: ok",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := manager(t, &Fake{}, false, "")
+			st := m.Tick(context.Background(), c.o, t0)
+			if st.State != c.state || st.Summary != c.summary {
+				t.Fatalf("state %q summary %q, want %q and %q", st.State, st.Summary, c.state, c.summary)
+			}
+		})
+	}
+}
+
 func TestIssueBodyStaysUnderLimit(t *testing.T) {
 	o := obs(t0, 13, 5, 1)
 	for i := 0; i < 5000; i++ {
@@ -297,34 +356,5 @@ func TestManagerLogsActionsAndFailures(t *testing.T) {
 	m3.Tick(ctx, obs(at(15), 13, 0, 0), at(15))
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "no token is available") {
 		t.Fatalf("no log for missing token: %q", got)
-	}
-}
-
-func TestManagerInsufficientSamplesStatusUnknown(t *testing.T) {
-	cases := []struct {
-		name         string
-		samples      int
-		pendingKnown bool
-		queued       int
-		want         string
-	}{
-		{"1 sample, live read failed", 1, false, 0, StateUnknown},
-		{"4 samples, live read failed", 4, false, 0, StateUnknown},
-		{"1 sample, live read ok below threshold", 1, true, 3, StateUnknown},
-		{"4 samples, live read ok below threshold", 4, true, 3, StateUnknown},
-		{"4 samples, fully idle", 4, true, 0, StateOK},
-		{"5 samples, live read failed", 5, false, 0, StateOK},
-		{"5 samples, live read ok", 5, true, 3, StateOK},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			m := manager(t, &Fake{}, false, "")
-			o := obs(t0, 1, c.queued, 0)
-			o.Recent.N = c.samples
-			o.PendingKnown = c.pendingKnown
-			if st := m.Tick(context.Background(), o, t0); st.State != c.want {
-				t.Fatalf("state %q, want %q (%+v)", st.State, c.want, st)
-			}
-		})
 	}
 }

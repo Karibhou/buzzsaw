@@ -40,7 +40,7 @@ Filing is off by default. The detector still runs, the panel reports `dry_run: t
 
 ## Panel
 
-`capacity` in `/v1/panel`: `state` (`ok`, `watching`, `shortfall`, `unknown`), `severity`, `summary` (for example `Runner capacity: shortfall detected, issue #123`), `issue_number`, `issue_url`, `recent_queue_p90_seconds`, `queued_checks`, `running_checks` (null when unknown) and `evidence`. A shortfall also adds a `runner-capacity` recommendation card.
+`capacity` in `/v1/panel`: `state` (`ok`, `watching`, `shortfall`, `unknown`), `severity`, `summary` (for example `Runner capacity: shortfall detected, issue #123`), `issue_number`, `issue_url`, `recent_queue_p90_seconds`, `queued_checks`, `running_checks` (null when unknown) and `evidence`. A shortfall also adds a `runner-capacity` recommendation card. `unknown` covers every observation the detector itself declines to judge (fewer than 5 recent samples with the queue neither idle nor over the threshold, or the live queue not read), and its summary names the cause, for example `Runner capacity: unknown (too few queue samples to judge)`.
 
 ## Logging and metrics
 
