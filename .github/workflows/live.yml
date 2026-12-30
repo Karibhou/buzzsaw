@@ -65,11 +65,24 @@ jobs:
           go-version-file: go.mod
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
       - name: Install Tekton Pipelines and Triggers
+        # Pinned Tekton versions, downloaded from the immutable previous/
+        # paths and checked against the sha256 digests recorded below before
+        # anything reaches the cluster: the upstream bucket publishes no
+        # checksum sidecar next to the manifests, and the latest/ URLs
+        # serve whatever the most recent release is. Bump the version and
+        # its digest together, by hand, the way the kubeconform pin in
+        # ci.yml is bumped.
         run: |
-          kubectl apply -f https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+          curl -fsS -o pipeline-release.yaml https://storage.googleapis.com/tekton-releases/pipeline/previous/v1.6.0/release.yaml
+          curl -fsS -o triggers-release.yaml https://storage.googleapis.com/tekton-releases/triggers/previous/v0.34.0/release.yaml
+          curl -fsS -o triggers-interceptors.yaml https://storage.googleapis.com/tekton-releases/triggers/previous/v0.34.0/interceptors.yaml
+          echo "d0f6dc1dc7afe7f8725075ee07f6bf8eb01dd246f41ea404ed32e9ab023425ba  pipeline-release.yaml" | sha256sum -c
+          echo "635a9dbbb24132fe403442d5d1c13cd27431eec06372473524b82b4489e44eb3  triggers-release.yaml" | sha256sum -c
+          echo "409a673c6f6ab743f18665f13981dae53dc79c440b436b5d6660da6de22aedf7  triggers-interceptors.yaml" | sha256sum -c
+          kubectl apply -f pipeline-release.yaml
           kubectl wait --for=condition=Available deployment --all -n tekton-pipelines --timeout=300s
-          kubectl apply -f https://storage.googleapis.com/tekton-releases/triggers/latest/release.yaml
-          kubectl apply -f https://storage.googleapis.com/tekton-releases/triggers/latest/interceptors.yaml
+          kubectl apply -f triggers-release.yaml
+          kubectl apply -f triggers-interceptors.yaml
           kubectl wait --for=condition=Available deployment --all -n tekton-pipelines --timeout=300s
       - name: Apply the recipe
         run: |
