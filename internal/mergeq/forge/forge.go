@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,12 +128,15 @@ type RefLister interface {
 	ListRefs(ctx context.Context, prefix string) ([]string, error)
 }
 
-// RetryStats are cumulative counts of host responses an adapter retried.
+// RetryStats are cumulative counts an adapter reports through the forge-wide
+// metric families: host responses it retried, and rollback deletes that
+// failed.
 type RetryStats struct {
 	NotFoundRetries   int64 // retries after a refused host answer: a 404 on a scratch pull request (Forgejo, Gitea) or a refused merge (GitLab)
 	NotFoundExhausted int64 // refusal retry budgets spent: a 404 still returned after the last retry (Forgejo, Gitea) or a mergeability poll budget spent (GitLab)
 	Unnumbered        int64 // pull request creations answered 2xx without a pull request number
 	Reused            int64 // scratch pull requests found already open and merged instead of recreated
+	CleanupErrors     int64 // temp ref deletes that failed while rolling back a failed batch build; the ref stays on the host
 }
 
 // RetryReporter is optional: an adapter that retries host responses reports
@@ -160,6 +164,19 @@ type RateReporter interface {
 func Logf(log func(format string, args ...any), format string, args ...any) {
 	if log != nil {
 		log(format, args...)
+	}
+}
+
+// CleanupDelete deletes a temporary ref whose batch build is being rolled back
+// after a failure. The failure itself still decides the caller's outcome, so a
+// delete that also fails is not returned: it is counted through count and
+// logged as one line naming the ref, so a branch that would otherwise leak
+// silently stays visible in metrics and in the log until an operator or a
+// later run's orphan cleanup removes it.
+func CleanupDelete(ctx context.Context, f Forge, name string, count *atomic.Int64, log func(format string, args ...any)) {
+	if err := f.DeleteRef(ctx, name); err != nil {
+		count.Add(1)
+		Logf(log, "%s: deleting temp ref %s after a failed batch build also failed: %v; the ref stays on the host", f.Kind(), name, err)
 	}
 }
 

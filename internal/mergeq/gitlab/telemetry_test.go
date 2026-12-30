@@ -183,6 +183,38 @@ func TestMergeabilityPollBudgetIsCountedAndLogged(t *testing.T) {
 	}
 }
 
+// A temp ref delete that fails while rolling back a failed batch build must
+// be counted and logged, not dropped: the ref stays on the host, and silence
+// would hide the leak (#480).
+func TestFailedRollbackDeleteIsCountedAndLogged(t *testing.T) {
+	cases := []struct {
+		name         string
+		s            *scripted
+		wantConflict bool
+	}{
+		{name: "conflict rollback", s: &scripted{status: "conflict", diverged: true}, wantConflict: true},
+		{name: "unsettled rollback", s: &scripted{status: "mergeable", refuseCode: http.StatusUnprocessableEntity, refuseMerges: alwaysRefuse}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gl, lines := newLogged(t, tc.s)
+			s.failDeletes = true
+			_, err := gl.CreateTempRef(context.Background(), batchRef, baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
+			var ce *forge.ConflictError
+			if errors.As(err, &ce) != tc.wantConflict {
+				t.Fatalf("err = %v, want conflict %v", err, tc.wantConflict)
+			}
+			if st := gl.RetryStats(); st.CleanupErrors != 1 {
+				t.Fatalf("cleanup errors = %d, want 1", st.CleanupErrors)
+			}
+			want := "deleting temp ref " + batchRef
+			if !strings.Contains(strings.Join(*lines, "\n"), want) {
+				t.Fatalf("the failed rollback delete must be logged naming the ref, got:\n%s", strings.Join(*lines, "\n"))
+			}
+		})
+	}
+}
+
 // newThrottled serves one 429 carrying the given Retry-After, then answers
 // the branch read every adapter path starts from.
 func newThrottled(t *testing.T, retryAfter string, lines *[]string) *gitlab.Forge {

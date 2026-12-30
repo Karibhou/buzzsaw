@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -90,6 +91,10 @@ type Forge struct {
 	mu    sync.Mutex
 	until time.Time          // do not call the API before this: the rate limit is spent
 	rate  *forge.RateTracker // last X-RateLimit-Remaining and -Reset seen
+
+	// cleanupErrors counts temp ref deletes that failed while rolling back a
+	// failed batch build, so a leaked branch is visible without a log.
+	cleanupErrors atomic.Int64
 }
 
 // New fills defaults.
@@ -230,6 +235,13 @@ func (g *Forge) RateRemaining() (int, bool) {
 // X-RateLimit-Remaining and X-RateLimit-Reset headers on the latest response.
 func (g *Forge) RateBudget() (forge.RateBudget, bool) { return g.rate.Budget() }
 
+// RetryStats implements forge.RetryReporter. The adapter retries nothing, so
+// every reading is zero except the temp ref deletes that failed while rolling
+// back a failed batch build.
+func (g *Forge) RetryStats() forge.RetryStats {
+	return forge.RetryStats{CleanupErrors: g.cleanupErrors.Load()}
+}
+
 // Request is one REST call under /repos/OWNER/REPO, sharing the adapter's auth,
 // dry-run guard and rate-limit handling. It returns the HTTP status.
 func (g *Forge) Request(ctx context.Context, method, path string, in, out any) (int, error) {
@@ -356,10 +368,10 @@ func (g *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 		var ae *apiError
 		switch {
 		case errors.As(err, &ae) && ae.status == http.StatusConflict:
-			_ = g.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, g, name, &g.cleanupErrors, g.c.Log)
 			return "", &forge.ConflictError{PR: m.Number}
 		case err != nil:
-			_ = g.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, g, name, &g.cleanupErrors, g.c.Log)
 			return "", err
 		case code == http.StatusCreated:
 			tip = r.SHA

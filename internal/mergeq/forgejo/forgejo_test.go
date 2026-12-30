@@ -87,6 +87,9 @@ type mock struct {
 	// listing the host serves in pages: a full page of green contexts, then
 	// one failing context, so only a caller that reads past page one sees it.
 	statusPages map[string][]map[string]string
+	// failDeletes makes every branch delete answer 500, as a host that cannot
+	// reach its ref store does.
+	failDeletes bool
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -161,6 +164,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(201, nil)
 	case r.Method == "DELETE" && branch.MatchString(p):
+		if m.failDeletes {
+			out(500, map[string]string{"message": "delete failed"})
+			return
+		}
 		forgetest.ServeDeleteBranch(w, m.f, branch.FindStringSubmatch(p)[1])
 	case r.Method == "POST" && pulls.MatchString(p):
 		head, _ := m.f.RefSHA(s("head"))
@@ -429,6 +436,44 @@ func TestMergeThatStaysNotFoundFailsAfterBoundedRetries(t *testing.T) {
 	}
 	if st := e.fj.RetryStats(); st.NotFoundRetries != forgejo.MergeRetries || st.NotFoundExhausted != 1 {
 		t.Fatalf("stats = %+v", st)
+	}
+}
+
+// A temp ref delete that fails while rolling back a failed batch build must
+// be counted, not dropped: the ref stays on the host, and silence would hide
+// the leak (#480). Every staging failure path rolls the temp ref back: a
+// stall, a conflict and an exhausted retry budget.
+func TestFailedRollbackDeleteIsCounted(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(m *mock)
+		conflict bool // the failure is a member conflict naming the PR
+	}{
+		{name: "stalled mergeability", setup: func(m *mock) { m.neverChecks = true }},
+		{name: "conflict", setup: func(m *mock) {}, conflict: true},
+		{name: "merge error", setup: func(m *mock) { m.lagForever = true }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "forgejo")
+			e.m.failDeletes = true
+			tc.setup(e.m)
+			h1 := e.f.AddPR(1, "main", map[string]string{"x": "one"}, 0)
+			h2 := e.f.AddPR(2, "main", map[string]string{"x": "two"}, 0)
+			tip, _ := e.fj.BaseTip(context.Background(), "main")
+			_, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/t", tip,
+				[]forge.PR{{Number: 1, HeadSHA: h1}, {Number: 2, HeadSHA: h2}})
+			if err == nil {
+				t.Fatal("the failed build must still fail the staging")
+			}
+			var ce *forge.ConflictError
+			if tc.conflict && (!errors.As(err, &ce) || ce.PR != 2) {
+				t.Fatalf("want a conflict naming PR 2, got %v", err)
+			}
+			if st := e.fj.RetryStats(); st.CleanupErrors != 1 {
+				t.Fatalf("cleanup errors = %d, want 1", st.CleanupErrors)
+			}
+		})
 	}
 }
 

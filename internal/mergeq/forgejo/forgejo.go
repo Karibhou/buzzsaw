@@ -105,12 +105,12 @@ type Forge struct {
 	refused   map[string]int
 }
 
-type counters struct{ retries, exhausted, unnumbered, reused atomic.Int64 }
+type counters struct{ retries, exhausted, unnumbered, reused, cleanupErrors atomic.Int64 }
 
 // RetryStats implements forge.RetryReporter.
 func (f *Forge) RetryStats() forge.RetryStats {
 	return forge.RetryStats{NotFoundRetries: f.stats.retries.Load(), NotFoundExhausted: f.stats.exhausted.Load(),
-		Unnumbered: f.stats.unnumbered.Load(), Reused: f.stats.reused.Load()}
+		Unnumbered: f.stats.unnumbered.Load(), Reused: f.stats.reused.Load(), CleanupErrors: f.stats.cleanupErrors.Load()}
 }
 
 func (f *Forge) logf(format string, args ...any) {
@@ -578,15 +578,15 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 			// is not reused: deleting it closes its scratch pull requests,
 			// and the next attempt merges every member again into a new
 			// temp ref (the scratch branches are kept and reused).
-			_ = f.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, f, name, &f.stats.cleanupErrors, f.c.Log)
 			return "", err
 		}
 		switch {
 		case st == http.StatusMethodNotAllowed || st == http.StatusConflict:
-			_ = f.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, f, name, &f.stats.cleanupErrors, f.c.Log)
 			return "", &forge.ConflictError{PR: m.Number}
 		case err != nil:
-			_ = f.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, f, name, &f.stats.cleanupErrors, f.c.Log)
 			return "", err
 		}
 	}

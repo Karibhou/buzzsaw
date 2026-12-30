@@ -124,13 +124,14 @@ type rebasedBatch struct {
 }
 
 // counters are the retry readings the queue exposition reports.
-type counters struct{ mergeRetries, pollExhausted atomic.Int64 }
+type counters struct{ mergeRetries, pollExhausted, cleanupErrors atomic.Int64 }
 
 // RetryStats implements forge.RetryReporter: the refused merges retried and
 // the mergeability poll budgets spent. They reach the queue exposition
 // through the forge retry families the Forgejo adapter also reports.
 func (f *Forge) RetryStats() forge.RetryStats {
-	return forge.RetryStats{NotFoundRetries: f.stats.mergeRetries.Load(), NotFoundExhausted: f.stats.pollExhausted.Load()}
+	return forge.RetryStats{NotFoundRetries: f.stats.mergeRetries.Load(), NotFoundExhausted: f.stats.pollExhausted.Load(),
+		CleanupErrors: f.stats.cleanupErrors.Load()}
 }
 
 func (f *Forge) logf(format string, args ...any) { forge.Logf(f.c.Log, format, args...) }
@@ -520,10 +521,10 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 		head, conflict, err := f.mergeScratch(ctx, name, m.HeadSHA, fmt.Sprintf("Merge !%d into queue batch", m.Number), true)
 		switch {
 		case conflict:
-			_ = f.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, f, name, &f.stats.cleanupErrors, f.c.Log)
 			return "", &forge.ConflictError{PR: m.Number}
 		case err != nil:
-			_ = f.DeleteRef(ctx, name)
+			forge.CleanupDelete(ctx, f, name, &f.stats.cleanupErrors, f.c.Log)
 			return "", err
 		case head != "" && head != m.HeadSHA:
 			rebased = append(rebased, m)
