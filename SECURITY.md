@@ -15,3 +15,7 @@ That read scope is enough for the default configuration. Enabling capacity issue
 ## Published images
 
 The `publish-image` job of the `ci` workflow publishes `ghcr.io/hivecommons/buzzsaw` with provenance and SBOM attestations (`docker buildx build --provenance=mode=max --sbom=true`), and scans the pushed image with trivy before finishing, failing on fixable critical CVEs. To verify a tag yourself, check its attestations and source revision with `docker buildx imagetools inspect ghcr.io/hivecommons/buzzsaw:<tag>`, and scan the digest it reports with `trivy image ghcr.io/hivecommons/buzzsaw@sha256:<digest>`.
+
+## CI images
+
+The third-party images the CI workflows run by direct reference (the live-test forge hosts and the trivy scanner) are pinned by digest, `name:tag@sha256:...` in `ci.yml` and `live.yml`, so whoever can move an upstream tag cannot change what runs on pull requests without the change appearing in a reviewed diff. In the `tekton-live` job, the Tekton release manifests are downloaded from the immutable `previous/` release paths and checked against the sha256 digests recorded in the workflow before anything reaches the cluster (#484); the remaining exception is the job's kind node image, which `helm/kind-action` still pulls by mutable tag. Dependabot's docker ecosystem covers only the `Dockerfile`; the scheduled `pin-check` workflow re-resolves each pinned tag and opens an issue when a pin no longer matches, so drift is surfaced rather than silently followed.

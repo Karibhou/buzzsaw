@@ -1,0 +1,165 @@
+name: pin-check
+# Watches every digest-pinned third-party image the CI workflows run (the
+# forge hosts in ci.yml and live.yml, plus the trivy scanner). Dependabot's
+# docker ecosystem only sees the Dockerfile, so without this check nothing
+# would notice an upstream tag moving off its pinned digest. On pull requests
+# that touch the pins it verifies each pinned digest still resolves; on the
+# weekly schedule (and on demand) it also compares each pin with the digest
+# its tag points at now and opens an issue on drift, so a repushed or moved
+# tag is surfaced instead of silently changing what CI runs.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/live.yml
+      - .github/workflows/pin-check.yml
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check-pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check pinned image digests against their tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json'
+
+          # The registry a reference lives on: a first path element with a
+          # dot names the host, anything else is Docker Hub.
+          registry_host() {
+            case "${1%%/*}" in
+              *.*) printf '%s\n' "${1%%/*}" ;;
+              *) printf 'docker.io\n' ;;
+            esac
+          }
+
+          # Print the response headers of an authorized manifest HEAD,
+          # following the registry's WWW-Authenticate challenge for an
+          # anonymous pull token.
+          manifest_head() {
+            local reg="$1" repo="$2" ref="$3" probe auth realm service token
+            probe="$(curl -sI -H "Accept: $ACCEPT" "https://$reg/v2/$repo/manifests/$ref")"
+            auth="$(printf '%s\n' "$probe" | tr -d '\r' \
+              | awk 'tolower($1)=="www-authenticate:"{sub(/^[^ ]+[ ]+/,""); print}')"
+            if [ -n "$auth" ]; then
+              realm="$(printf '%s\n' "$auth" | sed -nE 's/.*realm="([^"]+)".*/\1/p')"
+              service="$(printf '%s\n' "$auth" | sed -nE 's/.*service="([^"]+)".*/\1/p')"
+              token="$(curl -sf "$realm?service=$service&scope=repository:$repo:pull" | jq -r .token)"
+              probe="$(curl -sI -H "Authorization: Bearer $token" -H "Accept: $ACCEPT" \
+                "https://$reg/v2/$repo/manifests/$ref")"
+            fi
+            printf '%s\n' "$probe"
+          }
+
+          # Print "registry repository" for the name part of a reference:
+          # docker.io/gitea/gitea:1.24 and gitea/gitea:1.24 both map to
+          # registry-1.docker.io gitea/gitea.
+          split_ref() {
+            local name="$1" host reg rest repo
+            host="$(registry_host "$name")"
+            if [ "$host" = docker.io ]; then
+              reg=registry-1.docker.io
+              rest="${name#docker.io/}"
+            else
+              reg="$host"
+              rest="${name#*/}"
+            fi
+            repo="${rest%:*}"
+            case "$repo" in
+              */*) ;;
+              *) repo="library/$repo" ;;
+            esac
+            printf '%s %s\n' "$reg" "$repo"
+          }
+
+          # Print the digest a tag points at now, or nothing when the tag
+          # does not resolve.
+          resolve_tag() {
+            local name="$1" reg repo
+            read -r reg repo <<< "$(split_ref "$name")"
+            manifest_head "$reg" "$repo" "${name##*:}" | tr -d '\r' \
+              | awk 'tolower($1)=="docker-content-digest:"{sub(/^[^ ]+[ ]+/,""); print}'
+          }
+
+          # Succeed when the pinned digest is still served by its registry.
+          pinned_digest_exists() {
+            local name="$1" digest="$2" reg repo status
+            read -r reg repo <<< "$(split_ref "$name")"
+            status="$(manifest_head "$reg" "$repo" "$digest" | tr -d '\r' \
+              | awk 'tolower($1) ~ /^http\//{print $2; exit}')"
+            [ "$status" = 200 ]
+          }
+
+          pins="$(grep -hoE '[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+@sha256:[0-9a-f]{64}' \
+            .github/workflows/ci.yml .github/workflows/live.yml | sort -u)"
+          if [ -z "$pins" ]; then
+            echo "no digest-pinned images found in ci.yml or live.yml; the grep pattern or the file list is stale" >&2
+            exit 1
+          fi
+
+          failed=0
+          drift=""
+          while IFS= read -r pin; do
+            name="${pin%@*}"
+            pinned="${pin#*@}"
+            current="$(resolve_tag "$name")"
+            if [ -z "$current" ]; then
+              echo "::error::could not resolve $name in its registry"
+              failed=1
+              continue
+            fi
+            if ! pinned_digest_exists "$name" "$pinned"; then
+              echo "::error::pinned digest $pinned of $name is no longer served by its registry"
+              failed=1
+              continue
+            fi
+            echo "$name (measured): pinned $pinned, tag now at $current"
+            if [ "$current" != "$pinned" ]; then
+              drift+="- $name: pinned $pinned, tag now at $current"$'\n'
+            fi
+          done <<< "$pins"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+
+          if [ -z "$drift" ]; then
+            echo "Every pinned digest matches its tag (measured)."
+            exit 0
+          fi
+
+          echo "Pins drifted from their tags (measured):"
+          printf '%s' "$drift"
+          if [ "$EVENT_NAME" != schedule ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
+            # A pull request only verifies the pins resolve; drift found
+            # here is reported, not filed, so a moved tag cannot fail an
+            # otherwise unrelated change.
+            exit 0
+          fi
+
+          title="[pin-check] digest-pinned CI images drifted from their tags"
+          bodyfile="$(mktemp)"
+          {
+            echo "The weekly pin-check run found pinned images whose tags have moved:"
+            echo
+            printf '%s' "$drift"
+            echo
+            echo "Whoever can move an upstream tag controls what CI runs on every pull request, so re-pin each image to the digest its tag points at now. When the move is a version bump, update the tested-version table in \`docs/forges.md\` together with the pin, and prefer upstream release lines still in security maintenance."
+          } > "$bodyfile"
+          existing="$(gh issue list --state open --limit 100 --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$bodyfile"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body-file "$bodyfile" --label security
+          fi

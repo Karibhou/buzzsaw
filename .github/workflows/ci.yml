@@ -180,13 +180,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The images are digest-pinned so a moved or repushed upstream tag
+        # cannot change what this job runs; the pin-check workflow watches
+        # the tags and opens an issue when the pins drift.
         include:
           - kind: forgejo
-            image: codeberg.org/forgejo/forgejo:11
+            image: codeberg.org/forgejo/forgejo:11@sha256:946243edbab116d5bb78b73ea68af6f3d69229ba1b1ed958dd82c3481167f3e0
             cli: forgejo
             envprefix: FORGEJO
           - kind: gitea
-            image: docker.io/gitea/gitea:1.24
+            image: docker.io/gitea/gitea:1.24@sha256:918955f16b1e91732af6c449bb2db3a34271748dbed1ccfbae48f8a2fb5480b8
             cli: gitea
             envprefix: GITEA
     env:

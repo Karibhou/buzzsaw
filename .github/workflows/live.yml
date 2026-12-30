@@ -29,7 +29,7 @@ jobs:
           docker run -d --name gitlab -p 8929:8929 --shm-size 256m \
             -e GITLAB_ROOT_PASSWORD="$ROOT_PASS" \
             -e GITLAB_OMNIBUS_CONFIG="external_url 'http://localhost:8929'; puma['worker_processes']=0; sidekiq['concurrency']=4; prometheus_monitoring['enable']=false" \
-            gitlab/gitlab-ce:17.11.2-ce.0
+            gitlab/gitlab-ce:17.11.2-ce.0@sha256:92bfef66d5dc84e01bbfeb0291fd9efdb3a6fabd113cdecf236401526efde76f
           for i in $(seq 1 120); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' gitlab)" = healthy ] && break
             sleep 10
