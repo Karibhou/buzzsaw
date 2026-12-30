@@ -223,6 +223,11 @@ func (m *Manager) clearActive() {
 	st.StartedAt, st.BreachSince, st.RecoverSince, st.RunningBaseline = time.Time{}, time.Time{}, time.Time{}, nil
 }
 
+func insufficient(o Observation, cfg Config) bool {
+	_, ok := insufficientData(o, cfg)
+	return ok
+}
+
 func (m *Manager) status(o Observation) Status {
 	st := m.state
 	s := Status{DryRun: !m.Cfg.FileIssues, LastAction: st.LastAction, LastError: st.LastError}
@@ -252,8 +257,8 @@ func (m *Manager) status(o Observation) Status {
 		}
 	case !st.BreachSince.IsZero():
 		s.State, s.Summary = StateWatching, "Runner capacity: queue wait elevated, watching"
-	case o.Recent == nil && !o.PendingKnown:
-		s.State, s.Summary = StateUnknown, "Runner capacity: unknown (no queue data)"
+	case insufficient(o, m.Cfg):
+		s.State, s.Summary = StateUnknown, "Runner capacity: unknown (not enough queue data)"
 	default:
 		s.State, s.Summary = StateOK, "Runner capacity: ok"
 	}

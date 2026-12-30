@@ -70,13 +70,12 @@ func Step(st *State, o Observation, cfg Config, now time.Time) Decision {
 	st.Version, st.LastTick = stateVersion, now
 	waitKnown := o.Recent != nil && o.Recent.N >= cfg.MinSamples
 	idle := o.PendingKnown && o.Queued == 0 && !waitKnown
-	if !waitKnown && !o.PendingKnown {
-		st.BreachSince, st.RecoverSince, st.RunningBaseline = time.Time{}, time.Time{}, nil
-		return Decision{Reason: "insufficient data: no queue samples and the live queue was not read"}
-	}
-	if !waitKnown && !idle && !(o.PendingKnown && o.Queued >= cfg.QueuedThreshold) {
+	if reason, insufficient := insufficientData(o, cfg); insufficient {
 		st.BreachSince, st.RecoverSince = time.Time{}, time.Time{}
-		return Decision{Reason: "insufficient data: too few queue samples to judge"}
+		if !o.PendingKnown && !waitKnown {
+			st.RunningBaseline = nil
+		}
+		return Decision{Reason: reason}
 	}
 	p90 := 0.0
 	if waitKnown {
@@ -126,6 +125,24 @@ func Step(st *State, o Observation, cfg Config, now time.Time) Decision {
 		st.RecoverSince = time.Time{}
 	}
 	return Decision{Severity: st.Severity, Reason: "shortfall active"}
+}
+
+// insufficientData reports whether Step declines to judge o: too few recent
+// samples and the queue neither fully idle nor over the queued threshold, or
+// no live queue read at all. The reason names which. Manager.status uses it
+// so the panel reports unknown exactly when the detector declined.
+func insufficientData(o Observation, cfg Config) (string, bool) {
+	waitKnown := o.Recent != nil && o.Recent.N >= cfg.MinSamples
+	if waitKnown {
+		return "", false
+	}
+	if !o.PendingKnown {
+		return "insufficient data: no queue samples and the live queue was not read", true
+	}
+	if o.Queued != 0 && o.Queued < cfg.QueuedThreshold {
+		return "insufficient data: too few queue samples to judge", true
+	}
+	return "", false
 }
 
 func queueOverThreshold(o Observation, cfg Config) bool {

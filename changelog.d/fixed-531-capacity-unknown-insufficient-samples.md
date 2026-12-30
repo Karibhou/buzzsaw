@@ -1,0 +1,1 @@
+- The panel `capacity` state is now `unknown` whenever the detector declines to judge for lack of data (fewer than `BUZZSAW_CAPACITY_MIN_SAMPLES` recent samples while the queue is not fully idle, or a failed live queue read), instead of `ok`, matching `docs/capacity-detection.md`.

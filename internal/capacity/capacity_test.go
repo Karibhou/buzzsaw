@@ -299,3 +299,32 @@ func TestManagerLogsActionsAndFailures(t *testing.T) {
 		t.Fatalf("no log for missing token: %q", got)
 	}
 }
+
+func TestManagerInsufficientSamplesStatusUnknown(t *testing.T) {
+	cases := []struct {
+		name         string
+		samples      int
+		pendingKnown bool
+		queued       int
+		want         string
+	}{
+		{"1 sample, live read failed", 1, false, 0, StateUnknown},
+		{"4 samples, live read failed", 4, false, 0, StateUnknown},
+		{"1 sample, live read ok below threshold", 1, true, 3, StateUnknown},
+		{"4 samples, live read ok below threshold", 4, true, 3, StateUnknown},
+		{"4 samples, fully idle", 4, true, 0, StateOK},
+		{"5 samples, live read failed", 5, false, 0, StateOK},
+		{"5 samples, live read ok", 5, true, 3, StateOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := manager(t, &Fake{}, false, "")
+			o := obs(t0, 1, c.queued, 0)
+			o.Recent.N = c.samples
+			o.PendingKnown = c.pendingKnown
+			if st := m.Tick(context.Background(), o, t0); st.State != c.want {
+				t.Fatalf("state %q, want %q (%+v)", st.State, c.want, st)
+			}
+		})
+	}
+}
