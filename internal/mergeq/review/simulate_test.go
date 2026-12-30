@@ -3,6 +3,8 @@ package review
 import (
 	"strings"
 	"testing"
+
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 func TestSimulateSensitivity(t *testing.T) {
@@ -25,10 +27,10 @@ func TestSimulateSensitivity(t *testing.T) {
 	}
 }
 
+// TestSimulateTable pins every cell of the rendered table. Regenerate the
+// golden file with UPDATE_GOLDEN=1 after a deliberate simulation change.
 func TestSimulateTable(t *testing.T) {
-	if testing.Verbose() {
-		var b strings.Builder
-		WriteSimTable(&b, []float64{28.5, 86}, []float64{15, 20, 25, 30, 40, 60, 90, 120})
-		t.Log("\n" + b.String())
-	}
+	var b strings.Builder
+	WriteSimTable(&b, []float64{28.5, 86}, []float64{15, 20, 25, 30, 40, 60, 90, 120})
+	testutil.Golden(t, "simulate_table.golden.md", b.String())
 }

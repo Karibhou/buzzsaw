@@ -105,7 +105,9 @@ reviews, 12 minute CI, and a merge stage capped at 80/hr (the 250k lane in
 wasted by a later restack under FIFO, 5% when reviewing once after the base is stable;
 the readiness policy reviews only CI green heads, closest to merge first. Lead and wait
 percentiles cover only PRs that got that far, so read them with the backlog column.
-Reproduce: `go test -v -run SimulateTable ./internal/mergeq/review`.
+`TestSimulateTable` pins these numbers in
+`internal/mergeq/review/testdata/simulate_table.golden.md`. Regenerate them with
+`UPDATE_GOLDEN=1 go test -run SimulateTable ./internal/mergeq/review`.
 
 Demand 28.5 PRs/hr (average pace):
 
