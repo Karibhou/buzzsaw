@@ -42,9 +42,10 @@ spec:
   resources:
     requests:
       # Same bound the emptyDir alternative carries as its sizeLimit: the
-      # cache also caps its own entry count (BUZZSAW_DIR_CACHE_MAX, default
-      # 4096 entries, evicting the oldest); 1Gi leaves headroom over that
-      # cap's worst case.
+      # cache also caps itself (BUZZSAW_DIR_CACHE_MAX, default 4096 entries,
+      # and BUZZSAW_DIR_CACHE_BYTES, default 512MiB, evicting the oldest by
+      # file modification time); 1Gi leaves headroom over both caps' worst
+      # case for the history store under /cache/history.
       storage: 1Gi
 ---
 apiVersion: apps/v1

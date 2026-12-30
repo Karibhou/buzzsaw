@@ -1,8 +1,10 @@
 package ghactions
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,7 +90,7 @@ func TestNopCacheNeverHits(t *testing.T) {
 // exact values.
 func resetCacheStats(t *testing.T) {
 	t.Helper()
-	cacheCounters = cacheCounterSet{hits: map[string]uint64{}, misses: map[string]uint64{}}
+	cacheCounters = cacheCounterSet{hits: map[string]uint64{}, misses: map[string]uint64{}, evictions: map[string]uint64{}}
 }
 
 // TestDirCacheCountsHitsAndMissesBySurface covers the /metrics counters: one
@@ -130,23 +132,105 @@ func TestDirCacheCountsHitsAndMissesBySurface(t *testing.T) {
 	}
 }
 
+// envResolutionCase is one case of an environment variable resolution
+// table: setting the variable to raw must leave the resolver at want.
+type envResolutionCase[T comparable] struct {
+	raw  string
+	want T
+}
+
+// checkEnvResolution covers one resolver: for every case it sets the
+// environment variable and checks the resolved value, so the two cap
+// resolvers share the table shape instead of a copied loop.
+func checkEnvResolution[T comparable](t *testing.T, env string, resolve func() T, tests []envResolutionCase[T]) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Setenv(env, tt.raw)
+		if got := resolve(); got != tt.want {
+			t.Errorf("with %s=%q: got %v, want %v", env, tt.raw, got, tt.want)
+		}
+	}
+}
+
 // TestDirCacheMaxFromEnv covers the entry cap resolution.
 func TestDirCacheMaxFromEnv(t *testing.T) {
-	tests := []struct {
-		env  string
-		want int
-	}{
+	checkEnvResolution(t, DirCacheMaxEnv, DirCacheMax, []envResolutionCase[int]{
 		{"", defaultDirCacheMax},
 		{"7", 7},
 		{"0", defaultDirCacheMax},
 		{"-1", defaultDirCacheMax},
 		{"junk", defaultDirCacheMax},
-	}
-	for _, tt := range tests {
-		t.Setenv(DirCacheMaxEnv, tt.env)
-		if got := DirCacheMax(); got != tt.want {
-			t.Errorf("DirCacheMax() with %s=%q = %d, want %d", DirCacheMaxEnv, tt.env, got, tt.want)
+	})
+}
+
+// TestDirCacheBytesFromEnv covers the byte budget resolution.
+func TestDirCacheBytesFromEnv(t *testing.T) {
+	checkEnvResolution(t, DirCacheBytesEnv, DirCacheBytes, []envResolutionCase[int64]{
+		{"", defaultDirCacheBytes},
+		{"1048576", 1048576},
+		{"0", defaultDirCacheBytes},
+		{"-1", defaultDirCacheBytes},
+		{"junk", defaultDirCacheBytes},
+		{"99999999999999999999", defaultDirCacheBytes},
+	})
+}
+
+// setMTimes staggers the modification times of keys so eviction order is
+// deterministic even when the saves shared a timestamp.
+func setMTimes(t *testing.T, c DirCache, base time.Time, keys ...string) {
+	t.Helper()
+	for i, k := range keys {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(c.path(k), at, at); err != nil {
+			t.Fatal(err)
 		}
+	}
+}
+
+// sizedPayload returns a cachePayload whose JSON encoding is exactly size
+// bytes, so a test can place a directory at a chosen byte total.
+func sizedPayload(size int) cachePayload {
+	const base = len(`{"n":0,"s":""}`)
+	return cachePayload{S: strings.Repeat("x", size-base)}
+}
+
+// seedCacheDir saves the pre keys (each payload sized to size bytes), writes
+// a foreign file that must survive eviction, and staggers the pre keys'
+// modification times oldest-first, so the caller's next save is the one that
+// pushes the directory over a cap. It returns the foreign file's path.
+func seedCacheDir(t *testing.T, c DirCache, pre []string, size int) string {
+	t.Helper()
+	for _, k := range pre {
+		c.Save(k, sizedPayload(size))
+	}
+	// A file without the cache's name shape shares the directory (the loop
+	// state does); it must survive and stay uncounted.
+	foreign := filepath.Join(c.Dir, "loop-o-r.json")
+	if err := os.WriteFile(foreign, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setMTimes(t, c, time.Now().Add(-time.Hour), pre...)
+	return foreign
+}
+
+// checkEviction verifies the kept keys still load, the dropped keys are
+// gone, and a foreign file sharing the directory survived.
+func checkEviction(t *testing.T, c DirCache, foreign string, keep, dropped []string) {
+	t.Helper()
+	for _, k := range keep {
+		var got cachePayload
+		if !c.Load(k, &got) {
+			t.Errorf("key %q was evicted, want kept", k)
+		}
+	}
+	for _, k := range dropped {
+		var got cachePayload
+		if c.Load(k, &got) {
+			t.Errorf("key %q survived, want evicted", k)
+		}
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Errorf("foreign file was removed: %v", err)
 	}
 }
 
@@ -156,17 +240,6 @@ func TestDirCacheMaxFromEnv(t *testing.T) {
 // grow the count), files without the cache's name shape are never removed
 // or counted, and the cap also applies to entries an earlier process left.
 func TestDirCacheEvictsOldestWhenCapped(t *testing.T) {
-	// setMTimes staggers the modification times of keys so eviction order is
-	// deterministic even when the saves shared a timestamp.
-	setMTimes := func(t *testing.T, c DirCache, base time.Time, keys ...string) {
-		t.Helper()
-		for i, k := range keys {
-			at := base.Add(time.Duration(i) * time.Minute)
-			if err := os.Chtimes(c.path(k), at, at); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	tests := []struct {
 		name string
 		// pre keys are saved before the mtimes are staggered; newKey is the
@@ -198,35 +271,11 @@ func TestDirCacheEvictsOldestWhenCapped(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			c := DirCache{Dir: dir, MaxEntries: tt.max}
-			for i, k := range tt.pre {
-				c.Save(k, cachePayload{N: i})
-			}
-			// A file without the cache's name shape shares the directory
-			// (the loop state does); it must survive and stay uncounted.
-			foreign := filepath.Join(dir, "loop-o-r.json")
-			if err := os.WriteFile(foreign, []byte("{}"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			// Stagger mtimes so the newest pre key is the most recent, then
-			// make the re-saved key the newest of all.
-			base := time.Now().Add(-time.Hour)
-			setMTimes(t, c, base, tt.pre...)
-			c.Save(tt.newKey, cachePayload{N: len(tt.pre)})
-			for _, k := range tt.keep {
-				var got cachePayload
-				if !c.Load(k, &got) {
-					t.Errorf("key %q was evicted, want kept", k)
-				}
-			}
-			for _, k := range tt.dropped {
-				var got cachePayload
-				if c.Load(k, &got) {
-					t.Errorf("key %q survived, want evicted", k)
-				}
-			}
-			if _, err := os.Stat(foreign); err != nil {
-				t.Errorf("foreign file was removed: %v", err)
-			}
+			foreign := seedCacheDir(t, c, tt.pre, 100)
+			// The staggered mtimes make the newest pre key the most recent;
+			// this save is newer still, so a re-saved key keeps its place.
+			c.Save(tt.newKey, sizedPayload(100))
+			checkEviction(t, c, foreign, tt.keep, tt.dropped)
 			entries, bytes := CacheUsage(dir)
 			if entries != tt.max {
 				t.Errorf("entries = %d, want the cap %d", entries, tt.max)
@@ -235,6 +284,127 @@ func TestDirCacheEvictsOldestWhenCapped(t *testing.T) {
 				t.Errorf("bytes = %d, want the size of the kept entries", bytes)
 			}
 		})
+	}
+}
+
+// TestDirCacheEvictsOldestWhenOverByteBudget covers the byte dimension of the
+// bound: the entry cap counts entries but never bytes, and one entry can
+// hold a thousand job records, so a directory far under the entry cap can
+// still fill the volume. Once the directory holds more than MaxBytes the
+// entries with the oldest modification times go first until the total is
+// back under the budget, the removals are counted under the bytes reason
+// (the entries reason stays quiet, because the entry cap never fires), and
+// files without the cache's name shape are never removed.
+func TestDirCacheEvictsOldestWhenOverByteBudget(t *testing.T) {
+	resetCacheStats(t)
+	tests := []struct {
+		name string
+		// pre keys are saved (preBytes each) before the mtimes are
+		// staggered; newKey is the save that pushes the directory over the
+		// budget, at newBytes.
+		pre      []string
+		preBytes int
+		newKey   string
+		newBytes int
+		budget   int64
+		keep     []string
+		dropped  []string
+	}{
+		{
+			name:     "oldest entries go first with the count under its cap",
+			pre:      []string{"k1", "k2", "k3"},
+			preBytes: 100,
+			newKey:   "k4",
+			newBytes: 100,
+			budget:   350,
+			keep:     []string{"k2", "k3", "k4"},
+			dropped:  []string{"k1"},
+		},
+		{
+			name:     "re-saving the oldest key keeps its place",
+			pre:      []string{"k1", "k2"},
+			preBytes: 100,
+			newKey:   "k1",
+			newBytes: 151,
+			budget:   250,
+			keep:     []string{"k1"},
+			dropped:  []string{"k2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The entry cap stays far above the entry count, so only the
+			// byte budget can fire: the shape the runbook describes, a few
+			// large entries filling the volume while the count stays under
+			// its cap.
+			c := DirCache{Dir: t.TempDir(), MaxEntries: 100, MaxBytes: tt.budget}
+			foreign := seedCacheDir(t, c, tt.pre, tt.preBytes)
+			c.Save(tt.newKey, sizedPayload(tt.newBytes))
+			checkEviction(t, c, foreign, tt.keep, tt.dropped)
+			entries, bytes := CacheUsage(c.Dir)
+			if entries != len(tt.keep) {
+				t.Errorf("entries = %d, want the %d kept", entries, len(tt.keep))
+			}
+			if bytes > tt.budget {
+				t.Errorf("bytes = %d, want at most the budget %d", bytes, tt.budget)
+			}
+		})
+	}
+	snap := ReadCacheStats()
+	if snap.Evictions[evictReasonBytes] == 0 {
+		t.Errorf("evictions under the bytes reason = %d, want at least 1", snap.Evictions[evictReasonBytes])
+	}
+	if snap.Evictions[evictReasonEntries] != 0 {
+		t.Errorf("evictions under the entries reason = %d, want 0 (the entry cap never fired)", snap.Evictions[evictReasonEntries])
+	}
+}
+
+// TestDirCacheFailedSaveEnforcesByteBudget covers the recovery path: a volume
+// that is already full fails the save before the budget pass in track can
+// run, so a failed save must also enforce the budget, otherwise the oldest
+// entries could never be removed again and the volume stays full for the
+// life of the claim. The saves here fail on an unmarshalable value before
+// any file is written, which reaches the same failure path a full volume
+// does, and once the directory is back under the budget further failures
+// evict nothing.
+func TestDirCacheFailedSaveEnforcesByteBudget(t *testing.T) {
+	resetCacheStats(t)
+	dir := t.TempDir()
+	c := DirCache{Dir: dir, MaxEntries: 100, MaxBytes: 250}
+	// Entries an earlier process left: three at 100 bytes, over the budget.
+	body, err := json.Marshal(sizedPayload(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"old1", "old2", "old3"} {
+		if err := os.WriteFile(c.path(k), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMTimes(t, c, time.Now().Add(-time.Hour), "old1", "old2", "old3")
+	foreign := filepath.Join(dir, "loop-o-r.json")
+	if err := os.WriteFile(foreign, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The save fails (the value cannot be marshalled) before any file is
+	// written, which reaches the same failure path a full volume does.
+	c.Save("k", make(chan int))
+	checkEviction(t, c, foreign, []string{"old2", "old3"}, []string{"old1"})
+	if entries, bytes := CacheUsage(dir); entries != 2 || bytes != 200 {
+		t.Errorf("usage = %d entries, %d bytes, want 2 and 200", entries, bytes)
+	}
+	// The directory is back under the budget, so a second failed save must
+	// evict nothing (the volume is full for a reason outside the cache).
+	c.Save("k", make(chan int))
+	if entries, _ := CacheUsage(dir); entries != 2 {
+		t.Errorf("entries = %d after a second failed save, want 2 (no further eviction)", entries)
+	}
+	snap := ReadCacheStats()
+	if snap.SaveErrors != 2 {
+		t.Errorf("SaveErrors = %d, want 2", snap.SaveErrors)
+	}
+	if snap.Evictions[evictReasonBytes] != 1 {
+		t.Errorf("evictions under the bytes reason = %d, want 1", snap.Evictions[evictReasonBytes])
 	}
 }
 

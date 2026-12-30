@@ -138,6 +138,7 @@ default_failure: {class: real-failure, action: skip, reason: "%s failed"}
 | `BUZZSAW_UNSTICK_TTL` | 2m | `serve` result cache lifetime |
 | `BUZZSAW_MEMO_CACHE_MAX` | 256 | max memoised results per endpoint (`/v1/unstick`, `/v1/loop`), evicting the least recently used; the counts are exported as `buzzsaw_unstick_cache_entries` and `buzzsaw_loop_cache_entries` |
 | `BUZZSAW_DIR_CACHE_MAX` | 4096 | max entries in the on-disk cache (`--cache-dir`) every endpoint shares, evicting the oldest by file modification time; `/metrics` exports the disk cache hits and misses per surface plus `buzzsaw_cache_entries`, `buzzsaw_cache_bytes` and the failed-write counter `buzzsaw_cache_save_errors_total` |
+| `BUZZSAW_DIR_CACHE_BYTES` | 512MiB | max bytes those entries may occupy, evicting the oldest by file modification time once a directory is over the budget (a single jobs entry can hold a thousand job records, so the entry cap alone cannot keep the volume safe); a failed save also enforces the budget, so a full cache volume recovers on its own, and `/metrics` counts the removals as `buzzsaw_cache_evictions_total{reason}` (`bytes` or `entries`) |
 | `BUZZSAW_UNSTICK_DISABLE`, `BUZZSAW_UNSTICK_KILL_FILE` | unset | kill switch |
 | `BUZZSAW_UNSTICK_ACK_OWNER` | unset | default for `--ack-owner`: the governor whose ownership of the repository you acknowledge before `--apply` |
 

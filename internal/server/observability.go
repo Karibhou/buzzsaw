@@ -145,13 +145,14 @@ func writeGithubRetries(w io.Writer) {
 // writeCacheStats emits the disk cache family: hit and miss counters per
 // cache surface (a closed label set derived from the key prefix, so an
 // unauthenticated caller working through arbitrary repositories cannot grow
-// the exposition), the label-free failed-write counter, and label-free entry
-// and on-disk byte gauges measured from the cache directories in use.
-// Nothing is emitted until a disk cache has been used, so --no-cache serves
-// no cache family.
+// the exposition), the eviction counter by the cap that fired (a closed
+// two-value label set: entries or bytes), the label-free failed-write
+// counter, and label-free entry and on-disk byte gauges measured from the
+// cache directories in use. Nothing is emitted until a disk cache has been
+// used, so --no-cache serves no cache family.
 func writeCacheStats(w io.Writer) {
 	snap := ghactions.ReadCacheStats()
-	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 && snap.SaveErrors == 0 {
+	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 && len(snap.Evictions) == 0 && snap.SaveErrors == 0 {
 		return
 	}
 	var entries int
@@ -181,6 +182,14 @@ func writeCacheStats(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE buzzsaw_cache_misses_total counter")
 	for _, s := range surfaces {
 		fmt.Fprintf(w, "buzzsaw_cache_misses_total{cache=%q} %d\n", s, snap.Misses[s])
+	}
+	// Both caps are always exported once the cache family is active (a
+	// closed two-value label set), so a dashboard or alert rule can watch
+	// the byte budget work instead of waiting for its first eviction.
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_evictions_total Disk cache entries evicted, by the cap that fired (entries or bytes).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_evictions_total counter")
+	for _, r := range []string{"bytes", "entries"} {
+		fmt.Fprintf(w, "buzzsaw_cache_evictions_total{reason=%q} %d\n", r, snap.Evictions[r])
 	}
 	// Every failure is counted even though the log line is rate-limited, so a
 	// permanently failing cache volume shows up here (and can be alerted on)
