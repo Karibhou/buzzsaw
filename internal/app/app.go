@@ -114,15 +114,6 @@ func DefaultCacheDir() string {
 	return ".buzzsaw-cache"
 }
 
-// PR source names accepted by Source.PRSource; the non-GitHub ones are the
-// merge queue's forge names, because a repository's PR source and queue
-// forge are the same host.
-const (
-	prSourceGitHub  = "github"
-	prSourceForgejo = forges.Forgejo
-	prSourceGitea   = forges.Gitea
-)
-
 // ValidateBackend checks the backend and PR source selection without
 // building anything: an unknown name, or a non-GitHub PR source without its
 // API base URL, fails here rather than on the first request, so serve can
@@ -136,16 +127,19 @@ func (s Source) ValidateBackend() error {
 	if s.Backend != "tekton" {
 		return nil
 	}
-	switch strings.ToLower(s.PRSource) {
-	case "", prSourceGitHub:
-		return nil
-	case prSourceForgejo, prSourceGitea:
-		if s.forgeURL() == "" {
-			return fmt.Errorf("%s PR source needs an API base URL (--api-url or %s), for example https://host/api/v1", strings.ToLower(s.PRSource), forges.URLEnv)
-		}
-		return nil
+	if !forges.Supports(s.PRSource, forges.CapPRSource) {
+		return s.unsupportedPRSource()
 	}
-	return fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+	if forges.Normalize(s.PRSource) != forges.GitHub && s.forgeURL() == "" {
+		return fmt.Errorf("%s PR source needs an API base URL (--api-url or %s), for example https://host/api/v1", strings.ToLower(s.PRSource), forges.URLEnv)
+	}
+	return nil
+}
+
+// unsupportedPRSource names a PR source buzzsaw has no adapter for and the
+// ones the forge registry lists.
+func (s Source) unsupportedPRSource() error {
+	return fmt.Errorf("unsupported PR source %q (supported: %s)", s.PRSource, strings.Join(forges.Supporting(forges.CapPRSource), ", "))
 }
 
 // forgeURL is the explicit API root of a non-GitHub PR source, else the
@@ -206,14 +200,14 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 
 // prSource builds the PR-state delegate for the tekton backend.
 func (s Source) prSource(cache ghactions.Cache) (tekton.PRSource, error) {
-	switch strings.ToLower(s.PRSource) {
-	case "", prSourceGitHub:
+	switch forges.Normalize(s.PRSource) {
+	case forges.GitHub:
 		tok, err := ghactions.Token()
 		if err != nil {
 			return nil, err
 		}
 		return ghactions.New(s.Repo, ghactions.NewClient(tok), cache), nil
-	case prSourceForgejo, prSourceGitea:
+	case forges.Forgejo, forges.Gitea:
 		return forgeprs.New(forgeprs.Config{
 			Kind:    strings.ToLower(s.PRSource),
 			BaseURL: s.forgeURL(),
@@ -222,7 +216,7 @@ func (s Source) prSource(cache ghactions.Cache) (tekton.PRSource, error) {
 			Cache:   cache,
 		})
 	}
-	return nil, fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+	return nil, s.unsupportedPRSource()
 }
 
 // githubBacked reports whether PR state comes from GitHub: the
@@ -234,11 +228,7 @@ func (s Source) githubBacked() bool {
 	if s.Backend != "tekton" {
 		return true
 	}
-	switch strings.ToLower(s.PRSource) {
-	case "", prSourceGitHub:
-		return true
-	}
-	return false
+	return forges.Normalize(s.PRSource) == forges.GitHub
 }
 
 // Fetch lists runs for the source window.

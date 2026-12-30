@@ -23,7 +23,7 @@ const unstickMetricsPrefix = "buzzsaw_unstick_"
 func runUnstick(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("unstick", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
+	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Supporting(forges.CapUnstick), ", "))
 	repo := fs.String("repo", "", "repository as OWNER/REPO (required)")
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
@@ -41,6 +41,10 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	format := fs.String("format", unstick.FormatJSON, "output format: "+strings.Join(unstick.Formats(), " or ")+" (markdown is the weekly dry-run report)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := forges.CheckFlag(*forgeName, forges.CapUnstick); err != nil {
+		fmt.Fprintln(stderr, "unstick:", err)
 		return 2
 	}
 	if *format != unstick.FormatJSON && *format != unstick.FormatMarkdown {
@@ -138,14 +142,12 @@ func writeUnstick(w io.Writer, format string, rep unstick.Report) error {
 	return writeJSON(w, rep)
 }
 
-// openUnstickForge picks the unstick adapter. Only GitHub has one so far; the
-// other forges run the merge queue (buzzsaw queue) but not the PR triage.
+// openUnstickForge picks the unstick adapter. The caller has checked name with
+// forges.CheckFlag; the error here covers a forge registered as capable with
+// no adapter wired in.
 func openUnstickForge(name, repo, apiURL string, readOnly bool) (unstick.Forge, error) {
-	switch strings.ToLower(name) {
-	case "", forges.GitHub:
-		return ghforge.Open(repo, apiURL, readOnly)
-	case forges.Forgejo, forges.Gitea, forges.GitLab:
-		return nil, fmt.Errorf("--forge %s is not supported by unstick yet (supported: github); the merge queue supports it", name)
+	if forges.Normalize(name) != forges.GitHub {
+		return nil, fmt.Errorf("--forge %s has no PR triage adapter", name)
 	}
-	return nil, fmt.Errorf("unknown --forge %q (want one of %s)", name, strings.Join(forges.Names(), ", "))
+	return ghforge.Open(repo, apiURL, readOnly)
 }

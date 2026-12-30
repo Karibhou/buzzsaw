@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,8 +30,72 @@ const (
 // flag does; it applies to every forge.
 const URLEnv = "BUZZSAW_FORGE_URL"
 
-// Names lists the accepted values of --forge.
-func Names() []string { return []string{GitHub, Forgejo, Gitea, GitLab} }
+// Capability is one part of buzzsaw that needs an adapter per forge.
+type Capability string
+
+// Capabilities a forge can have. The values name them in error messages.
+const (
+	CapQueue    Capability = "queue"
+	CapUnstick  Capability = "unstick"
+	CapLoop     Capability = "loop"
+	CapPRSource Capability = "PR source"
+)
+
+// registry records what each forge supports, in the order help text lists
+// them. Flag help and validation derive from it, so a new adapter is
+// announced by adding its capability here.
+var registry = []struct {
+	name string
+	caps []Capability
+}{
+	{GitHub, []Capability{CapQueue, CapUnstick, CapLoop, CapPRSource}},
+	{Forgejo, []Capability{CapQueue, CapPRSource}},
+	{Gitea, []Capability{CapQueue, CapPRSource}},
+	{GitLab, []Capability{CapQueue}},
+}
+
+// Names lists the forges the merge queue accepts for --forge.
+func Names() []string { return Supporting(CapQueue) }
+
+// Supporting lists the forges that have capability c.
+func Supporting(c Capability) []string {
+	var names []string
+	for _, f := range registry {
+		if slices.Contains(f.caps, c) {
+			names = append(names, f.name)
+		}
+	}
+	return names
+}
+
+// Supports reports whether the named forge has capability c. Names are case
+// insensitive and an empty name is the default, GitHub.
+func Supports(name string, c Capability) bool {
+	return slices.Contains(Supporting(c), Normalize(name))
+}
+
+// Normalize returns the canonical spelling of a forge name: lower case, with
+// GitHub for an empty one.
+func Normalize(name string) string {
+	if name == "" {
+		return GitHub
+	}
+	return strings.ToLower(name)
+}
+
+// CheckFlag validates a --forge value for the command that needs capability
+// c. The error tells a forge the command does not cover yet from an unknown
+// one, and lists the forges the command honors.
+func CheckFlag(name string, c Capability) error {
+	supported := strings.Join(Supporting(c), ", ")
+	switch {
+	case Supports(name, c):
+		return nil
+	case Supports(name, CapQueue):
+		return fmt.Errorf("--forge %s is not supported by %s yet (supported: %s); the merge queue supports it", name, c, supported)
+	}
+	return fmt.Errorf("unknown --forge %q (want one of %s)", name, supported)
+}
 
 // Options are the forge-independent settings.
 type Options struct {
