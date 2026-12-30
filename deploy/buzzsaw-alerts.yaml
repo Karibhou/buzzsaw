@@ -195,6 +195,23 @@ spec:
             summary: Buzzsaw queue reconcile ticks are erroring
             description: Ticks are returning errors (forge, auth, network or CI dispatch failure) for the labelled lane, or for the integration lane when the series is an integrate one.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuetickerrors
+        - alert: BuzzsawQueueIntegrateTickPanics
+          # A recovered panic unwinds past the health recording in
+          # Integrator.Tick, so it never reaches
+          # buzzsaw_queue_integrate_tick_errors_total and the tick error
+          # rule stays flat for it, while the loop's retry usually succeeds
+          # and keeps the last-tick-success gauge and /healthz green. The
+          # series is label-free and written on every exposition, so it
+          # exists at 0 from the first scrape and increase() alone carries
+          # it (no first-series handling as in BuzzsawServe5xx).
+          expr: increase(buzzsaw_queue_integrate_tick_panics_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw integration lane ticks are panicking
+            description: The integration lane's tick has panicked and been recovered in the last 30 minutes, a buzzsaw bug rather than a forge failure. The loop retries the tick, so the tick error, stuck and liveness signals all stay green while lane tips only the panicked tick was carrying sit unmerged on their lane branches.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueueintegratetickpanics
         - alert: BuzzsawQueueStuck
           expr: |
             buzzsaw_queue_last_tick_success_seconds > 1800
