@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 )
 
 // sourceFlags registers the flags shared by measure and diagnose.
@@ -31,9 +33,24 @@ func backendFlags(fs *flag.FlagSet, s *app.Source) {
 	fs.StringVar(&s.Backend, "adapter", "github-actions", "CI backend: github-actions or tekton")
 	fs.StringVar(&s.Kubeconfig, "kubeconfig", "", "kubeconfig path for the tekton adapter (default: KUBECONFIG, ~/.kube/config, or in-cluster)")
 	fs.StringVar(&s.Namespace, "namespace", "", "Tekton namespace for the tekton adapter (default: kubeconfig context, else default)")
-	fs.StringVar(&s.PRSource, "pr-source", "github", "forge that serves PR state for the tekton adapter: github (default, needs GH_TOKEN), forgejo or gitea")
+	fs.StringVar(&s.PRSource, "pr-source", "github", prSourceFlagHelp())
 	fs.StringVar(&s.ForgeURL, "api-url", "", "API root of a non-GitHub PR source, for example https://host/api/v1 (default env BUZZSAW_FORGE_URL)")
 	fs.StringVar(&s.TokenEnv, "token-env", "", "environment variable holding the PR source token (default per forge: FORGEJO_TOKEN, GITEA_TOKEN)")
+}
+
+// prSourceFlagHelp describes --pr-source from the forge registry's
+// capability table, the same table ValidateBackend reads, so the help lists
+// exactly the PR sources the tekton backend honors and cannot drift from
+// the validation; the default's token note stays on github.
+func prSourceFlagHelp() string {
+	parts := make([]string, 0, 4)
+	for _, n := range forges.Supporting(forges.CapPRSource) {
+		if n == forges.GitHub {
+			n += " (default, needs GH_TOKEN)"
+		}
+		parts = append(parts, n)
+	}
+	return "forge that serves PR state for the tekton adapter: " + strings.Join(parts, ", ")
 }
 
 // signalContext cancels on SIGINT and SIGTERM. SIGTERM is what a Kubernetes

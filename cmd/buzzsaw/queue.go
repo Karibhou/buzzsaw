@@ -31,8 +31,11 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/procmetrics"
 )
 
-const queueUsage = `Usage:
-  buzzsaw queue run     -repo OWNER/REPO -base BRANCH   run the queue for real (-forge github|forgejo|gitea|gitlab, temp branches)
+// queueUsage is the queue's top-level usage. Its -forge synopsis derives
+// from the forge registry, the same table the --forge help reads, so the
+// usage cannot list a forge the queue rejects.
+var queueUsage = `Usage:
+  buzzsaw queue run     -repo OWNER/REPO -base BRANCH   run the queue for real (-forge ` + strings.Join(forges.Names(), "|") + `, temp branches)
   buzzsaw queue shadow  -repo OWNER/REPO -base BRANCH   run virtual queues read-only against a live repo
   buzzsaw queue report  -events FILE                    summarise an event log (optionally compare with real merges)
 

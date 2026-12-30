@@ -146,7 +146,7 @@ Cost per PR is about 3 calls (PR detail, check runs, combined status), less when
 
 ## Other forges
 
-The classifier and executor use the `unstick.Forge` interface (list open PRs, PR detail, checks, files, update-branch, rerun, merge, comment), not GitHub types. The GitHub adapter (`internal/unstick/ghforge`) is first; implement the interface for Forgejo, Gitea or GitLab and add a rules profile.
+The classifier and executor use the `unstick.Forge` interface (list open PRs, PR detail, checks, files, update-branch, rerun, merge, comment), not GitHub types. The GitHub adapter (`internal/unstick/ghforge`) is first; implement the interface for Forgejo, Gitea or GitLab, add the forge's `unstick` capability to the registry table in `internal/mergeq/forges/forges.go` (the `--forge` help and validation derive from it), and add a rules profile.
 
 ## Tested and not tested
 
