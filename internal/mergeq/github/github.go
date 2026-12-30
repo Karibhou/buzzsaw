@@ -10,40 +10,31 @@
 package github
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
 
 const (
-	perPage        = 100
-	maxPages       = 50
-	httpTimeout    = 30 * time.Second
-	defaultLabel   = "queue"
-	defaultFailed  = "queue/failed"
-	defaultHold    = "hold"
-	maxErrBody     = 300
-	refPrefix      = "refs/heads/"
-	defaultBaseURL = "https://api.github.com"
+	perPage       = 100
+	maxPages      = 50
+	defaultLabel  = "queue"
+	defaultFailed = "queue/failed"
+	defaultHold   = "hold"
+	refPrefix     = "refs/heads/"
 )
 
 // DefaultExcludeBranchPrefixes are forward-merge branches.
 var DefaultExcludeBranchPrefixes = []string{"sync/", "topup/"}
-
-const secondaryLimitWait = time.Minute
 
 // Config selects the repository and the labels that carry policy.
 type Config struct {
@@ -83,14 +74,12 @@ type Config struct {
 }
 
 // ErrDryRun is returned for a write attempted with Config.DryRun set.
-var ErrDryRun = errors.New("github: dry run, write refused")
+var ErrDryRun = ghrest.ErrDryRun
 
 // Forge is the GitHub adapter.
 type Forge struct {
-	c     Config
-	mu    sync.Mutex
-	until time.Time          // do not call the API before this: the rate limit is spent
-	rate  *forge.RateTracker // last X-RateLimit-Remaining and -Reset seen
+	c  Config
+	rc *ghrest.Client // the shared GitHub REST transport: headers, retries, rate-limit waits
 
 	// cleanupErrors counts temp ref deletes that failed while rolling back a
 	// failed batch build, so a leaked branch is visible without a log.
@@ -100,7 +89,7 @@ type Forge struct {
 // New fills defaults.
 func New(c Config) *Forge {
 	if c.BaseURL == "" {
-		c.BaseURL = defaultBaseURL
+		c.BaseURL = ghrest.DefaultBaseURL
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	if c.QueueLabel == "" {
@@ -115,125 +104,35 @@ func New(c Config) *Forge {
 	if c.ExcludeBranchPrefixes == nil {
 		c.ExcludeBranchPrefixes = DefaultExcludeBranchPrefixes
 	}
-	if c.HTTPClient == nil {
-		c.HTTPClient = &http.Client{Timeout: httpTimeout}
-	}
-	return &Forge{c: c, rate: forge.NewRateTracker("X-RateLimit-Remaining", "X-RateLimit-Reset")}
+	// No retries: the queue's writes are batch builds, and a retried create
+	// that actually landed answers 422 on the already-created ref, which
+	// reads as a conflict and tears the batch down. Rate-limit resets due
+	// within a quarter hour are waited out, as before.
+	return &Forge{c: c, rc: &ghrest.Client{
+		BaseURL: c.BaseURL, Token: c.Token, TokenSource: c.TokenSource,
+		HTTP: c.HTTPClient, DryRun: c.DryRun, Log: c.Log,
+		MaxAttempts: 1, MaxRateWait: ghrest.DefaultMaxRateWait,
+	}}
 }
 
 func (g *Forge) Kind() string { return "github" }
 
-type apiError struct {
-	status int
-	body   string
-}
-
-func (e *apiError) Error() string { return fmt.Sprintf("github: HTTP %d: %s", e.status, e.body) }
-
 func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, error) {
-	if g.c.DryRun && method != http.MethodGet {
-		return 0, ErrDryRun
-	}
-	var rd io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return 0, err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, g.c.BaseURL+"/repos/"+g.c.Repo+path, rd)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	tok := g.c.Token
-	if g.c.TokenSource != nil {
-		t, err := g.c.TokenSource(ctx)
-		if err != nil {
-			return 0, err
-		}
-		tok = t
-	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if err := g.waitRateLimit(ctx); err != nil {
-		return 0, err
-	}
-	resp, err := g.c.HTTPClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	g.noteRateLimit(resp, body)
-	g.rate.Note(resp)
-	if resp.StatusCode >= 300 {
-		msg := string(body)
-		if len(msg) > maxErrBody {
-			msg = msg[:maxErrBody]
-		}
-		return resp.StatusCode, &apiError{resp.StatusCode, msg}
-	}
-	if out != nil && len(body) > 0 {
-		if err := json.Unmarshal(body, out); err != nil {
-			return resp.StatusCode, err
-		}
-	}
-	return resp.StatusCode, nil
-}
-
-const (
-	maxRateWait    = 15 * time.Minute
-	rateLimitSlack = 2 * time.Second
-	// rateWaitLogThreshold is how long a rate-limit wait must run before it
-	// is logged; shorter waits are normal pacing and would only add noise.
-	rateWaitLogThreshold = 30 * time.Second
-)
-
-// noteRateLimit records when a spent limit resets, so every later call waits
-// instead of burning requests that can only fail.
-func (g *Forge) noteRateLimit(resp *http.Response, body []byte) {
-	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
-		return
-	}
-	var until time.Time
-	if ra, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
-		until = time.Now().Add(time.Duration(ra) * time.Second)
-	} else if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			until = time.Unix(reset, 0).Add(rateLimitSlack)
-		}
-	}
-	if until.IsZero() && strings.Contains(strings.ToLower(string(body)), "rate limit") {
-		until = time.Now().Add(secondaryLimitWait) // secondary limit without headers
-	}
-	if until.IsZero() {
-		return
-	}
-	if max := time.Now().Add(maxRateWait); until.After(max) {
-		until = max
-	}
-	g.mu.Lock()
-	if until.After(g.until) {
-		g.until = until
-	}
-	g.mu.Unlock()
+	return g.rc.Do(ctx, method, "/repos/"+g.c.Repo+path, in, out)
 }
 
 // RateRemaining is the request budget GitHub reported on the latest response.
 func (g *Forge) RateRemaining() (int, bool) {
-	b, known := g.rate.Budget()
-	return b.Remaining, known
+	rem, _, known := g.rc.RateBudget()
+	return rem, known
 }
 
 // RateBudget implements forge.RateReporter: the budget GitHub advertised in its
-// X-RateLimit-Remaining and X-RateLimit-Reset headers on the latest response.
-func (g *Forge) RateBudget() (forge.RateBudget, bool) { return g.rate.Budget() }
+// X-RateLimit-Remaining and -Reset headers on the latest response.
+func (g *Forge) RateBudget() (forge.RateBudget, bool) {
+	rem, reset, known := g.rc.RateBudget()
+	return forge.RateBudget{Remaining: rem, Reset: reset}, known
+}
 
 // RetryStats implements forge.RetryReporter. The adapter retries nothing, so
 // every reading is zero except the temp ref deletes that failed while rolling
@@ -247,28 +146,6 @@ func (g *Forge) RetryStats() forge.RetryStats {
 func (g *Forge) Request(ctx context.Context, method, path string, in, out any) (int, error) {
 	return g.do(ctx, method, path, in, out)
 }
-
-func (g *Forge) waitRateLimit(ctx context.Context) error {
-	g.mu.Lock()
-	d := time.Until(g.until)
-	until := g.until
-	g.mu.Unlock()
-	if d <= 0 {
-		return nil
-	}
-	if d > rateWaitLogThreshold {
-		g.logf("github: rate budget spent, waiting %s until reset at %s (measured from response headers)", d.Round(time.Second), until.Format(time.RFC3339))
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
-
-// logf writes one adapter diagnostic when Config.Log is set.
-func (g *Forge) logf(format string, args ...any) { forge.Logf(g.c.Log, format, args...) }
 
 func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var r struct {
@@ -365,9 +242,9 @@ func (g *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 		code, err := g.do(ctx, http.MethodPost, "/merges", map[string]string{
 			"base": name, "head": m.HeadSHA, "commit_message": fmt.Sprintf("Merge #%d into queue batch", m.Number),
 		}, &r)
-		var ae *apiError
+		var ae *ghrest.APIError
 		switch {
-		case errors.As(err, &ae) && ae.status == http.StatusConflict:
+		case errors.As(err, &ae) && ae.Status == http.StatusConflict:
 			forge.CleanupDelete(ctx, g, name, &g.cleanupErrors, g.c.Log)
 			return "", &forge.ConflictError{PR: m.Number}
 		case err != nil:
@@ -585,9 +462,9 @@ const notFastForward = "not a fast forward"
 
 func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
 	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+base, map[string]any{"sha": sha, "force": false}, nil)
-	var ae *apiError
-	if errors.As(err, &ae) && ae.status == http.StatusUnprocessableEntity &&
-		strings.Contains(strings.ToLower(ae.body), notFastForward) {
+	var ae *ghrest.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity &&
+		strings.Contains(strings.ToLower(ae.Body), notFastForward) {
 		return forge.ErrBaseMoved
 	}
 	return err
@@ -595,8 +472,8 @@ func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
 
 func (g *Forge) DeleteRef(ctx context.Context, name string) error {
 	_, err := g.do(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
-	var ae *apiError
-	if errors.As(err, &ae) && (ae.status == http.StatusUnprocessableEntity || ae.status == http.StatusNotFound) {
+	var ae *ghrest.APIError
+	if errors.As(err, &ae) && (ae.Status == http.StatusUnprocessableEntity || ae.Status == http.StatusNotFound) {
 		return nil
 	}
 	return err
@@ -627,8 +504,8 @@ func (g *Forge) Dequeue(ctx context.Context, number int, reason string) error {
 		return err
 	}
 	_, err := g.do(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%s", number, url.PathEscape(g.c.QueueLabel)), nil, nil)
-	var ae *apiError
-	if err != nil && !(errors.As(err, &ae) && ae.status == http.StatusNotFound) {
+	var ae *ghrest.APIError
+	if err != nil && !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
 		return err
 	}
 	return g.Comment(ctx, number, "Removed from the merge queue: "+reason)

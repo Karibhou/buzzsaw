@@ -34,7 +34,7 @@ func backendFlags(fs *flag.FlagSet, s *app.Source) {
 	fs.StringVar(&s.Kubeconfig, "kubeconfig", "", "kubeconfig path for the tekton adapter (default: KUBECONFIG, ~/.kube/config, or in-cluster)")
 	fs.StringVar(&s.Namespace, "namespace", "", "Tekton namespace for the tekton adapter (default: kubeconfig context, else default)")
 	fs.StringVar(&s.PRSource, "pr-source", "github", prSourceFlagHelp())
-	fs.StringVar(&s.ForgeURL, "api-url", "", "API root of a non-GitHub PR source, for example https://host/api/v1 (default env BUZZSAW_FORGE_URL)")
+	fs.StringVar(&s.ForgeURL, "api-url", "", "API root of a non-GitHub PR source, or of a GitHub Enterprise deployment for capacity issue filing, for example https://host/api/v1 (default env BUZZSAW_FORGE_URL)")
 	fs.StringVar(&s.TokenEnv, "token-env", "", "environment variable holding the PR source token (default per forge: FORGEJO_TOKEN, GITEA_TOKEN)")
 }
 

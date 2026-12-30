@@ -64,6 +64,13 @@ buzzsaw serve --capacity-file-issues
 
 The token is `BUZZSAW_CAPACITY_TOKEN`, else `GH_TOKEN` / `gh auth token`. The state file needs a persistent cache dir (no `--no-cache`).
 
+Issue filing talks to the GitHub REST API root of the source: `--api-url`
+(or `BUZZSAW_FORGE_URL`) on a GitHub Enterprise deployment, `https://api.github.com`
+otherwise, and the token fallback resolves that host's `gh` credential. Filing
+shares the process-wide GitHub rate budget that `/metrics` reports, retries
+transient transport errors and 5xx responses, and fails a tick whose rate
+limit is spent instead of stalling the refresh (the next tick retries).
+
 ## Settings
 
 | Env | Flag | Default |

@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 )
 
 func newTestGitHub(t *testing.T, h http.HandlerFunc) *GitHub {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	g := NewGitHub("tok", "capacity")
+	g := NewGitHub("", "tok", "capacity")
 	g.BaseURL = srv.URL + "/"
 	g.HTTP = srv.Client()
 	return g
@@ -29,9 +33,12 @@ func newRateLimitedGitHub(t *testing.T, remaining string, status int) *GitHub {
 }
 
 func TestNewGitHubDefaults(t *testing.T) {
-	g := NewGitHub("tok", "lbl")
-	if g.BaseURL != githubAPI || g.Token != "tok" || g.Label != "lbl" || g.HTTP == nil || g.HTTP.Timeout != githubTimeout {
+	g := NewGitHub("", "tok", "lbl")
+	if g.BaseURL != ghrest.DefaultBaseURL || g.Token != "tok" || g.Label != "lbl" {
 		t.Fatalf("unexpected defaults: %+v", g)
+	}
+	if g := NewGitHub("https://ghe.example.com/api/v3", "tok", "lbl"); g.BaseURL != "https://ghe.example.com/api/v3" {
+		t.Fatalf("api root not kept: %+v", g)
 	}
 }
 
@@ -175,15 +182,19 @@ func TestGitHubDoErrors(t *testing.T) {
 	t.Run("error body is truncated", func(t *testing.T) {
 		g := newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = w.Write([]byte(strings.Repeat("e", maxErrBodyChars*3)))
+			_, _ = w.Write([]byte(strings.Repeat("e", ghrest.MaxErrBody*3)))
 		})
 		err := g.Comment(ctx, "o/r", 1, "x")
-		if err == nil || !strings.Contains(err.Error(), "422") || len(err.Error()) > maxErrBodyChars+100 {
+		if err == nil || !strings.Contains(err.Error(), "422") || len(err.Error()) > ghrest.MaxErrBody+100 {
 			t.Fatalf("err=%v", err)
 		}
 	})
-	t.Run("low rate limit on failure asks to retry later", func(t *testing.T) {
-		g := newRateLimitedGitHub(t, "3", http.StatusForbidden)
+	t.Run("spent rate limit fails the tick instead of stalling it", func(t *testing.T) {
+		g := newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
 		err := g.Close(ctx, "o/r", 1)
 		if err == nil || !strings.Contains(err.Error(), "rate limit") {
 			t.Fatalf("err=%v", err)
@@ -200,6 +211,23 @@ func TestGitHubDoErrors(t *testing.T) {
 		g.BaseURL = "http://127.0.0.1:1/"
 		if err := g.Comment(ctx, "o/r", 1, "x"); err == nil {
 			t.Fatal("want transport error")
+		}
+	})
+	t.Run("transient 5xx is retried within the tick", func(t *testing.T) {
+		calls := 0
+		g := newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		if err := g.Comment(ctx, "o/r", 1, "x"); err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls=%d, want one retry after the 5xx", calls)
 		}
 	})
 }

@@ -46,7 +46,7 @@ func (s Source) capacityManager() *capacity.Manager {
 	}
 	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: oplog.Infof, LogWarn: oplog.Warnf, LogErr: oplog.Errorf}
 	if cfg.FileIssues {
-		m.Forge = capacityForge(cfg)
+		m.Forge = s.capacityForge(cfg)
 	}
 	capacityManagers[key] = m
 	return m
@@ -65,17 +65,24 @@ func CapacityFilingErrors() map[string]uint64 {
 }
 
 // capacityForge builds the issue writer from BUZZSAW_CAPACITY_TOKEN, else the
-// usual GitHub token. It returns nil when no token exists.
-func capacityForge(cfg capacity.Config) capacity.IssueForge {
+// usual GitHub token for the source's API root. It returns nil when no token
+// exists. On a GitHub-backed source the filer targets the same API root as
+// the source (--api-url, so issue filing works on GitHub Enterprise); a
+// non-GitHub PR source keeps filing against github.com, as before.
+func (s Source) capacityForge(cfg capacity.Config) capacity.IssueForge {
 	tok := strings.TrimSpace(os.Getenv(capacity.EnvToken))
+	apiURL := ""
+	if s.githubBacked() {
+		apiURL = s.forgeURL()
+	}
 	if tok == "" {
-		t, err := ghactions.Token()
+		t, err := ghactions.TokenForURL(apiURL)
 		if err != nil {
 			return nil
 		}
 		tok = t
 	}
-	return capacity.NewGitHub(tok, cfg.Label)
+	return capacity.NewGitHub(apiURL, tok, cfg.Label)
 }
 
 // withCapacity measures runner queue wait including jobs still queued, runs

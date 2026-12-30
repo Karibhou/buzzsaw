@@ -1,7 +1,6 @@
 package citrigger
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,11 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 )
 
 const (
-	defaultGitHubAPI    = "https://api.github.com"
-	githubAPIVersion    = "2022-11-28"
 	dispatchTimeout     = 15 * time.Second
 	maxDispatchInputLen = 65535
 )
@@ -42,39 +41,22 @@ func (g GitHubActions) Trigger(ctx context.Context, t Target) error {
 	if len(prs) > maxDispatchInputLen {
 		return errors.New("citrigger: PR list too large for a workflow input")
 	}
-	body, err := json.Marshal(map[string]any{
-		"ref":    t.Ref,
-		"inputs": map[string]string{"sha": t.SHA, "base": t.Base, "prs": string(prs)},
-	})
-	if err != nil {
-		return err
+	c := &ghrest.Client{
+		BaseURL: g.BaseURL, Token: g.Token,
+		// A dispatch is not idempotent: a retry after a lost response can
+		// start two identical builds of the same ref, so one attempt only.
+		MaxAttempts: 1,
 	}
-	base := g.BaseURL
-	if base == "" {
-		base = defaultGitHubAPI
+	if g.Client != nil {
+		c.HTTP = g.Client
+	} else {
+		c.HTTP = &http.Client{Timeout: dispatchTimeout}
 	}
-	u := fmt.Sprintf("%s/repos/%s/%s/actions/workflows/%s/dispatches", base,
-		url.PathEscape(g.Owner), url.PathEscape(g.Repo), url.PathEscape(g.Workflow))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
-	if g.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.Token)
-	}
-	c := g.Client
-	if c == nil {
-		c = &http.Client{Timeout: dispatchTimeout}
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return statusError("workflow dispatch", resp, g.Token)
-	}
-	return nil
+	_, err = c.Do(ctx, http.MethodPost, fmt.Sprintf("repos/%s/%s/actions/workflows/%s/dispatches",
+		url.PathEscape(g.Owner), url.PathEscape(g.Repo), url.PathEscape(g.Workflow)),
+		map[string]any{
+			"ref":    t.Ref,
+			"inputs": map[string]string{"sha": t.SHA, "base": t.Base, "prs": string(prs)},
+		}, nil)
+	return err
 }

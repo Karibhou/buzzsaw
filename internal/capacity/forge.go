@@ -1,17 +1,15 @@
 package capacity
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 )
 
 // NewIssue is an issue to open.
@@ -116,12 +114,8 @@ func fakeURL(repo string, n int) string {
 }
 
 const (
-	githubAPI       = "https://api.github.com"
-	githubTimeout   = 30 * time.Second
-	findPerPage     = 100
-	findMaxPages    = 5
-	rateStopBelow   = 10
-	maxErrBodyChars = 300
+	findPerPage  = 100
+	findMaxPages = 5
 )
 
 // GitHub is the REST IssueForge. It needs a token that can write issues in
@@ -133,50 +127,27 @@ type GitHub struct {
 	HTTP    *http.Client
 }
 
-// NewGitHub builds a client for api.github.com.
-func NewGitHub(token, label string) *GitHub {
-	return &GitHub{BaseURL: githubAPI, Token: token, Label: label, HTTP: &http.Client{Timeout: githubTimeout}}
+// NewGitHub builds a client for apiURL, the GitHub REST root: empty means
+// https://api.github.com; a GitHub Enterprise deployment passes its own root,
+// for example https://ghe.example.com/api/v3, so issue filing works there too.
+func NewGitHub(apiURL, token, label string) *GitHub {
+	if apiURL == "" {
+		apiURL = ghrest.DefaultBaseURL
+	}
+	return &GitHub{BaseURL: apiURL, Token: token, Label: label}
 }
 
+// do runs one GitHub REST call on the shared transport. A fresh client per
+// call keeps the exported fields the source of truth, and carries no
+// rate-limit wait state: the filer is a background tick, so a spent limit
+// surfaces as this tick's error and the next tick retries on its own
+// schedule instead of stalling the panel refresh. Transient transport errors
+// and 5xx responses are retried within the call, and every response reports
+// the core budget into the process-wide accounting /metrics exposes.
 func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error {
-	var rd io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(g.BaseURL, "/")+"/"+path, rd)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "buzzsaw")
-	req.Header.Set("Authorization", "Bearer "+g.Token)
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := g.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if rem, perr := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); perr == nil && rem < rateStopBelow && resp.StatusCode >= http.StatusBadRequest {
-		return errors.New("github rate limit nearly exhausted; will retry on a later tick")
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("github %s %s: %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), maxErrBodyChars)])))
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(body, out)
+	c := &ghrest.Client{BaseURL: g.BaseURL, Token: g.Token, HTTP: g.HTTP, Budget: ghactions.DefaultBudget}
+	_, err := c.Do(ctx, method, path, in, out)
+	return err
 }
 
 type ghIssue struct {
