@@ -13,7 +13,11 @@ ServiceMonitor on port `metrics`. The same endpoint
 serves `GET /healthz` for readiness. It answers 503 until a round succeeds
 and whenever the last success is older than three pacing intervals.
 The liveness probe `GET /healthz?probe=liveness` allows that interval
-from startup for the first success. A stalled loop is restarted.
+from startup for the first success. A stalled loop is restarted, except
+while it has suspended applying because its guard state cannot be saved:
+the probes answer 200 with the suspension as their reason then, since a
+restart would replay the last batch off the stale state file (see
+[BuzzsawLoopStale](#buzzsawloopstale)).
 See [docs/loop.md](../docs/loop.md) for the loop and its metrics.
 
 ## BuzzsawLoopStale
@@ -36,13 +40,22 @@ intervals minus the `for` duration, or the alert is pre-empted again. A
 supervised run retries a round that cannot read the forge, so a persistent
 failure pages here and then restarts on the liveness probe; the restart
 resets the gauge, so the alert resolves and fires again while the cause
-lasts. A failure to save the state file still exits the process. Then:
+lasts. A failure to save the guard state does not exit either: the run
+suspends applying and keeps retrying the save, so it pages here without the
+liveness probe ever restarting it (the probes answer 200 with the suspension
+as their reason, because a restart would replay the last batch off the
+stale state file). Then:
 
 - `buzzsaw_loop_rounds_total` rising means rounds run but fail; the failed
   `round` events in the `--events` log carry the error after `cause:`
   (revoked token, forge outage, rate budget) and survive a pod recreation.
   The pod's stderr (`kubectl logs`, adding `--previous` after a restart)
   has the same error live.
+- `buzzsaw_loop_state_save_errors_total` rising means the guard state
+  cannot be saved (a full, read-only or detached state volume): the loop
+  has suspended applying until a save succeeds, so nothing is duplicated
+  while the alert fires. Fix the volume; applying then resumes on its own,
+  and no restart is needed.
 - `buzzsaw_loop_rounds_total` flat means the round is hung.
 - `buzzsaw_loop_review_gate_errors_total` rising alone does not stall the
   loop; it only means branch updates are not held.

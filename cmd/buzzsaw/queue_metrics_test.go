@@ -128,9 +128,10 @@ func TestServeMetricsCarriesRuntimeAndBuildGauges(t *testing.T) {
 }
 
 // serveMetrics wires the health function into GET /healthz: 200 with an ok
-// body while the run is healthy, 503 with the reason when it is not, and no
-// endpoint at all without one, so no listener can answer a probe 200 without
-// checking anything.
+// body while the run is healthy, 200 with the reason when it is healthy for
+// a stated one, 503 with the reason when it is not, and no endpoint at all
+// without one, so no listener can answer a probe 200 without checking
+// anything.
 func TestServeMetricsHealthz(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -139,6 +140,9 @@ func TestServeMetricsHealthz(t *testing.T) {
 		body   string
 	}{
 		{name: "healthy", health: func(bool) (bool, string) { return true, "ok" }, code: http.StatusOK, body: "ok\n"},
+		{name: "healthy with a reason carries it", health: func(bool) (bool, string) {
+			return true, "applying is suspended: the guard state cannot be saved"
+		}, code: http.StatusOK, body: "applying is suspended: the guard state cannot be saved\n"},
 		{name: "unhealthy carries the reason", health: func(bool) (bool, string) {
 			return false, "last successful round 10m0s ago, bound 27m0s"
 		}, code: http.StatusServiceUnavailable, body: "last successful round 10m0s ago, bound 27m0s\n"},

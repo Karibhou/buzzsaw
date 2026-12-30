@@ -14,7 +14,12 @@
 # and the ledger, so the volume is the manifest's reason to exist. The pod
 # restarts on failure by way of a Deployment, /healthz fails when the last
 # successful round is stale, and a restart from a missing state file says
-# so on stderr and in buzzsaw_loop_state_fresh_start on /metrics. The pod
+# so on stderr and in buzzsaw_loop_state_fresh_start on /metrics. A state
+# volume that exists but cannot be written suspends applying instead of
+# exiting: the loop keeps watching, counts every failed save in
+# buzzsaw_loop_state_save_errors_total and answers /healthz 200 with the
+# suspension as its reason, because a restart would replay the last batch
+# off the stale file. The pod
 # template's prometheus.io annotations let annotation-based collectors find
 # that /metrics exposition on port 9103; a Prometheus Operator cluster can
 # instead select the buzzsaw-loop Service with a ServiceMonitor on port

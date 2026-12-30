@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,11 +143,25 @@ func TestWatchMetricsExposition(t *testing.T) {
 			},
 		},
 		{
+			name:       "failed state saves are counted, retries included",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.recordState(3, 1, 512)
+				m.stateSaveError()
+				m.stateSaveError()
+			},
+			want: []string{
+				"buzzsaw_loop_state_save_errors_total 2",
+			},
+		},
+		{
 			name:    "no state gauges until a size is recorded",
 			prefix:  "buzzsaw_unstick_",
 			actions: []string{"merge"},
 			record:  func(m *watchMetrics) {},
-			notWant: []string{"state_entries", "state_file_bytes", "state_fresh_start"},
+			notWant: []string{"state_entries", "state_file_bytes", "state_fresh_start", "state_save_errors_total"},
 		},
 	}
 	for _, tc := range cases {
@@ -185,7 +200,10 @@ func TestWatchMetricsExposition(t *testing.T) {
 // clock: healthy while the last fully successful round is within the bound,
 // 503 with a reason once it is older, and healthy again after the next
 // successful round, so a supervisor sees a run whose rounds hang or fail
-// every time without the process having to die first.
+// every time without the process having to die first. A run that suspended
+// applying because its guard state cannot be saved answers healthy with the
+// suspension as its reason on both probes, whatever the gauge says, since a
+// restart would replay the last batch off the stale state file.
 func TestWatchMetricsHealthz(t *testing.T) {
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	interval := 9 * time.Minute
@@ -195,9 +213,16 @@ func TestWatchMetricsHealthz(t *testing.T) {
 		initialSuccess bool
 		// rounds are the ok flags of rounds recorded after the advance, so a
 		// case can leave the signal stale or refresh it.
-		rounds   []bool
-		ok       bool
-		liveness bool
+		rounds []bool
+		// suspended marks the run as having stopped applying because the
+		// guard state cannot be saved: both probes stay healthy, since a
+		// restart would replay the last batch off the stale state file.
+		suspended bool
+		// unsuspend lifts the suspension before probing, so a case can prove
+		// the bound comes back with it.
+		unsuspend bool
+		ok        bool
+		liveness  bool
 	}{
 		{name: "cold start", age: 10 * time.Second},
 		{name: "failed first round", age: 10 * time.Second, rounds: []bool{false}},
@@ -211,6 +236,11 @@ func TestWatchMetricsHealthz(t *testing.T) {
 			rounds: []bool{false, false}, ok: false},
 		{name: "a successful round recovers the probe", age: watchHealthBound(interval) + time.Second,
 			rounds: []bool{false, true}, ok: true},
+		{name: "suspension keeps a never-successful run healthy", rounds: []bool{false}, suspended: true, ok: true},
+		{name: "suspension keeps a stale run healthy", age: watchHealthBound(interval) + time.Second,
+			initialSuccess: true, rounds: []bool{false, false}, suspended: true, ok: true},
+		{name: "suspension lifted restores the bound", age: watchHealthBound(interval) + time.Second,
+			initialSuccess: true, rounds: []bool{false, false}, suspended: true, unsuspend: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,12 +255,18 @@ func TestWatchMetricsHealthz(t *testing.T) {
 			for _, ok := range tc.rounds {
 				m.round(nil, false, ok)
 			}
+			if tc.suspended {
+				m.setApplySuspended(true)
+			}
+			if tc.unsuspend {
+				m.setApplySuspended(false)
+			}
 			ok, detail := m.healthz(watchHealthBound(interval))(tc.liveness)
 			if ok != tc.ok {
 				t.Fatalf("healthz = %t (%q), want %t", ok, detail, tc.ok)
 			}
-			if ok != (detail == "ok") {
-				t.Fatalf("detail %q does not match the verdict", detail)
+			if ok && detail != "ok" && !strings.Contains(detail, "suspended") {
+				t.Fatalf("unexpected healthy detail %q", detail)
 			}
 			if !ok && !strings.Contains(detail, "bound") && !strings.Contains(detail, "first successful round") {
 				t.Fatalf("unexpected unhealthy detail %q", detail)
@@ -435,8 +471,8 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 13 {
-		t.Errorf("loop families stated %d times, want 13:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 14 {
+		t.Errorf("loop families stated %d times, want 14:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
@@ -534,6 +570,28 @@ func requireExitOne(t *testing.T, done <-chan int, stderr *syncBuffer) {
 	}
 }
 
+// waitRounds blocks until the event log holds n round events, failing the
+// test if the run behind done exits or the wait times out first.
+func waitRounds(t *testing.T, done <-chan int, events string, n int, stderr *syncBuffer) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(events)
+		if strings.Count(string(b), `"ev":"round"`) >= n {
+			return
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("supervised watch exited %d before round %d; stderr:\n%s", code, n, stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no round %d; stderr:\n%s", n, stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // requireSecondRound drives a supervised watch against forge until it logs a
 // second round, then stops it with the kill switch.
 func requireSecondRound(t *testing.T, forge http.Handler) {
@@ -548,23 +606,7 @@ func requireSecondRound(t *testing.T, forge http.Handler) {
 	events := filepath.Join(dir, "events.jsonl")
 	stderr := newSyncBuffer()
 	done := loopExit(loopApplyArgs(t, ts.URL, "-watch", "-metrics-addr", "127.0.0.1:0", "-events", events), stderr)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		b, _ := os.ReadFile(events)
-		if strings.Count(string(b), `"ev":"round"`) >= 2 {
-			break
-		}
-		select {
-		case code := <-done:
-			t.Fatalf("supervised watch exited %d before a second round; stderr:\n%s", code, stderr.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no second round; stderr:\n%s", stderr.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitRounds(t, done, events, 2, stderr)
 
 	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -609,6 +651,148 @@ func TestRunLoopUnsupervisedExitsOnFailedRound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stderr := newSyncBuffer()
 			requireExitOne(t, loopExit(loopApplyArgs(t, ts.URL, tc.extra...), stderr), stderr)
+		})
+	}
+}
+
+// countingLoopGitHub counts the mutating requests the loop makes. While the
+// guard state cannot be saved, applying is suspended, so the one batch that
+// was already applied must stay the only one.
+type countingLoopGitHub struct {
+	loopGitHub
+	mu     sync.Mutex
+	writes int
+}
+
+func (c *countingLoopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		c.mu.Lock()
+		c.writes++
+		c.mu.Unlock()
+	}
+	c.loopGitHub.ServeHTTP(w, r)
+}
+
+func (c *countingLoopGitHub) writeCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writes
+}
+
+// unwritableStatePath returns a state path whose load starts fresh (the file
+// is missing) but whose every save fails: the temp file the atomic save
+// writes is a directory, so the write fails for as long as the run lasts,
+// the way a full, read-only or detached state volume does.
+func unwritableStatePath(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := os.Mkdir(p+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestRunLoopSupervisedSuspendsApplyWhenStateSaveFails proves the fix for the
+// restart-reapply cycle: a supervised run whose guard state cannot be saved
+// applies one batch once, then stops applying while it keeps watching and
+// retrying the save, instead of exiting into a restart that replays the
+// batch off the stale state file. The probes answer healthy with the
+// suspension as their reason, because a liveness restart is that replay.
+func TestRunLoopSupervisedSuspendsApplyWhenStateSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	killFile := filepath.Join(dir, "kill")
+	t.Setenv(bzloop.KillFileEnv, killFile)
+	t.Setenv("GH_TOKEN", "test-token")
+
+	state := unwritableStatePath(t)
+	forge := &countingLoopGitHub{}
+	ts := httptest.NewServer(forge)
+	t.Cleanup(ts.Close)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen: %v", err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+
+	events := filepath.Join(dir, "events.jsonl")
+	stderr := newSyncBuffer()
+	done := loopExit([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+		"-apply", "-watch", "-batch", "1", "-interval", "100ms", "-no-cache",
+		"-state", state, "-metrics-addr", addr, "-events", events}, stderr)
+
+	// a third round proves the run survived its first failed save and kept
+	// watching, which exiting used to take away
+	waitRounds(t, done, events, 3, stderr)
+
+	// the batch the first round applied is still the only forge write: later
+	// rounds collect and report, but applying stays off until a save succeeds
+	if got := forge.writeCount(); got != 1 {
+		t.Errorf("forge writes = %d, want 1: applying must not repeat while the state cannot be saved", got)
+	}
+	if !strings.Contains(stderr.String(), "applying is suspended") {
+		t.Errorf("a run that suspends applying must say so on stderr:\n%s", stderr.String())
+	}
+	log, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "saving state") {
+		t.Errorf("the failed saves are missing from the round events:\n%s", log)
+	}
+
+	// the failing saves are counted, so the state volume is tellable from a
+	// healthy one on /metrics, and the probe names the suspension
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !regexp.MustCompile(`buzzsaw_loop_state_save_errors_total [1-9]\d*`).Match(mb) {
+		t.Errorf("failed state saves are not counted on /metrics:\n%s", mb)
+	}
+	hresp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, _ := io.ReadAll(hresp.Body)
+	hresp.Body.Close()
+	if hresp.StatusCode != http.StatusOK || !strings.Contains(string(hb), "suspended") {
+		t.Errorf("/healthz = %d %q, want 200 naming the suspension", hresp.StatusCode, hb)
+	}
+
+	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireExitOne(t, done, stderr)
+}
+
+// TestRunLoopExitsOnStateSaveFailure keeps the exit for unsupervised runs: a
+// one-shot, or a watch without a metrics address, whose state cannot be
+// saved reports failure instead of silently losing its guards.
+func TestRunLoopExitsOnStateSaveFailure(t *testing.T) {
+	t.Setenv(bzloop.KillFileEnv, "")
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(loopGitHub{})
+	t.Cleanup(ts.Close)
+
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"one round", nil},
+		{"watch without metrics address", []string{"-watch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := newSyncBuffer()
+			args := append([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+				"-apply", "-interval", "100ms", "-no-cache", "-state", unwritableStatePath(t)}, tc.extra...)
+			requireExitOne(t, loopExit(args, stderr), stderr)
+			if !strings.Contains(stderr.String(), "saving state") {
+				t.Errorf("the failed save must be named on stderr:\n%s", stderr.String())
+			}
 		})
 	}
 }

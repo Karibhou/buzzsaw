@@ -347,7 +347,12 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 				fmt.Fprintln(w, detail)
 				return
 			}
-			fmt.Fprintln(w, "ok")
+			// A healthy verdict normally says just ok; a probe that is healthy
+			// for a stated reason (a loop that suspended applying because its
+			// guard state cannot be saved) says the reason, so an operator
+			// curling the endpoint sees why the probe is not ordering a
+			// restart.
+			fmt.Fprintln(w, detail)
 		})
 	}
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}

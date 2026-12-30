@@ -58,6 +58,16 @@ type watchMetrics struct {
 	// file, so a restart that silently reset the guards is distinguishable
 	// from a first run (loop only; unstick keeps no state).
 	stateFresh bool
+	// stateSaveErrs counts guard state saves that failed, including the
+	// retries while applying is suspended, so a persistently failing state
+	// volume is distinguishable from a healthy one the way event log write
+	// failures already are (loop only).
+	stateSaveErrs int
+	// applySuspended records that the loop stopped applying because the
+	// guard state cannot be saved: the probes answer healthy while it holds,
+	// since a restart would replay the last batch off the stale state file
+	// (loop only).
+	applySuspended bool
 	// eventErrs reads the event log's write failure count for the exposition;
 	// nil until a watch log bridges metrics and events, and then the family
 	// reports zero.
@@ -119,6 +129,25 @@ func (m *watchMetrics) recordStateFresh() {
 	m.stateFresh = true
 }
 
+// stateSaveError records one failed guard state save: the round's guard
+// updates were not persisted, so the loop suspended applying until a save
+// succeeds. Every failed save counts, including the retries while suspended.
+func (m *watchMetrics) stateSaveError() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stateSaveErrs++
+}
+
+// setApplySuspended records whether the loop stopped applying because the
+// guard state cannot be saved, so the health probes can tell a deliberately
+// suspended run (healthy: restarting it would replay the last batch off the
+// stale state file) from a stalled one (unhealthy).
+func (m *watchMetrics) setApplySuspended(b bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applySuspended = b
+}
+
 // reviewGateError records one round whose review gate could not be read, so
 // the loop failed open and did not hold branch updates.
 func (m *watchMetrics) reviewGateError() {
@@ -150,6 +179,7 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 		m.metric(w, "state_entries", "gauge", "PR entries in the persisted guard state.", float64(m.state.entries))
 		m.metric(w, "state_ledger_entries", "gauge", "Unstick ledger entries in the persisted guard state.", float64(m.state.ledger))
 		m.metric(w, "state_file_bytes", "gauge", "Size of the guard state file in bytes (0 when not yet written).", float64(m.state.bytes))
+		m.metric(w, "state_save_errors_total", "counter", "Guard state saves that failed, including the retries while applying is suspended: the round's guard updates were not persisted, so the loop stopped applying until a save succeeds (see State).", float64(m.stateSaveErrs))
 	}
 	if m.stateFresh {
 		m.metric(w, "state_fresh_start", "gauge", "The run started from a missing guard state file (1), so re-admit budgets, comment and action dedupe, and the ledger began empty; with the start warning this tells a state-losing restart from a first run.", 1)
@@ -224,11 +254,19 @@ func (m *watchMetrics) sinceOK() time.Duration {
 }
 
 // healthz requires a recent successful round for readiness. Liveness allows
-// one full bound from startup for the first round to finish.
+// one full bound from startup for the first round to finish. A run that
+// suspended applying because the guard state cannot be saved answers healthy
+// on both probes: restarting it would replay the last batch off the stale
+// state file, the exact cycle the suspension exists to break, so the probe
+// must not order one; the failing rounds still age the last-success gauge
+// and BuzzsawLoopStale still pages.
 func (m *watchMetrics) healthz(bound time.Duration) healthProbe {
 	return func(liveness bool) (bool, string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		if m.applySuspended {
+			return true, "applying is suspended: the guard state cannot be saved, and a restart would re-apply the last batch"
+		}
 		since := m.sinceOK()
 		if since > bound {
 			return false, fmt.Sprintf("no successful round for %s, bound %s", since.Round(time.Second), bound)
