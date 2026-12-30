@@ -58,8 +58,8 @@ Removing the `buzzsaw/needs-author` label and posting the re-admit comment are s
 
 | Guard | Default | Env |
 |---|---|---|
-| Max re-admits per PR | 2 | `BUZZSAW_LOOP_MAX_READMITS` (`--max-readmits`) |
-| Cool-down after an ejection or touch | 30m | `BUZZSAW_LOOP_COOLDOWN` (`--cooldown`) |
+| Max re-admits per PR | 2 | `BUZZSAW_LOOP_MAX_READMITS` (`--max-readmits`); a value that is not a positive integer keeps the default and logs one WARN line |
+| Cool-down after an ejection or touch | 30m | `BUZZSAW_LOOP_COOLDOWN` (`--cooldown`); a value that is not a positive Go duration keeps the default and logs one WARN line |
 | Parking | after the cap | a human removing `buzzsaw/loop-parked` resets the count |
 | One comment per class and head | always | none |
 | One rerun or update per head | always | none |

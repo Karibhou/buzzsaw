@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/oplog"
+
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
 )
 
@@ -38,17 +40,38 @@ const (
 )
 
 func envInt(name string, def int) int {
-	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n > 0 {
-		return n
-	}
-	return def
+	return envPositive(name, def, "a positive integer", strconv.Atoi)
 }
 
 func envDur(name string, def time.Duration) time.Duration {
-	if d, err := time.ParseDuration(os.Getenv(name)); err == nil && d > 0 {
-		return d
+	return envPositive(name, def, "a positive Go duration such as 9m", time.ParseDuration)
+}
+
+// envPositive parses name with parse and keeps def when it is unset, empty,
+// unparsable or not positive; a set but rejected value is warned about.
+func envPositive[T int | time.Duration](name string, def T, want string, parse func(string) (T, error)) T {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
 	}
+	if v, err := parse(raw); err == nil && v > 0 {
+		return v
+	}
+	warnRejected(name, raw, want, def)
 	return def
+}
+
+// warned remembers the name and value pairs already reported, so a knob read
+// on every round logs its rejected value once per process, not once per read.
+var warned sync.Map
+
+// warnRejected logs one warning naming the variable, the rejected value and
+// the default kept, so an operator is not left believing a typo took effect.
+func warnRejected(name, raw, want string, def any) {
+	if _, dup := warned.LoadOrStore(name+"="+raw, true); dup {
+		return
+	}
+	oplog.Warnf("ignoring %s=%q: want %s; keeping default %v", name, raw, want, def)
 }
 
 // EnvInt reads a positive integer from the environment, or returns def.

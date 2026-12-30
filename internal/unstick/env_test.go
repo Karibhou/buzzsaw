@@ -1,8 +1,13 @@
 package unstick
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
 func TestEnvIntFallsBackUnlessPositiveInteger(t *testing.T) {
@@ -81,5 +86,28 @@ func TestTTLReadsEnvOrDefault(t *testing.T) {
 	t.Setenv(TTLEnv, "10s")
 	if got := TTL(); got != 10*time.Second {
 		t.Fatalf("TTL() = %v, want 10s", got)
+	}
+}
+
+func TestEnvRejectedValueWarnsOnce(t *testing.T) {
+	var buf bytes.Buffer
+	defer oplog.Swap(oplog.New(&buf, slog.LevelDebug))()
+	t.Setenv("BUZZSAW_TEST_WARN_INT", "1.0")
+	t.Setenv("BUZZSAW_TEST_WARN_DUR", "2 hr")
+	t.Setenv("BUZZSAW_TEST_WARN_OK", "3")
+	for i := 0; i < 2; i++ {
+		EnvInt("BUZZSAW_TEST_WARN_INT", 6)
+		EnvDur("BUZZSAW_TEST_WARN_DUR", time.Minute)
+		EnvInt("BUZZSAW_TEST_WARN_OK", 6)
+		EnvInt("BUZZSAW_TEST_WARN_UNSET", 6)
+	}
+	out := buf.String()
+	if n := strings.Count(out, "level=WARN"); n != 2 {
+		t.Fatalf("want 2 warnings, got %d:\n%s", n, out)
+	}
+	for _, want := range []string{"BUZZSAW_TEST_WARN_INT", "1.0", "BUZZSAW_TEST_WARN_DUR", "2 hr", "keeping default"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log missing %q:\n%s", want, out)
+		}
 	}
 }
