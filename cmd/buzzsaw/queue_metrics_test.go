@@ -42,6 +42,13 @@ func (s *syncBuffer) String() string {
 // A listener that cannot bind at start is retried, so metrics come up once
 // the port frees instead of being gone for the rest of the run.
 func TestServeMetricsRetriesBind(t *testing.T) {
+	// The production backoff waits a full second before the first retry,
+	// which is all this test would measure, so shrink the bounds for the
+	// run and restore them for the rest of the package.
+	defaultMin, defaultMax := metricsRetryMin, metricsRetryMax
+	metricsRetryMin, metricsRetryMax = 5*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { metricsRetryMin, metricsRetryMax = defaultMin, defaultMax })
+
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("cannot listen: %v", err)
@@ -52,7 +59,7 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 	stderr := newSyncBuffer()
 	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, nil, stderr)
 
-	deadline := time.Now().Add(5 * metricsRetryMin)
+	deadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(stderr.String(), "retrying") {
 		if time.Now().After(deadline) {
 			t.Fatalf("no retry logged; stderr %q", stderr.String())
@@ -212,7 +219,7 @@ func TestRunQueueShadowServesMetrics(t *testing.T) {
 			go func() {
 				done <- runQueueShadow([]string{"-repo", "org/example", "-api-url", srv.URL,
 					"-variants", tc.variants, "-metrics-addr", addr, "-events", events,
-					"-poll", "50ms", "-duration", "3s"}, io.Discard, newSyncBuffer())
+					"-poll", "50ms", "-duration", "500ms"}, io.Discard, newSyncBuffer())
 			}()
 
 			deadline := time.Now().Add(2 * time.Second)

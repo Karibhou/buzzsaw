@@ -228,7 +228,7 @@ func TestRunQueueShadowHealthzFailsWhenEveryTickFails(t *testing.T) {
 	go func() {
 		done <- runQueueShadow([]string{"-repo", "org/example", "-api-url", srv.URL,
 			"-variants", "1:1:0", "-metrics-addr", addr, "-events", events,
-			"-poll", "50ms", "-duration", "5s"}, io.Discard, newSyncBuffer())
+			"-poll", "50ms", "-duration", "500ms"}, io.Discard, newSyncBuffer())
 	}()
 
 	end := time.Now().Add(4 * time.Second)

@@ -51,16 +51,22 @@ const (
 	defaultCacheTTL      = 20 * time.Second
 	variantFields        = 3
 	metricsHeaderTimeout = 5 * time.Second
-	// metricsRetryMin and metricsRetryMax bound the backoff between attempts
-	// to bind the metrics listener when it fails (for example, port in use).
-	metricsRetryMin = time.Second
-	metricsRetryMax = time.Minute
 	// healthSinceOKPolls is how many -poll intervals the /healthz probe lets
 	// pass without a successful reconcile tick before it answers 503. A small
 	// multiple above one tolerates a failed or slow tick (the loop retries
 	// both) while a queue failing every tick still trips the probe within
 	// minutes, and it scales with -poll so a healthy idle queue never trips it.
 	healthSinceOKPolls = 3
+)
+
+// metricsRetryMin and metricsRetryMax bound the backoff between attempts
+// to bind the metrics listener when it fails (for example, port in use).
+// They are variables, not constants, so tests can shrink the first retry
+// to milliseconds instead of waiting out the production backoff; a run
+// keeps whatever values were in effect when serveMetrics captured them.
+var (
+	metricsRetryMin = time.Second
+	metricsRetryMax = time.Minute
 )
 
 // newLogger returns the operational logger on stderr: leveled key=value
@@ -345,13 +351,16 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 		})
 	}
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
+	// The retry bounds are read here, before the goroutine below starts, so a
+	// test that restores them after its run cannot race the goroutine's reads.
+	retryMin, retryMax := metricsRetryMin, metricsRetryMax
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
 	}()
 	go func() {
 		logger := newLogger(stderr)
-		backoff := metricsRetryMin
+		backoff := retryMin
 		for {
 			err := srv.ListenAndServe()
 			if err == nil || errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
@@ -363,7 +372,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 				return
 			case <-time.After(backoff):
 			}
-			backoff = min(2*backoff, metricsRetryMax)
+			backoff = min(2*backoff, retryMax)
 		}
 	}()
 }

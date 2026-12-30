@@ -405,7 +405,7 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		done <- runLoop([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
-			"-apply", "-watch", "-batch", "1", "-interval", "1s", "-no-cache",
+			"-apply", "-watch", "-batch", "1", "-interval", "100ms", "-no-cache",
 			"-state", filepath.Join(dir, "state.json"), "-metrics-addr", addr, "-events", events},
 			io.Discard, stderr)
 	}()
@@ -510,7 +510,7 @@ func (idleLoopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // state file, plus extra flags.
 func loopApplyArgs(t *testing.T, apiURL string, extra ...string) []string {
 	return append([]string{"-repo", "o/r", "-api-url", apiURL, "-profile", "hive", "-ack-owner", "hive",
-		"-apply", "-interval", "1s", "-no-cache", "-state", filepath.Join(t.TempDir(), "state.json")}, extra...)
+		"-apply", "-interval", "100ms", "-no-cache", "-state", filepath.Join(t.TempDir(), "state.json")}, extra...)
 }
 
 // loopExit runs the loop in the background; its exit code arrives on the
