@@ -144,7 +144,9 @@ from something else sharing it, or the claim was swapped for a smaller one),
 delete the cache's own entry files, `<cache-dir>/[0-9a-f]*.json` (32 hex
 characters plus `.json`): that is always safe, because the entries are
 immutable API results that the next miss re-fetches. The history store
-under `<cache-dir>/history/` is not disposable; leave it alone. On the
+under `<cache-dir>/history/` is not disposable; leave it alone. Serve
+itself removes store files there that nothing has written for longer than
+`BUZZSAW_HISTORY_RETENTION`, since every point in them has expired. On the
 shipped manifest the cache survives pod
 replacement on the `buzzsaw-cache` claim, including that history store; the
 Deployment's `Recreate` strategy trades a short outage on rollout for that

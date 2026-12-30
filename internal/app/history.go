@@ -27,11 +27,19 @@ const (
 
 var (
 	storesMu sync.Mutex
-	stores   = map[string]*history.Store{}
+	stores   = map[string]*heldStore{}
 
 	historyErrsMu sync.Mutex
 	historyErrs   = map[string]uint64{}
 )
+
+// heldStore is an open history store with what PruneTelemetry needs to decide
+// whether to keep it.
+type heldStore struct {
+	*history.Store
+	repo string
+	used time.Time
+}
 
 // historyLogf logs history store write failures; tests may redirect it.
 var historyLogf = oplog.Errorf
@@ -74,12 +82,13 @@ func (s Source) historyStore() *history.Store {
 	path := filepath.Join(dir, "history", name+".json")
 	storesMu.Lock()
 	defer storesMu.Unlock()
-	if st, ok := stores[path]; ok {
-		return st
+	st := stores[path]
+	if st == nil {
+		st = &heldStore{Store: history.Open(path, history.RetentionFromEnv(), history.MaxBucketsFromEnv()), repo: s.Repo}
+		stores[path] = st
 	}
-	st := history.Open(path, history.RetentionFromEnv(), history.MaxBucketsFromEnv())
-	stores[path] = st
-	return st
+	st.used = time.Now()
+	return st.Store
 }
 
 // backfillBuckets builds the hourly history for the first deploy from data

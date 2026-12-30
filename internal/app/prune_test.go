@@ -1,0 +1,106 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/history"
+)
+
+// resetStores empties the process-wide store registry around a test.
+func resetStores(t *testing.T) {
+	t.Helper()
+	PruneTelemetry(nil, 0)
+	t.Cleanup(func() { PruneTelemetry(nil, 0) })
+}
+
+func TestPruneTelemetry(t *testing.T) {
+	const live, gone = "o/live", "o/gone"
+	resetStores(t)
+	dir := t.TempDir()
+	for _, repo := range []string{live, gone} {
+		s := Source{Repo: repo, CacheDir: dir}
+		s.historyStore()
+		s.noteHistoryError(errors.New("disk full"))
+		s.noteEnrichError(enrichIssues, errors.New("forbidden"))
+	}
+	PruneTelemetry(map[string]bool{live: true}, 0)
+
+	if n := HistoryStoresHeld(); n != 1 {
+		t.Errorf("stores held = %d, want 1", n)
+	}
+	writes, enrich := HistoryWriteErrors(), PanelEnrichErrors()
+	if writes[live] != 1 || enrich[live][enrichIssues] != 1 {
+		t.Errorf("live repo lost its counts: %v %v", writes, enrich)
+	}
+	if _, ok := writes[gone]; ok {
+		t.Errorf("history error count kept for a dropped repo: %v", writes)
+	}
+	if _, ok := enrich[gone]; ok {
+		t.Errorf("enrich error count kept for a dropped repo: %v", enrich)
+	}
+}
+
+// One live repo requested with many branches must not hold a store for each,
+// and a store dropped by the cap must come back with its data.
+func TestPruneTelemetryCapsStoresPerBranch(t *testing.T) {
+	resetStores(t)
+	src := Source{Repo: "o/branches", CacheDir: t.TempDir()}
+	branch := func(b string) *history.Store {
+		s := src
+		s.Branch = b
+		return s.historyStore()
+	}
+	first := branch("a")
+	if err := first.Record(histNow, map[string]float64{history.MergesPerHr: 1}); err != nil {
+		t.Fatal(err)
+	}
+	second := branch("b")
+	third := branch("c")
+	// Pin the order rather than rely on the clock's resolution.
+	storesMu.Lock()
+	for _, st := range stores {
+		switch st.Store {
+		case first:
+			st.used = histNow
+		case second:
+			st.used = histNow.Add(time.Minute)
+		case third:
+			st.used = histNow.Add(time.Hour)
+		}
+	}
+	storesMu.Unlock()
+
+	PruneTelemetry(map[string]bool{src.Repo: true}, 2)
+	if n := HistoryStoresHeld(); n != 2 {
+		t.Fatalf("stores held = %d, want the cap of 2", n)
+	}
+	if branch("b") != second || branch("c") != third {
+		t.Error("a recently used store was dropped before the oldest")
+	}
+	if again := branch("a"); again == first || again.Empty() {
+		t.Error("the oldest store must be dropped and reopen with its saved data")
+	}
+}
+
+func TestSweepHistoryFiles(t *testing.T) {
+	resetStores(t)
+	s := Source{Repo: "o/held", CacheDir: t.TempDir()}
+	if err := s.historyStore().Record(histNow, map[string]float64{history.MergesPerHr: 1}); err != nil {
+		t.Fatal(err)
+	}
+	expired := filepath.Join(s.CacheDir, "history", "o__expired@.json")
+	if err := os.WriteFile(expired, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	SweepHistoryFiles(time.Now().Add(2 * history.RetentionFromEnv()))
+	if _, err := os.Stat(expired); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expired store file kept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.CacheDir, "history", "o__held@.json")); err != nil {
+		t.Errorf("file of an open store removed: %v", err)
+	}
+}

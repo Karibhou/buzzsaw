@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,8 @@ const (
 	fileVersion  = 1
 	filePerm     = 0o644
 	dirPerm      = 0o755
+	storeExt     = ".json"
+	tmpPrefix    = ".history-"
 )
 
 // Stat keys, in panel order.
@@ -295,7 +298,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".history-*")
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), tmpPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -313,6 +316,36 @@ func (s *Store) save() error {
 		return err
 	}
 	return os.Rename(tmp.Name(), s.path)
+}
+
+// Sweep removes the store files in dir (and temporary files a crashed save
+// left behind) that were last written before the retention window. A store
+// never holds a point newer than its last write, so everything in such a file
+// has already expired and no retained trend is lost. Paths in held belong to
+// open stores and are kept. A missing dir is not an error.
+func Sweep(dir string, now time.Time, retention time.Duration, held map[string]bool) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// The same bucket-aligned cut trim uses.
+	cut := now.UTC().Add(-retention).Truncate(bucket)
+	var errs []error
+	for _, e := range ents {
+		path := filepath.Join(dir, e.Name())
+		ours := filepath.Ext(path) == storeExt || strings.HasPrefix(e.Name(), tmpPrefix)
+		if !ours || !e.Type().IsRegular() || held[path] {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.ModTime().Before(cut) {
+			err = os.Remove(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // View renders the series on the hourly grid ending at the bucket of now.

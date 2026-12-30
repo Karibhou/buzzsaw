@@ -354,6 +354,7 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_cache_entries Panel cache entries held.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_cache_entries gauge")
 	fmt.Fprintf(w, "buzzsaw_panel_cache_entries %d\n", len(c.entries))
+	fmt.Fprintf(w, "# HELP buzzsaw_history_stores History stores held in memory.\n# TYPE buzzsaw_history_stores gauge\nbuzzsaw_history_stores %d\n", app.HistoryStoresHeld())
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_refresh_errors_total Failed panel refreshes.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_errors_total counter")
 	for _, r := range repos {

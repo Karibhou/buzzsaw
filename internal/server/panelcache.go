@@ -183,7 +183,20 @@ func (c *panelCache) evict() {
 	}
 	if oldestKey != "" {
 		delete(c.entries, oldestKey)
+		c.pruneTelemetry()
 	}
+}
+
+// pruneTelemetry must be called with c.mu held. It drops the per-repo state
+// the app package holds for repos that no longer have an entry, so the cap and
+// the idle sweep bound that state too. A refresh still running for an evicted
+// entry can add its repo back; the next sweep drops it again.
+func (c *panelCache) pruneTelemetry() {
+	live := make(map[string]bool, len(c.entries))
+	for _, e := range c.entries {
+		live[e.src.Repo] = true
+	}
+	app.PruneTelemetry(live, c.max)
 }
 
 // panelKey is the cache key for /v1/panel: the semantic panel identity (every
@@ -340,6 +353,8 @@ func (c *panelCache) tick(b Backend) {
 		case <-c.ctx.Done():
 			return
 		case <-t.C:
+			// Outside c.mu: the disk scan must not hold up requests.
+			app.SweepHistoryFiles(time.Now())
 			if !c.sweep(b) {
 				return
 			}
@@ -347,8 +362,8 @@ func (c *panelCache) tick(b Backend) {
 	}
 }
 
-// sweep runs one tick: it drops idle entries and starts refreshes for the
-// rest. A panic here is recovered so it cannot kill the process: it is
+// sweep runs one tick: it drops idle entries (and the telemetry state of repos
+// left without one) and starts refreshes for the rest. A panic here is recovered so it cannot kill the process: it is
 // logged and counted like a refresh panic, and the ticker is marked stopped
 // so the next /v1/panel request starts a fresh one. It reports whether the
 // ticker should keep running.
@@ -370,5 +385,6 @@ func (c *panelCache) sweep(b Backend) (ok bool) {
 			c.start(b, e)
 		}
 	}
+	c.pruneTelemetry()
 	return true
 }
