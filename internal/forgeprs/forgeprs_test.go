@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/tekton"
 )
 
@@ -105,7 +105,7 @@ func TestPullRequest(t *testing.T) {
 			srv := httptest.NewServer(f.handler(t))
 			defer srv.Close()
 			s, err := New(Config{Kind: "forgejo", BaseURL: srv.URL + "/api/v1", Token: "tok", Repo: "o/r",
-				Cache: ghactions.DirCache{Dir: t.TempDir()}})
+				Cache: diskcache.DirCache{Dir: t.TempDir()}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestPullRequestFiles(t *testing.T) {
 	f := &fakeForge{pull: `{}`, files: names, pageSize: 50}
 	srv := httptest.NewServer(f.handler(t))
 	defer srv.Close()
-	s, err := New(Config{BaseURL: srv.URL + "/api/v1", Repo: "o/r", Cache: ghactions.DirCache{Dir: t.TempDir()}})
+	s, err := New(Config{BaseURL: srv.URL + "/api/v1", Repo: "o/r", Cache: diskcache.DirCache{Dir: t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestNewRequiresBaseURL(t *testing.T) {
 // separate cache entries: a read against one host never serves the other's
 // state.
 func TestCacheScopeKeysByHost(t *testing.T) {
-	cache := ghactions.DirCache{Dir: t.TempDir()}
+	cache := diskcache.DirCache{Dir: t.TempDir()}
 	one := &fakeForge{pull: `{"state":"closed","merged":true}`}
 	srvOne := httptest.NewServer(one.handler(t))
 	defer srvOne.Close()
@@ -220,5 +220,34 @@ func TestCacheScopeKeysByHost(t *testing.T) {
 	}
 	if got := len(two.requests()); got != 1 {
 		t.Errorf("the second host saw %d reads, want 1 (no cache sharing)", got)
+	}
+}
+
+// TestForgePRSurfaceRegistered covers this package's half of the surface
+// registry through a full read: PR state fetched through a disk cache is
+// counted under the forgepr label in /metrics (a miss on the first read, a
+// hit on the cached second read) rather than landing under "other". The
+// counters are process-wide, so the assertion compares snapshots from
+// before and after the two reads.
+func TestForgePRSurfaceRegistered(t *testing.T) {
+	f := &fakeForge{pull: `{"state":"closed","merged":true}`}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	s, err := New(Config{BaseURL: srv.URL + "/api/v1", Repo: "o/r", Cache: diskcache.DirCache{Dir: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := diskcache.ReadCacheStats()
+	for range 2 {
+		if _, err := s.PullRequest(context.Background(), 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := diskcache.ReadCacheStats()
+	if want := before.Misses["forgepr"] + 1; after.Misses["forgepr"] != want {
+		t.Errorf("misses under forgepr = %d after the reads, want %d", after.Misses["forgepr"], want)
+	}
+	if want := before.Hits["forgepr"] + 1; after.Hits["forgepr"] != want {
+		t.Errorf("hits under forgepr = %d after the reads, want %d", after.Hits["forgepr"], want)
 	}
 }

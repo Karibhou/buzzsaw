@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
-	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/history"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
@@ -161,13 +161,13 @@ func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, a
 			s.noteEnrichError(enrichReviewTimings, terr)
 		}
 	}
-	var cache ghactions.Cache = ghactions.NopCache{}
+	var cache diskcache.Cache = diskcache.NopCache{}
 	if !s.NoCache {
 		dir := s.CacheDir
 		if dir == "" {
 			dir = DefaultCacheDir()
 		}
-		cache = ghactions.DirCache{Dir: dir}
+		cache = diskcache.DirCache{Dir: dir}
 	}
 	clocks, sampled, total, ok := ReviewClocks(ctx, ad, cache, runs, prs, now, spans, timings)
 	sum, known := reviewSummary(clocks, sampled, total)

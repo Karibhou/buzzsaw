@@ -21,7 +21,8 @@ type Adapter interface {
 `internal/ghactions` talks to the REST API through a small `API` interface. Tests
 use a fake. The HTTP client retries with backoff and waits out rate limits
 (Retry-After or X-RateLimit-Reset). Completed-run jobs and closed PRs are cached
-on disk. A re-run keeps its run id, so jobs are cached per run attempt. Runs
+on disk through the forge-neutral cache in `internal/diskcache`, which every
+backend shares. A re-run keeps its run id, so jobs are cached per run attempt. Runs
 whose `pull_requests` field is empty (common for fork PRs) are attributed through
 the PR list by head repo and branch within the PR lifetime.
 
@@ -66,8 +67,9 @@ GitHub adapter in and needs `GH_TOKEN`, like the GitHub Actions backend).
 `forgejo` and `gitea` name the Forgejo and Gitea v1 REST API
 (`internal/forgeprs`, `--api-url https://host/api/v1`, token from
 `FORGEJO_TOKEN` or `GITEA_TOKEN`): with those, `GH_TOKEN` is not required at
-all, and a closed PR's state and its file list are cached on disk the way the
-GitHub adapter caches them. GitLab is not a PR source yet. The panel's
+all, and a closed PR's state and its file list are cached through the same
+forge-neutral disk cache (`internal/diskcache`) the GitHub adapter uses, so
+one `--cache-dir` serves every backend. GitLab is not a PR source yet. The panel's
 GitHub-only enrichment (issue links, queue landing comments) is skipped for a
 non-GitHub PR source instead of failing against a forge that does not host
 the repository.

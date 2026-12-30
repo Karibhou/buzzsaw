@@ -21,6 +21,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
@@ -487,7 +488,7 @@ func TestMetricsExportsGithubRetries(t *testing.T) {
 func TestMetricsExportsDiskCacheStats(t *testing.T) {
 	h := New(fakeBackend(t))
 	scrape := func() string { return scrapeMetrics(h) }
-	c := ghactions.DirCache{Dir: t.TempDir()}
+	c := diskcache.DirCache{Dir: t.TempDir()}
 	var v struct{ N int }
 	if c.Load("jobs/o/r/123", &v) {
 		t.Fatal("expected miss before save")
@@ -523,7 +524,7 @@ func TestMetricsExportsDiskCacheSaveErrors(t *testing.T) {
 	dir := t.TempDir()
 	// Seed the cache family with a healthy miss and save first, so the
 	// counter is exercised at zero alongside the other cache series.
-	c := ghactions.DirCache{Dir: filepath.Join(dir, "cache")}
+	c := diskcache.DirCache{Dir: filepath.Join(dir, "cache")}
 	var v struct{ N int }
 	c.Load("jobs/o/r/123", &v)
 	c.Save("jobs/o/r/123", v)
@@ -533,7 +534,7 @@ func TestMetricsExportsDiskCacheSaveErrors(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bad := ghactions.DirCache{Dir: file}
+	bad := diskcache.DirCache{Dir: file}
 	bad.Save("jobs/o/r/456", v)
 	bad.Save("jobs/o/r/789", v)
 	body := scrape()

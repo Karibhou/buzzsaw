@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/restclient"
 )
 
@@ -39,12 +40,15 @@ const (
 	filesCacheKey = "forgepr/%s/%s/files/%d"
 )
 
-// Cache stores final PR state between calls. It is the same shape as the
-// GitHub adapter's cache, so one disk cache directory can serve both
-// backends; a nil cache (the default) reads through.
-type Cache interface {
-	Load(key string, v any) bool
-	Save(key string, v any)
+// Cache stores final PR state between calls; it is the shared disk cache
+// shape (internal/diskcache), so one cache directory serves every backend.
+type Cache = diskcache.Cache
+
+// The forgepr key prefix and its /metrics label, registered with the disk
+// cache so this package owns its own surface instead of the cache knowing
+// the prefix.
+func init() {
+	diskcache.RegisterSurface("forgepr/", "forgepr")
 }
 
 // pullRequest is the Forgejo and Gitea pull response, as far as the source
@@ -89,7 +93,7 @@ func New(c Config) (*Source, error) {
 	}
 	cache := c.Cache
 	if cache == nil {
-		cache = nopCache{}
+		cache = diskcache.NopCache{}
 	}
 	cl := restclient.Client{BaseURL: strings.TrimRight(c.BaseURL, "/") + "/repos/" + c.Repo, HTTP: c.HTTP}
 	if c.Token != "" {
@@ -106,15 +110,6 @@ func cacheScope(baseURL string) string {
 	}
 	return strings.TrimRight(baseURL, "/")
 }
-
-// nopCache disables caching.
-type nopCache struct{}
-
-// Load always misses.
-func (nopCache) Load(string, any) bool { return false }
-
-// Save does nothing.
-func (nopCache) Save(string, any) {}
 
 // PullRequest returns merge state for a PR. A closed PR is final, so the
 // first read caches it and later reads never touch the forge again.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panics"
@@ -143,22 +144,22 @@ func writeGithubRetries(w io.Writer) {
 }
 
 // writeCacheStats emits the disk cache family: hit and miss counters per
-// cache surface (a closed label set derived from the key prefix, so an
-// unauthenticated caller working through arbitrary repositories cannot grow
-// the exposition), the eviction counter by the cap that fired (a closed
-// two-value label set: entries or bytes), the label-free failed-write
-// counter, and label-free entry and on-disk byte gauges measured from the
-// cache directories in use. Nothing is emitted until a disk cache has been
-// used, so --no-cache serves no cache family.
+// cache surface (the label set the linked backends registered with the disk
+// cache, so an unauthenticated caller working through arbitrary repositories
+// cannot grow the exposition), the eviction counter by the cap that fired
+// (a closed two-value label set: entries or bytes), the label-free
+// failed-write counter, and label-free entry and on-disk byte gauges
+// measured from the cache directories in use. Nothing is emitted until a
+// disk cache has been used, so --no-cache serves no cache family.
 func writeCacheStats(w io.Writer) {
-	snap := ghactions.ReadCacheStats()
+	snap := diskcache.ReadCacheStats()
 	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 && len(snap.Evictions) == 0 && snap.SaveErrors == 0 {
 		return
 	}
 	var entries int
 	var size int64
 	for _, dir := range snap.Dirs {
-		e, b := ghactions.CacheUsage(dir)
+		e, b := diskcache.CacheUsage(dir)
 		entries += e
 		size += b
 	}

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
-	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/panics"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
@@ -60,7 +60,7 @@ func TestReviewClocksWorkerPanicSkipsPR(t *testing.T) {
 		{ID: 2, HeadSHA: "bbbbbbbb", CreatedAt: now, PRs: []ci.PRRef{{Number: 2}}},
 	}
 	prs := []ci.MergedPR{{Number: 1, MergedAt: now}, {Number: 2, MergedAt: now}}
-	clocks, sampled, total, ok := ReviewClocks(context.Background(), panicReviewSource{bad: 1}, ghactions.NopCache{}, runs, prs, now, nil, nil)
+	clocks, sampled, total, ok := ReviewClocks(context.Background(), panicReviewSource{bad: 1}, diskcache.NopCache{}, runs, prs, now, nil, nil)
 	if sampled != 1 || total != 2 || !ok {
 		t.Fatalf("sampled %d of %d ok %v, want the healthy PR sampled and ok", sampled, total, ok)
 	}

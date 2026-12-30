@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 )
 
 // SchemaVersion is bumped on breaking changes to Report.
@@ -119,18 +121,20 @@ func (c *Config) fill() {
 	}
 }
 
-// Cache stores settled results: the CI signals of an all-green commit. It has
-// the same shape as the cache the panel code uses, so a directory cache works.
-type Cache interface {
-	Load(key string, v any) bool
-	Save(key string, v any)
-}
+// Cache stores settled results: the CI signals of an all-green commit. It is
+// the shared disk cache shape (internal/diskcache), so one cache directory
+// serves every backend.
+type Cache = diskcache.Cache
 
 // NopCache disables caching.
-type NopCache struct{}
+type NopCache = diskcache.NopCache
 
-func (NopCache) Load(string, any) bool { return false }
-func (NopCache) Save(string, any)      {}
+// The checks cache key prefix and its /metrics label, registered with the
+// disk cache so this package owns its own surface instead of the cache
+// knowing the prefix.
+func init() {
+	diskcache.RegisterSurface("unstick/checks/", "unstick_checks")
+}
 
 // MemCache is a process-local cache, for serve.
 type MemCache struct {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
@@ -80,7 +81,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		if dir == "" {
 			dir = app.DefaultCacheDir()
 		}
-		cfg.Cache = ghactions.DirCache{Dir: dir}
+		cfg.Cache = diskcache.DirCache{Dir: dir}
 	}
 	ctx, stop := signalContext()
 	defer stop()

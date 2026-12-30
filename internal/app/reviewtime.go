@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
-	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/panics"
@@ -151,7 +151,7 @@ func clocksFor(ev prEvidence, number int, now time.Time, spans func(from, to tim
 // through ci.ReviewSource, closed PR evidence cached) and returns the head
 // clocks. ok is false when the adapter has no review source or nothing could
 // be read. sampled and total report coverage of the merged PR list.
-func ReviewClocks(ctx context.Context, ad ci.Adapter, cache ghactions.Cache, runs []ci.Run, prs []ci.MergedPR, now time.Time,
+func ReviewClocks(ctx context.Context, ad ci.Adapter, cache diskcache.Cache, runs []ci.Run, prs []ci.MergedPR, now time.Time,
 	spans func(from, to time.Time) ([][2]time.Time, bool), timings []review.Timing) (clocks []reviewtime.Clock, sampled, total int, ok bool) {
 	rs, isSrc := ad.(ci.ReviewSource)
 	if !isSrc || len(prs) == 0 {

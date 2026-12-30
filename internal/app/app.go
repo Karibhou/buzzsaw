@@ -14,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/forgeprs"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/loop"
@@ -172,13 +173,13 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 	if err := s.ValidateBackend(); err != nil {
 		return nil, err
 	}
-	var cache ghactions.Cache = ghactions.NopCache{}
+	var cache diskcache.Cache = diskcache.NopCache{}
 	if !s.NoCache {
 		dir := s.CacheDir
 		if dir == "" {
 			dir = DefaultCacheDir()
 		}
-		cache = ghactions.DirCache{Dir: dir}
+		cache = diskcache.DirCache{Dir: dir}
 	}
 	if s.Backend != "tekton" {
 		tok, err := ghactions.Token()
@@ -199,7 +200,7 @@ func (s Source) NewAdapter() (ci.Adapter, error) {
 }
 
 // prSource builds the PR-state delegate for the tekton backend.
-func (s Source) prSource(cache ghactions.Cache) (tekton.PRSource, error) {
+func (s Source) prSource(cache diskcache.Cache) (tekton.PRSource, error) {
 	switch forges.Normalize(s.PRSource) {
 	case forges.GitHub:
 		tok, err := ghactions.Token()

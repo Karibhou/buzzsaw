@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	bzloop "github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
@@ -82,7 +83,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	ucfg := unstick.Config{MaxPerInterval: *batch, Interval: *interval, Budget: *budget,
 		RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}, OwnerAck: *ackOwner}
 	if !*noCache {
-		ucfg.Cache = ghactions.DirCache{Dir: dir}
+		ucfg.Cache = diskcache.DirCache{Dir: dir}
 	}
 	cfg := bzloop.Config{Repo: *repo, Base: *base, Rules: rules, Unstick: ucfg, MaxReadmits: *maxReadmits, Cooldown: *cooldown,
 		Allow: split(*allow), Labels: policy.Labels{Queue: *queueLabel, Failed: *failedLabel}}

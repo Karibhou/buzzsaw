@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
-	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 )
@@ -70,7 +70,7 @@ func TestReviewClocksPerHead(t *testing.T) {
 		{HeadSHA: newSHA, CreatedAt: at(60), PRs: []ci.PRRef{{Number: 7}}},
 	}
 	prs := []ci.MergedPR{{Number: 7, MergedAt: at(120)}}
-	cache := ghactions.DirCache{Dir: t.TempDir()}
+	cache := diskcache.DirCache{Dir: t.TempDir()}
 
 	check := func() {
 		t.Helper()
@@ -109,7 +109,7 @@ func TestReviewClocksFetchBudgetTakesNewestMerge(t *testing.T) {
 		{HeadSHA: "aaaaaaaa", CreatedAt: at(0), PRs: []ci.PRRef{{Number: 1}}},
 		{HeadSHA: "bbbbbbbb", CreatedAt: at(0), PRs: []ci.PRRef{{Number: 2}}},
 	}
-	_, sampled, total, _ := ReviewClocks(context.Background(), src, ghactions.NopCache{}, runs, prs, at(3), nil, nil)
+	_, sampled, total, _ := ReviewClocks(context.Background(), src, diskcache.NopCache{}, runs, prs, at(3), nil, nil)
 	if sampled != 1 || total != 2 || len(src.eventReads) != 1 || src.eventReads[0] != 2 {
 		t.Fatalf("sampled %d of %d, reads %v, want only PR 2", sampled, total, src.eventReads)
 	}
@@ -123,7 +123,7 @@ func TestReviewClocksFailedReadIsNotCached(t *testing.T) {
 		"checks": {checksErr: down},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cache := ghactions.DirCache{Dir: t.TempDir()}
+			cache := diskcache.DirCache{Dir: t.TempDir()}
 			runs := []ci.Run{{HeadSHA: "aaaaaaaa", CreatedAt: at(0), PRs: []ci.PRRef{{Number: 1}}}}
 			prs := []ci.MergedPR{{Number: 1, MergedAt: at(1)}}
 			for range 2 {

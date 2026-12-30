@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 	"github.com/hivecommons/buzzsaw/internal/unstick/ghforge"
@@ -39,7 +40,7 @@ type UnstickQuery struct {
 func liveUnstick(cacheDir string, noCache bool) func(context.Context, UnstickQuery) (unstick.Report, error) {
 	var cache unstick.Cache = &unstick.MemCache{}
 	if cacheDir != "" && !noCache {
-		cache = ghactions.DirCache{Dir: cacheDir}
+		cache = diskcache.DirCache{Dir: cacheDir}
 	} else if noCache {
 		cache = unstick.NopCache{}
 	}
