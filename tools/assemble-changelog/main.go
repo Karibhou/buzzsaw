@@ -13,6 +13,11 @@
 // the ci workflow's release job builds a release body for a tag without committing to
 // the repository.
 //
+// -release-for is the inverse of -notes-path: it prints the release tag a
+// notes file belongs to (docs/release-notes-v0.5.md is v0.5.0,
+// docs/release-notes-v0.5.1.md is v0.5.1), which is how the ci workflow
+// finds the GitHub release to update when a notes PR merges after its tag.
+//
 // Check mode is the lint gate:
 //
 //	go run ./tools/assemble-changelog -check
@@ -52,6 +57,9 @@ var categoryPrefixes = []string{"added", "changed", "deprecated", "fixed", "remo
 
 var fragmentName = regexp.MustCompile(`^(?:` + strings.Join(categoryPrefixes, "|") + `)-[a-z0-9][a-z0-9-]*\.md$`)
 
+// notesFileRe matches a notes file name and captures the version in it.
+var notesFileRe = regexp.MustCompile(`^release-notes-(v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\.md$`)
+
 var versionRe = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$`)
 
 type options struct {
@@ -60,6 +68,7 @@ type options struct {
 	out       string
 	check     bool
 	notesPath bool
+	releaseOf string
 }
 
 func main() {
@@ -69,6 +78,7 @@ func main() {
 	flag.StringVar(&opts.out, "o", "", "write the assembled notes to this path (or - for stdout) instead of docs/release-notes-vX.Y.md, and keep the fragments")
 	flag.BoolVar(&opts.check, "check", false, "check fragment naming and release drift instead of assembling")
 	flag.BoolVar(&opts.notesPath, "notes-path", false, "print the notes file path for -version and exit")
+	flag.StringVar(&opts.releaseOf, "release-for", "", "print the release tag the given docs/release-notes file belongs to and exit")
 	flag.Parse()
 	if err := run(opts); err != nil {
 		log.Fatal(err)
@@ -81,6 +91,14 @@ func run(opts options) error {
 			return fmt.Errorf("-check takes no -version or -o")
 		}
 		return checkFragments(opts.dir)
+	}
+	if opts.releaseOf != "" {
+		tag, err := releaseFor(opts.releaseOf)
+		if err != nil {
+			return err
+		}
+		fmt.Println(tag)
+		return nil
 	}
 	if opts.notesPath {
 		rel, err := notesPathFor(opts.version)
@@ -191,6 +209,26 @@ func notesPathFor(version string) (string, error) {
 		return fmt.Sprintf(patchNotesFileFormat, v[0], v[1], v[2]), nil
 	}
 	return fmt.Sprintf(notesFileFormat, v[0], v[1]), nil
+}
+
+// releaseFor returns the release tag a notes file belongs to: the inverse
+// of notesPathFor, so a major.minor file maps to the .0 release.
+func releaseFor(path string) (string, error) {
+	m := notesFileRe.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return "", fmt.Errorf("%q is not a release-notes-vX.Y.md or release-notes-vX.Y.Z.md file", path)
+	}
+	v, ok := parseVersion(m[1])
+	if !ok {
+		return "", fmt.Errorf("%q names an unparseable version", path)
+	}
+	tag := fmt.Sprintf("v%d.%d.%d", v[0], v[1], v[2])
+	if rel, err := notesPathFor(tag); err != nil || filepath.Base(rel) != filepath.Base(path) {
+		// release-notes-v0.5.0.md: a .0 release keeps its notes in the
+		// major.minor file, so this name belongs to no release.
+		return "", fmt.Errorf("%q is not the notes file of any release; %s uses %s", path, tag, rel)
+	}
+	return tag, nil
 }
 
 // assemble folds every fragment into the release notes for version and

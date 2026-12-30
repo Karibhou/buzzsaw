@@ -53,10 +53,36 @@ Pushing a `v*` tag triggers `.github/workflows/ci.yml`:
 - the `release` job creates the GitHub release for the tag. Its body is
   the notes file for that version (`docs/release-notes-vX.Y.md`, or
   `docs/release-notes-vX.Y.Z.md` for a patch release) when the notes PR
-  landed before the tag, and otherwise the same assembly run directly on
-  the fragments in the tag (nothing is committed back). The job fails
-  when neither exists, so a tag cut with no notes at all is visible
-  instead of silent.
+  landed before the tag. When it did not, the job reads the notes file
+  from `main` in case the PR merged while the image was building, and
+  only after that falls back to the same assembly run directly on the
+  fragments in the tag (nothing is committed back). That fallback is the
+  raw fragment list with filenames and no intro, so it is a stopgap, not
+  the release page. The job fails when no notes exist at all, so a tag
+  cut with no notes is visible instead of silent.
+
+## Notes merged after the tag
+
+Tag only after the notes PR merges; that is the order above. When a tag
+does go out first, the `sync-release-notes` job in
+`.github/workflows/ci.yml` repairs the release page: on every push to
+`main` it looks at the notes files that push added or changed, maps each
+back to its tag (`go run ./tools/assemble-changelog -release-for
+docs/release-notes-v0.5.md` prints `v0.5.0`), and runs `gh release edit
+<tag> --notes-file <notes file>` when that release exists. A notes file
+whose release does not exist yet is skipped; the release job picks it up
+from `main` when the tag is cut.
+
+To repair a release page by hand, for example one published before the
+sync job existed, or after editing notes in a push the job did not see,
+run with a token that can edit releases:
+
+```sh
+make release-notes-sync VERSION=v0.5.1
+```
+
+Check the result with `gh release view v0.5.1`: the body must match the
+notes file on `main`, intro line included.
 
 ## Drift check
 

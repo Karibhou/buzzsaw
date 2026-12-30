@@ -104,17 +104,70 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           NOTES="$(go run ./tools/assemble-changelog -version "$REF_NAME" -notes-path)"
+          git fetch --no-tags --depth=1 origin main
           if [ -f "$NOTES" ]; then
             cp "$NOTES" release-body.md
+            echo "Release body: $NOTES at the tag"
+          elif git cat-file -e "FETCH_HEAD:$NOTES" 2>/dev/null; then
+            # The notes PR merged after the tag was cut but before this
+            # job ran: take the curated notes from main.
+            git show "FETCH_HEAD:$NOTES" > release-body.md
+            echo "Release body: $NOTES on main"
           else
             go run ./tools/assemble-changelog -version "$REF_NAME" -o release-body.md
+            echo "Release body: fragments at the tag; sync-release-notes replaces it when $NOTES merges"
           fi
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF_NAME: ${{ github.ref_name }}
         run: gh release create "$REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Buzzsaw $REF_NAME" --notes-file release-body.md
+  # A tag cut before its notes PR merges gets a release body assembled from
+  # raw fragments. When a push to main adds or changes a notes file whose
+  # release already exists, copy the curated notes onto the release page so
+  # the page and docs/ agree. Bounded to the notes files this push touched.
+  sync-release-notes:
+    name: Sync release notes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff against the previous main head needs history.
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Update releases whose notes changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            BEFORE="$(git rev-parse "${GITHUB_SHA}^")"
+          fi
+          changed="$(git diff --name-only --diff-filter=AM "$BEFORE" "$GITHUB_SHA" -- 'docs/release-notes-v*.md')"
+          if [ -z "$changed" ]; then
+            echo "No release notes changed in this push"
+            exit 0
+          fi
+          for notes in $changed; do
+            if ! tag="$(go run ./tools/assemble-changelog -release-for "$notes")"; then
+              echo "::warning file=$notes::not the notes file of any release, skipped"
+              continue
+            fi
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "No GitHub release $tag yet; the release job takes $notes from main when the tag is cut"
+              continue
+            fi
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+            echo "Release $tag body replaced with $notes (measured)" >> "$GITHUB_STEP_SUMMARY"
+          done
   deploy-manifest:
     runs-on: ubuntu-latest
     timeout-minutes: 10

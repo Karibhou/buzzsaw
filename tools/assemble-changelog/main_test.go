@@ -104,6 +104,40 @@ func TestNotesPathFor(t *testing.T) {
 	}
 }
 
+func TestReleaseFor(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{path: "docs/release-notes-v0.5.md", want: "v0.5.0"},
+		{path: "docs/release-notes-v0.5.1.md", want: "v0.5.1"},
+		{path: "release-notes-v1.20.3.md", want: "v1.20.3"},
+		{path: "docs/release-notes-v0.5.0.md", wantErr: true},
+		{path: "docs/release-notes-v5.md", wantErr: true},
+		{path: "docs/release.md", wantErr: true},
+		{path: "docs/release-notes-v0.5.md.bak", wantErr: true},
+	} {
+		got, err := releaseFor(tc.path)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("releaseFor(%q) = %q, want error", tc.path, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("releaseFor(%q): %v", tc.path, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("releaseFor(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+		if back, err := notesPathFor(got); err != nil || filepath.Base(back) != filepath.Base(tc.path) {
+			t.Errorf("notesPathFor(releaseFor(%q)) = %q, %v; want the same file back", tc.path, back, err)
+		}
+	}
+}
+
 func TestAssemblePatchReleaseGetsOwnNotesFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "docs", "release-notes-v0.5.md"), "v0.5.0 notes")
