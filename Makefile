@@ -18,6 +18,7 @@ lint:
 	go vet ./...
 	go run ./tools/checkdupl
 	go run ./tools/assemble-changelog -check
+	go run ./tools/checkdashes
 
 changelog:
 	@test -n "$(VERSION)" || (echo "usage: make changelog VERSION=vX.Y.Z" >&2 && exit 1)
