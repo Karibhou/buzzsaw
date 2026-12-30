@@ -68,7 +68,7 @@ Watch events, written by `loop --watch` and `unstick --loop`:
 
 | name | meaning | other fields |
 |------|---------|--------------|
-| `round` | one watch round completed | `ok` (the round succeeded), `detail` (`applied=N failed=M killed=true or false`) |
+| `round` | one watch round completed | `ok` (the round succeeded), `detail` (`applied=N failed=M killed=true or false`, plus `; cause: <error>` on a failed round) |
 | `action` | one planned action was applied, refused or failed | `pr`, `ok` (true only when applied), `detail` (`action status`, then `: detail` and `; warnings: ...` when present) |
 
 ## Variants

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -300,7 +301,7 @@ func TestWatchEventsRound(t *testing.T) {
 			}
 			fixed := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 			e.now = func() time.Time { return fixed }
-			e.round(tc.results, tc.killed, tc.ok)
+			e.round(tc.results, tc.killed, tc.ok, nil)
 			closeFn()
 
 			fh, err := os.Open(path)
@@ -629,6 +630,41 @@ func TestRunWarnsAboutUnreadPRs(t *testing.T) {
 				if !strings.Contains(stderr.String(), want) {
 					t.Errorf("stderr is missing %q:\n%s", want, stderr.String())
 				}
+			}
+		})
+	}
+}
+
+func TestWatchEventsRoundCause(t *testing.T) {
+	cases := []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"no cause on success", nil, "applied=0 failed=0 killed=false"},
+		{"cause appended", errors.New("collect: 401 bad credentials"), "applied=0 failed=0 killed=false; cause: collect: 401 bad credentials"},
+		{"multi-line cause folded to one line", errors.New("a\n\tb  c"), "applied=0 failed=0 killed=false; cause: a b c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			e, closeFn, _, err := openWatchEvents(path, "loop", io.Discard, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.round(nil, false, tc.cause == nil, tc.cause)
+			closeFn()
+			fh, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fh.Close()
+			evs, _, err := obs.Read(fh)
+			if err != nil || len(evs) != 1 {
+				t.Fatalf("events = %+v, err %v", evs, err)
+			}
+			if evs[0].Detail != tc.want {
+				t.Errorf("detail = %q, want %q", evs[0].Detail, tc.want)
 			}
 		})
 	}

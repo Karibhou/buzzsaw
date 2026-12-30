@@ -99,7 +99,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	for round := 1; ; round++ {
 		rep, err := unstick.Collect(ctx, f, cfg)
 		if err != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, err)
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
@@ -110,16 +110,16 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 			aerr = unstick.Apply(ctx, f, cfg, &rep)
 		}
 		if err := writeUnstick(stdout, *format, rep); err != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, err)
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
 		if aerr != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, aerr)
 			fmt.Fprintln(stderr, "unstick:", aerr)
 			return 1
 		}
-		watchlog.round(rep.Applied, true)
+		watchlog.round(rep.Applied, true, nil)
 		if !*loop || !more || round >= maxLoopRounds {
 			return 0
 		}

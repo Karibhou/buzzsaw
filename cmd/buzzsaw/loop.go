@@ -128,7 +128,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		}
 		rep, err := bzloop.Collect(ctx, host, cfg, run)
 		if err != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, err)
 			fmt.Fprintln(stderr, "loop:", err)
 			// Exiting a supervised run here would restart the last-success
 			// gauge before BuzzsawLoopStale's threshold, so it retries and
@@ -153,7 +153,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		if *apply {
 			if aerr = bzloop.Apply(ctx, host, cfg, &rep, st); aerr == nil {
 				if err := st.Save(path); err != nil {
-					watchlog.round(rep.Applied, false)
+					watchlog.round(rep.Applied, false, fmt.Errorf("saving state: %w", err))
 					fmt.Fprintln(stderr, "loop: saving state:", err)
 					return 1
 				}
@@ -165,16 +165,16 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		}
 		watchlog.metrics.recordState(len(st.PRs), len(st.Ledger), size)
 		if err := writeJSON(stdout, rep); err != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, err)
 			fmt.Fprintln(stderr, "loop:", err)
 			return 1
 		}
 		if aerr != nil {
-			watchlog.round(rep.Applied, false)
+			watchlog.round(rep.Applied, false, aerr)
 			fmt.Fprintln(stderr, "loop:", aerr)
 			return 1
 		}
-		watchlog.round(rep.Applied, true)
+		watchlog.round(rep.Applied, true, nil)
 		// A run with --metrics-addr is supervised: exiting when idle would take
 		// /healthz and /metrics down, so the supervisor would restart it, the
 		// counters would reset and no alert on them could see the loop.

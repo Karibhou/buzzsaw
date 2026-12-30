@@ -38,9 +38,11 @@ failure pages here and then restarts on the liveness probe; the restart
 resets the gauge, so the alert resolves and fires again while the cause
 lasts. A failure to save the state file still exits the process. Then:
 
-- `buzzsaw_loop_rounds_total` rising means rounds run but fail; read the
-  pod's stderr (`kubectl logs`, adding `--previous` after a restart) for the
-  error (revoked token, forge outage, rate budget).
+- `buzzsaw_loop_rounds_total` rising means rounds run but fail; the failed
+  `round` events in the `--events` log carry the error after `cause:`
+  (revoked token, forge outage, rate budget) and survive a pod recreation.
+  The pod's stderr (`kubectl logs`, adding `--previous` after a restart)
+  has the same error live.
 - `buzzsaw_loop_rounds_total` flat means the round is hung.
 - `buzzsaw_loop_review_gate_errors_total` rising alone does not stall the
   loop; it only means branch updates are not held.

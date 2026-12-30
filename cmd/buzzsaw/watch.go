@@ -303,15 +303,22 @@ func openWatchEvents(path, variant string, stdout, stderr io.Writer) (*watchEven
 }
 
 // round logs the round summary event and one event per apply result, with the
-// same arguments the metrics aggregator takes.
-func (e *watchEvents) round(results []unstick.ApplyResult, killed, ok bool) {
+// same arguments the metrics aggregator takes plus the cause of a failed
+// round (nil when it succeeded), so the durable history says why it failed.
+func (e *watchEvents) round(results []unstick.ApplyResult, killed, ok bool, cause error) {
 	var failed int
 	for _, r := range results {
 		if r.Status == unstick.StatusError {
 			failed++
 		}
 	}
-	e.log(obs.Event{Ev: evRound, OK: ok, Detail: fmt.Sprintf("applied=%d failed=%d killed=%t", len(results), failed, killed)})
+	detail := fmt.Sprintf("applied=%d failed=%d killed=%t", len(results), failed, killed)
+	if cause != nil {
+		// One line per round: fold the error's whitespace so a multi-line
+		// cause cannot widen the event.
+		detail += "; cause: " + strings.Join(strings.Fields(cause.Error()), " ")
+	}
+	e.log(obs.Event{Ev: evRound, OK: ok, Detail: detail})
 	for _, r := range results {
 		d := r.Action + " " + r.Status
 		if r.Detail != "" {
@@ -379,11 +386,11 @@ func newWatchLog(metrics *watchMetrics, events *watchEvents, killed func() bool)
 }
 
 // round records one completed round; ok is whether it ran through without a
-// collect or apply error.
-func (l *watchLog) round(results []unstick.ApplyResult, ok bool) {
+// collect or apply error, and cause is that error for a failed round.
+func (l *watchLog) round(results []unstick.ApplyResult, ok bool, cause error) {
 	killed := l.killed()
 	l.metrics.round(results, killed, ok)
-	l.events.round(results, killed, ok)
+	l.events.round(results, killed, ok, cause)
 }
 
 // serveWatch serves one watch governor's signals on addr until ctx ends: the

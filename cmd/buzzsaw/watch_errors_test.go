@@ -63,7 +63,7 @@ func TestWatchEventsCountsWriteErrors(t *testing.T) {
 			w := failingSince(tc.ok)
 			e := &watchEvents{w: w, variant: "loop", now: clock}
 			for range tc.rounds {
-				e.round(nil, false, true)
+				e.round(nil, false, true, nil)
 			}
 			// every round event is one write; the ones past tc.ok failed
 			wantErr := uint64(tc.rounds - min(tc.ok, tc.rounds))
@@ -84,9 +84,9 @@ func TestWatchEventsRecoversAfterWriteError(t *testing.T) {
 	broken := true
 	w := &diskWriter{fail: func() bool { return broken }}
 	e := &watchEvents{w: w, variant: "loop", now: clock}
-	e.round(nil, false, true)
+	e.round(nil, false, true, nil)
 	broken = false
-	e.round(nil, false, true)
+	e.round(nil, false, true, nil)
 	if got := e.errors(); got != 1 {
 		t.Fatalf("errors() = %d, want 1", got)
 	}
@@ -110,8 +110,8 @@ func TestWatchEventsErrorRateLimit(t *testing.T) {
 	e.errLog = func(format string, args ...any) {
 		lines = append(lines, strings.TrimSpace(fmt.Sprintf(format, args...)))
 	}
-	e.round(nil, false, true) // first failure: reported at once
-	e.round(nil, false, true) // within a minute: counted, not reported
+	e.round(nil, false, true, nil) // first failure: reported at once
+	e.round(nil, false, true, nil) // within a minute: counted, not reported
 	if len(lines) != 1 {
 		t.Fatalf("the first failure must report once, got %d lines: %q", len(lines), lines)
 	}
@@ -121,7 +121,7 @@ func TestWatchEventsErrorRateLimit(t *testing.T) {
 		}
 	}
 	advance(watchEventErrEvery) // past the window: the next failure reports again
-	e.round(nil, false, true)
+	e.round(nil, false, true, nil)
 	if len(lines) != 2 {
 		t.Fatalf("a failure after the window must report again, got %d lines: %q", len(lines), lines)
 	}
@@ -153,7 +153,7 @@ func TestWatchMetricsExposeEventLogErrors(t *testing.T) {
 			m.start = start
 			watchlog := newWatchLog(m, e, func() bool { return false })
 			for range tc.rounds {
-				watchlog.round(nil, true)
+				watchlog.round(nil, true, nil)
 			}
 			advance(90 * time.Second)
 			var b strings.Builder
