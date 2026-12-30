@@ -330,6 +330,44 @@ func TestFastForwardRefusal(t *testing.T) {
 	}
 }
 
+// TestRefPathsEscapeNames pins that the branch and prefix names the adapter
+// splices into ref endpoint paths are escaped per segment: metacharacters in
+// a caller's value must stay inside the path instead of opening a query
+// string or fragment, and the slashes of a nested branch name (fix/123-thing)
+// must stay literal, as the API addresses them as path segments.
+func TestRefPathsEscapeNames(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath())
+		w.WriteHeader(http.StatusOK)
+		if strings.Contains(r.URL.Path, "matching-refs") {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	ctx := context.Background()
+	if tip, err := g.BaseTip(ctx, "fix/520-x?retry"); err != nil || tip != "abc" {
+		t.Fatalf("BaseTip: %q %v", tip, err)
+	}
+	_ = g.FastForward(ctx, "a b#c", "sha")
+	_ = g.DeleteRef(ctx, "t1/x")
+	if refs, err := g.ListRefs(ctx, "queue/"); err != nil || len(refs) != 0 {
+		t.Fatalf("ListRefs: %v %v", refs, err)
+	}
+	want := []string{
+		"GET /repos/o/r/git/ref/heads/fix/520-x%3Fretry",
+		"PATCH /repos/o/r/git/refs/heads/a%20b%23c",
+		"DELETE /repos/o/r/git/refs/heads/t1/x",
+		"GET /repos/o/r/git/matching-refs/heads/queue/",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests = %v, want %v", got, want)
+	}
+}
+
 func TestDryRunRefusesWrites(t *testing.T) {
 	var writes int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -161,21 +161,13 @@ func (f *Forge) send(ctx context.Context, method, path string, in any) error {
 	return err
 }
 
-func branchPath(name string) string {
-	parts := strings.Split(name, "/")
-	for i, p := range parts {
-		parts[i] = url.PathEscape(p)
-	}
-	return strings.Join(parts, "/")
-}
-
 func (f *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var b struct {
 		Commit struct {
 			ID string `json:"id"`
 		} `json:"commit"`
 	}
-	if _, err := f.do(ctx, http.MethodGet, "/branches/"+branchPath(base), nil, &b); err != nil {
+	if err := f.get(ctx, "/branches/"+forge.RefPath(base), &b); err != nil {
 		return "", err
 	}
 	return b.Commit.ID, nil
@@ -666,14 +658,14 @@ func divergedFastForward(err error) bool {
 }
 
 func (f *Forge) DeleteRef(ctx context.Context, name string) error {
-	_, err := f.do(ctx, http.MethodDelete, "/branches/"+branchPath(name), nil, nil)
+	_, err := f.do(ctx, http.MethodDelete, "/branches/"+forge.RefPath(name), nil, nil)
 	switch restclient.Status(err) {
 	case http.StatusNotFound, http.StatusUnprocessableEntity:
 		return nil
 	case http.StatusInternalServerError:
 		// A live host answers 500 "object does not exist" for a branch that is
 		// already gone; confirm before treating it as success.
-		if _, gerr := f.do(ctx, http.MethodGet, "/branches/"+branchPath(name), nil, nil); restclient.Status(gerr) == http.StatusNotFound {
+		if _, gerr := f.do(ctx, http.MethodGet, "/branches/"+forge.RefPath(name), nil, nil); restclient.Status(gerr) == http.StatusNotFound {
 			return nil
 		}
 	}
@@ -687,7 +679,7 @@ func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 	var cmp struct {
 		TotalCommits int `json:"total_commits"`
 	}
-	if err := f.get(ctx, "/compare/"+branchPath(base)+"..."+sha, &cmp); err != nil {
+	if err := f.get(ctx, "/compare/"+forge.RefPath(base)+"..."+sha, &cmp); err != nil {
 		return false, err
 	}
 	return cmp.TotalCommits == 0, nil

@@ -54,6 +54,14 @@ var drainTimeout = requestTimeout + time.Minute
 // repoPattern limits repo to two GitHub path segments before it reaches an adapter.
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
 
+// basePattern limits base to branch-name characters before it reaches an
+// adapter. Branch names nest across single slashes (fix/123-thing), so slash
+// separated segments are allowed, but empty segments and every character that
+// could steer an adapter URL off the intended ref endpoint (query and fragment
+// metacharacters, spaces, percent escapes) are rejected; dot segments are
+// rejected by validateBase.
+var basePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+
 // Backend is what the handlers call. Tests substitute a fake.
 type Backend struct {
 	Measure  func(ctx context.Context, s app.Source) (measure.Report, error)
@@ -326,6 +334,17 @@ func validateRepo(repo string) error {
 	return nil
 }
 
+// validateBase rejects base values that could steer the adapter's
+// authenticated GitHub request off the /repos/OWNER/REPO/git/ref/heads/
+// endpoint it is meant to read. The empty case never reaches it:
+// unstickQuery applies the main default first.
+func validateBase(base string) error {
+	if !basePattern.MatchString(base) || strings.Contains(base, "..") {
+		return fmt.Errorf("base must be a branch name")
+	}
+	return nil
+}
+
 func intParam(q url.Values, name string) (int, error) {
 	v := q.Get(name)
 	if v == "" {
@@ -435,6 +454,9 @@ func unstickQuery(q url.Values) (UnstickQuery, error) {
 	}
 	if uq.Base == "" {
 		uq.Base = "main"
+	}
+	if err := validateBase(uq.Base); err != nil {
+		return uq, err
 	}
 	if uq.Profile == "" {
 		uq.Profile = "default"

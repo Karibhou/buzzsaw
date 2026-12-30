@@ -5,11 +5,24 @@ import (
 	"testing"
 )
 
+// validateCase is one input for a query parameter validator.
+type validateCase struct {
+	value   string
+	wantErr bool
+}
+
+// checkValidate runs a validator over the cases and reports each failure.
+func checkValidate(t *testing.T, name string, fn func(string) error, cases []validateCase) {
+	t.Helper()
+	for _, c := range cases {
+		if err := fn(c.value); (err != nil) != c.wantErr {
+			t.Errorf("%s(%q) err = %v, wantErr %v", name, c.value, err, c.wantErr)
+		}
+	}
+}
+
 func TestValidateRepo(t *testing.T) {
-	cases := []struct {
-		repo    string
-		wantErr bool
-	}{
+	checkValidate(t, "validateRepo", validateRepo, []validateCase{
 		{"hivecommons/buzzsaw", false},
 		{"", true},
 		{"noslash", true},
@@ -18,11 +31,40 @@ func TestValidateRepo(t *testing.T) {
 		{"../repo", true},
 		{"owner/.", true},
 		{"owner/repo name", true},
+	})
+}
+
+func TestValidateBase(t *testing.T) {
+	checkValidate(t, "validateBase", validateBase, []validateCase{
+		{"main", false},
+		{"fix/520-validate-unstick-base", false},
+		{"release/v1.2", false},
+		{"", true},
+		{"..", true},
+		{"../main", true},
+		{"main/..", true},
+		{"/main", true},
+		{"main/", true},
+		{"main//x", true},
+		{"main?state=open", true},
+		{"main#frag", true},
+		{"ma in", true},
+		{"main%2f", true},
+	})
+}
+
+func TestUnstickQueryBase(t *testing.T) {
+	ok := url.Values{"repo": {"o/r"}, "base": {"fix/520-x"}}
+	if uq, err := unstickQuery(ok); err != nil || uq.Base != "fix/520-x" {
+		t.Errorf("unstickQuery(%v) = %v, %v; want base kept", ok, uq.Base, err)
 	}
-	for _, c := range cases {
-		err := validateRepo(c.repo)
-		if (err != nil) != c.wantErr {
-			t.Errorf("validateRepo(%q) err = %v, wantErr %v", c.repo, err, c.wantErr)
+	if uq, err := unstickQuery(url.Values{"repo": {"o/r"}}); err != nil || uq.Base != "main" {
+		t.Errorf("unstickQuery without base = %v, %v; want main default", uq.Base, err)
+	}
+	for _, base := range []string{"../x", "main?x", "a//b", "a/../b"} {
+		q := url.Values{"repo": {"o/r"}, "base": {base}}
+		if _, err := unstickQuery(q); err == nil {
+			t.Errorf("unstickQuery(base=%q) want error", base)
 		}
 	}
 }

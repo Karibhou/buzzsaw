@@ -151,7 +151,7 @@ func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var r struct {
 		Object struct{ SHA string } `json:"object"`
 	}
-	if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+base, nil, &r); err != nil {
+	if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+forge.RefPath(base), nil, &r); err != nil {
 		return "", err
 	}
 	return r.Object.SHA, nil
@@ -461,7 +461,7 @@ func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]str
 const notFastForward = "not a fast forward"
 
 func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
-	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+base, map[string]any{"sha": sha, "force": false}, nil)
+	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+forge.RefPath(base), map[string]any{"sha": sha, "force": false}, nil)
 	var ae *ghrest.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity &&
 		strings.Contains(strings.ToLower(ae.Body), notFastForward) {
@@ -471,7 +471,7 @@ func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
 }
 
 func (g *Forge) DeleteRef(ctx context.Context, name string) error {
-	_, err := g.do(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
+	_, err := g.do(ctx, http.MethodDelete, "/git/refs/heads/"+forge.RefPath(name), nil, nil)
 	var ae *ghrest.APIError
 	if errors.As(err, &ae) && (ae.Status == http.StatusUnprocessableEntity || ae.Status == http.StatusNotFound) {
 		return nil
@@ -484,7 +484,7 @@ func (g *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
 	var refs []struct {
 		Ref string `json:"ref"`
 	}
-	if _, err := g.do(ctx, http.MethodGet, "/git/matching-refs/heads/"+prefix, nil, &refs); err != nil {
+	if _, err := g.do(ctx, http.MethodGet, "/git/matching-refs/heads/"+forge.RefPath(prefix), nil, &refs); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(refs))
