@@ -82,8 +82,12 @@ reconcile before relying on the rollout result.
    ```
 
 Each Deployment probes readiness every 10 seconds. With `serve --repo`
-configured, `/readyz` returns 503 while any configured panel is stale
-or failing to refresh. On builds with the #470 fix, the queue and loop
+configured, `/readyz` returns 503 only once every configured panel is
+stale or failing to refresh; a single broken repo keeps readiness green,
+so watch `buzzsaw_panel_state{repo}` for that (the serve section of
+[`README.md`](../README.md) is the reference for `/readyz` semantics, and
+[`runbooks/serve.md`](../runbooks/serve.md) covers the per-repo signal).
+On builds with the #470 fix, the queue and loop
 probe `/healthz`. The queue needs a successful tick on every lane,
 including the integrator when enabled. The loop needs a successful
 round. A failed first attempt leaves the pod NotReady and the rollout
