@@ -31,6 +31,7 @@ type Stats struct {
 	ReviewWaitTotal   time.Duration // sum of those waits
 	ReviewGateErrors  int           // ticks where the review gate could not be read
 	TickErrors        int           // ticks that returned an error (forge, auth, network or CI dispatch failure)
+	TickPanics        int           // ticks that panicked and were recovered by the lane loop (a bug, not a forge error)
 	LandCommentErrors int           // landed PRs whose merge notice comment failed to post (the merge stands)
 }
 

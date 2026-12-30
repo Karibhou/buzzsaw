@@ -504,12 +504,13 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 
 // tick runs one queue tick. A panic on this goroutine would kill the whole
 // process, taking every other lane and the -metrics-addr endpoint with it,
-// so it is recovered here, logged with its stack and returned as an error
-// the loop retries like any transient tick failure.
+// so it is recovered here, logged with its stack, counted in
+// tick_panics_total and returned as an error the loop retries like any transient tick failure.
 func tick(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, logger *slog.Logger) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logger.Error("tick panicked", "variant", rec.Variant, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			q.RecordTickPanic()
 			err = fmt.Errorf("tick panicked: %v", r)
 		}
 	}()

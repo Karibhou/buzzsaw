@@ -337,6 +337,18 @@ func TestLoopRecoversTickPanics(t *testing.T) {
 	if n := strings.Count(out, `msg="tick panicked"`); n < 2 {
 		t.Fatalf("the loop must keep ticking after a panic, saw %d panic lines in %q", n, out)
 	}
+	st := q.Stats()
+	if st.TickPanics < 2 {
+		t.Fatalf("tick panics %d, want the recovered panics counted", st.TickPanics)
+	}
+	if st.TickErrors != 0 {
+		t.Fatalf("tick errors %d, want 0: a recovered panic is not a forge error", st.TickErrors)
+	}
+	var sb strings.Builder
+	q.Snapshot().WritePrometheus(&sb, "")
+	if !strings.Contains(sb.String(), "buzzsaw_queue_tick_panics_total ") {
+		t.Fatalf("exposition lacks the panic counter:\n%s", sb.String())
+	}
 }
 
 // panickingRefsForge panics in the integration lane's orphan sweep, the first

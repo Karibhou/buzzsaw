@@ -49,6 +49,11 @@ failure. Adjacent counters narrow it down:
 - `buzzsaw_queue_trigger_errors_total` counts CI dispatches that failed; the
   temp branch is deleted and the batch rebuilt on a later tick, so a few are
   tolerable, a steady climb is not.
+- `buzzsaw_queue_tick_panics_total{lane}` counts recovered panics in a
+  lane's tick: a bug, not a forge failure, and not counted in
+  `tick_errors_total`. An intermittent panic never ages the last-success
+  gauge, so this counter is the only series that shows it. Report it with
+  the stack from the log.
 - `buzzsaw_queue_integrate_tick_panics_total` (with `-integrate`) counts
   recovered panics in the integration lane's tick: a bug, not a forge
   failure. A panic unwinds past the error recording, so it never reaches

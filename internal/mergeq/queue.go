@@ -129,6 +129,20 @@ func (q *Queue) Tick(ctx context.Context) error {
 	return err
 }
 
+// RecordTickPanic counts a tick that panicked and was recovered by the loop
+// that owns this queue. The panic unwound past Tick before its health record
+// ran, so the loop reports it here. It is not a tick error: tick_errors_total
+// keeps meaning forge, auth, network or dispatch failures. The post-tick
+// snapshot Tick stored is refreshed so a scrape sees the count at once.
+func (q *Queue) RecordTickPanic() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.health.panics++
+	q.stats.TickPanics = q.health.panics
+	s := q.snapshotLocked()
+	q.last.Store(&s)
+}
+
 func (q *Queue) tick(ctx context.Context) error {
 	if err := q.cleanOrphans(ctx); err != nil {
 		return err
