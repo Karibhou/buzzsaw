@@ -14,7 +14,7 @@ That read scope is enough for the default configuration. Enabling capacity issue
 
 ## Published images
 
-The `publish-image` job of the `ci` workflow publishes `ghcr.io/hivecommons/buzzsaw` with provenance and SBOM attestations (`docker buildx build --provenance=mode=max --sbom=true`), and scans the pushed image with trivy before finishing, failing on fixable critical CVEs. To verify a tag yourself, check its attestations and source revision with `docker buildx imagetools inspect ghcr.io/hivecommons/buzzsaw:<tag>`, and scan the digest it reports with `trivy image ghcr.io/hivecommons/buzzsaw@sha256:<digest>`.
+The `publish-image` job of the `ci` workflow publishes `ghcr.io/hivecommons/buzzsaw` with provenance and SBOM attestations (`docker buildx build --provenance=mode=max --sbom=true`), and scans the pushed image with trivy before finishing, failing on fixable high and critical CVEs. To verify a tag yourself, check its attestations and source revision with `docker buildx imagetools inspect ghcr.io/hivecommons/buzzsaw:<tag>`, and scan the digest it reports with `trivy image ghcr.io/hivecommons/buzzsaw@sha256:<digest>`.
 
 ## CI images
 

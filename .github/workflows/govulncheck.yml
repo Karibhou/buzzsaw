@@ -1,0 +1,26 @@
+name: govulncheck
+# Dependabot's gomod entry updates modules, not the Go release, so this
+# job reports standard library and module vulnerabilities the code can
+# reach, on a schedule and whenever go.mod or go.sum changes.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * 1"
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - .github/workflows/govulncheck.yml
+permissions:
+  contents: read
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -33,7 +33,7 @@ profile defers to the target repository's own convention.
 
 ## Conventions
 
-- Go 1.24, standard library first.
+- Go 1.27, standard library first.
 - No magic numbers: name constants, and make tunables flags or environment variables with defaults.
 - Estimates must be labeled `estimate` and measurements `measured` in all output.
 - Do not use em or en dashes in code, docs or commit messages. `make lint`

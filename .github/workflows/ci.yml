@@ -85,7 +85,7 @@ jobs:
             -e TRIVY_USERNAME="$GH_ACTOR" \
             -e TRIVY_PASSWORD="$GH_TOKEN_IMG" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-            image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
             "$IMG@$DIGEST"
   # On v* tags, create the GitHub release once the image is published.
   release:

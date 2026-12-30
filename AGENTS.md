@@ -1,6 +1,6 @@
 # Agent instructions
 
-Buzzsaw is a Go 1.24 project. See `CONTRIBUTING.md` for the full workflow.
+Buzzsaw is a Go 1.27 project. See `CONTRIBUTING.md` for the full workflow.
 
 ## Build and test
 

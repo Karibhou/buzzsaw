@@ -1,6 +1,6 @@
 module github.com/hivecommons/buzzsaw
 
-go 1.24
+go 1.27.5
 
 tool github.com/mibk/dupl
 
