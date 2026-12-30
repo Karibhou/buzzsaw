@@ -2,6 +2,7 @@ package capacity
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,5 +125,32 @@ func TestStatePath(t *testing.T) {
 	want = filepath.Join("/cache", "capacity", "ghe.example.com_8080__org__repo.json")
 	if got != want {
 		t.Fatalf("StatePath with host:port = %q, want %q", got, want)
+	}
+}
+
+func TestRejectedEnv(t *testing.T) {
+	if got := RejectedEnv(); len(got) != 0 {
+		t.Fatalf("RejectedEnv() with empty environment = %v, want none", got)
+	}
+	t.Setenv(EnvWaitThreshold, "5 min")
+	t.Setenv(EnvMinSamples, "five")
+	t.Setenv(EnvDisabled, "flase")
+	t.Setenv(EnvJobBudget, "0")
+	t.Setenv(EnvFileIssues, "on")
+	t.Setenv(EnvSustainFor, "20m")
+	got := RejectedEnv()
+	if len(got) != 4 {
+		t.Fatalf("RejectedEnv() = %v, want 4 lines", got)
+	}
+	for _, want := range []string{EnvWaitThreshold + `="5 min"`, EnvMinSamples + `="five"`, EnvDisabled + `="flase"`, EnvJobBudget + `="0"`} {
+		found := false
+		for _, l := range got {
+			if strings.Contains(l, want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no line mentions %s in %v", want, got)
+		}
 	}
 }

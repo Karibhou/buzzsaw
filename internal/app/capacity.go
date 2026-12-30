@@ -44,6 +44,9 @@ func (s Source) capacityManager() *capacity.Manager {
 	if m, ok := capacityManagers[key]; ok {
 		return m
 	}
+	for _, line := range capacity.RejectedEnv() {
+		oplog.Warnf("%s", line)
+	}
 	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: oplog.Infof, LogWarn: oplog.Warnf, LogErr: oplog.Errorf}
 	if cfg.FileIssues {
 		m.Forge = s.capacityForge(cfg)

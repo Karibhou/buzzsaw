@@ -1,0 +1,1 @@
+- The capacity detector now logs one warning at startup for each `BUZZSAW_CAPACITY_*` variable whose value it discards (naming the variable, the rejected value and the default kept), and `docs/capacity-detection.md` documents the fallback.

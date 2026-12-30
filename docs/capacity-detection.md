@@ -92,4 +92,6 @@ limit is spent instead of stalling the refresh (the next tick retries).
 | `BUZZSAW_CAPACITY_MIN_SAMPLES` | | 5 |
 | `BUZZSAW_CAPACITY_JOB_BUDGET` | | 60 |
 
+A value that does not parse, or a duration or count that is not positive, is ignored and the default stays in effect. Each ignored variable is logged once as a warning when the detector starts, naming the variable, the rejected value and the default kept. A boolean accepts `true`/`1`/`yes`/`on` and `false`/`0`/`no`/`off`, so a typo in `BUZZSAW_CAPACITY_DISABLED` leaves the detector running.
+
 The detector runs on each panel refresh (`BUZZSAW_PANEL_REFRESH`), so timings are accurate to that interval.

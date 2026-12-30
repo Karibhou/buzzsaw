@@ -4,6 +4,7 @@
 package capacity
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -156,3 +157,54 @@ func envDur(k string, def time.Duration) time.Duration {
 }
 
 func envInt(k string, def int) int { return envPositive(k, def, strconv.Atoi) }
+
+// RejectedEnv describes every capacity variable that is set to a value
+// FromEnv discards, one line each naming the variable, the rejected value and
+// the default that stays in effect. An empty value counts as unset.
+func RejectedEnv() []string {
+	d := Default()
+	var out []string
+	bad := func(k, def string) {
+		out = append(out, fmt.Sprintf("capacity: ignoring %s=%q (not a valid value); keeping default %s", k, os.Getenv(k), def))
+	}
+	for _, e := range []struct {
+		k   string
+		def bool
+	}{{EnvDisabled, false}, {EnvFileIssues, d.FileIssues}} {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv(e.k)))
+		switch v {
+		case "", "true", "1", "yes", "on", "false", "0", "no", "off":
+		default:
+			bad(e.k, strconv.FormatBool(e.def))
+		}
+	}
+	for _, e := range []struct {
+		k   string
+		def time.Duration
+	}{
+		{EnvWaitThreshold, d.WaitThreshold}, {EnvSustainFor, d.SustainFor},
+		{EnvRecoverBelow, d.RecoverBelow}, {EnvRecoverFor, d.RecoverFor},
+		{EnvCriticalWait, d.CriticalWait}, {EnvRecentWindow, d.RecentWindow},
+		{EnvCommentEvery, d.CommentEvery},
+	} {
+		if v := os.Getenv(e.k); v != "" {
+			if x, err := time.ParseDuration(v); err != nil || x <= 0 {
+				bad(e.k, e.def.String())
+			}
+		}
+	}
+	for _, e := range []struct {
+		k   string
+		def int
+	}{
+		{EnvQueuedThreshold, d.QueuedThreshold}, {EnvCriticalQueued, d.CriticalQueued},
+		{EnvMinSamples, d.MinSamples}, {EnvJobBudget, d.JobBudget},
+	} {
+		if v := os.Getenv(e.k); v != "" {
+			if x, err := strconv.Atoi(v); err != nil || x <= 0 {
+				bad(e.k, strconv.Itoa(e.def))
+			}
+		}
+	}
+	return out
+}
