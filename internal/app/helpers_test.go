@@ -79,33 +79,6 @@ func TestSourceWindow(t *testing.T) {
 	}
 }
 
-func TestEnvInt(t *testing.T) {
-	const name = "BUZZSAW_TEST_ENV_INT"
-	tests := []struct {
-		name string
-		val  string
-		set  bool
-		want int
-	}{
-		{"unset", "", false, 7},
-		{"empty", "", true, 7},
-		{"valid", "42", true, 42},
-		{"zero is allowed", "0", true, 0},
-		{"negative falls back", "-3", true, 7},
-		{"not a number", "abc", true, 7},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.set {
-				t.Setenv(name, tt.val)
-			}
-			if got := envInt(name, 7); got != tt.want {
-				t.Errorf("got %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestSameSHA(t *testing.T) {
 	const full = "0123456789abcdef0123456789abcdef01234567"
 	tests := []struct {

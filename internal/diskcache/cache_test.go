@@ -2,12 +2,15 @@ package diskcache
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 type cachePayload struct {
@@ -160,45 +163,51 @@ func TestRegisterSurface(t *testing.T) {
 }
 
 // envResolutionCase is one case of an environment variable resolution
-// table: setting the variable to raw must leave the resolver at want.
+// table: setting the variable to raw must leave the resolver at want and
+// log warns rejection warnings naming the default kept.
 type envResolutionCase[T comparable] struct {
-	raw  string
-	want T
+	raw   string
+	want  T
+	warns int
 }
 
 // checkEnvResolution covers one resolver: for every case it sets the
-// environment variable and checks the resolved value, so the two cap
-// resolvers share the table shape instead of a copied loop.
+// environment variable and checks the resolved value and the warnings a
+// rejected value logs, so the two cap resolvers share the table shape
+// instead of a copied loop.
 func checkEnvResolution[T comparable](t *testing.T, env string, resolve func() T, tests []envResolutionCase[T]) {
 	t.Helper()
 	for _, tt := range tests {
+		log, restore := testutil.CaptureLog()
 		t.Setenv(env, tt.raw)
 		if got := resolve(); got != tt.want {
 			t.Errorf("with %s=%q: got %v, want %v", env, tt.raw, got, tt.want)
 		}
+		restore()
+		testutil.WantWarns(t, log, tt.warns, env, tt.raw, "keeping default "+fmt.Sprint(tt.want))
 	}
 }
 
 // TestDirCacheMaxFromEnv covers the entry cap resolution.
 func TestDirCacheMaxFromEnv(t *testing.T) {
 	checkEnvResolution(t, DirCacheMaxEnv, DirCacheMax, []envResolutionCase[int]{
-		{"", defaultDirCacheMax},
-		{"7", 7},
-		{"0", defaultDirCacheMax},
-		{"-1", defaultDirCacheMax},
-		{"junk", defaultDirCacheMax},
+		{"", defaultDirCacheMax, 0},
+		{"7", 7, 0},
+		{"0", defaultDirCacheMax, 1},
+		{"-1", defaultDirCacheMax, 1},
+		{"junk", defaultDirCacheMax, 1},
 	})
 }
 
 // TestDirCacheBytesFromEnv covers the byte budget resolution.
 func TestDirCacheBytesFromEnv(t *testing.T) {
 	checkEnvResolution(t, DirCacheBytesEnv, DirCacheBytes, []envResolutionCase[int64]{
-		{"", defaultDirCacheBytes},
-		{"1048576", 1048576},
-		{"0", defaultDirCacheBytes},
-		{"-1", defaultDirCacheBytes},
-		{"junk", defaultDirCacheBytes},
-		{"99999999999999999999", defaultDirCacheBytes},
+		{"", defaultDirCacheBytes, 0},
+		{"1048576", 1048576, 0},
+		{"0", defaultDirCacheBytes, 1},
+		{"-1", defaultDirCacheBytes, 1},
+		{"junk", defaultDirCacheBytes, 1},
+		{"99999999999999999999", defaultDirCacheBytes, 1},
 	})
 }
 

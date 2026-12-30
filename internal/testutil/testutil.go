@@ -221,3 +221,21 @@ func CaptureLog() (*SyncBuffer, func()) {
 	log := &SyncBuffer{}
 	return log, oplog.Swap(slog.New(slog.NewTextHandler(log, nil)))
 }
+
+// WantWarns fails t when log does not hold exactly n knob-rejection
+// warnings; each of wants must appear in them, so a test names the knob,
+// the rejected value and the default kept.
+func WantWarns(t *testing.T, log *SyncBuffer, n int, wants ...string) {
+	t.Helper()
+	if got := strings.Count(log.String(), "ignoring invalid"); got != n {
+		t.Fatalf("got %d rejection warnings, want %d:\n%s", got, n, log)
+	}
+	if n == 0 {
+		return
+	}
+	for _, want := range wants {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("warning missing %q:\n%s", want, log)
+		}
+	}
+}

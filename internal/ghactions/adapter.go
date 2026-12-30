@@ -5,14 +5,13 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/panics"
 )
 
@@ -30,12 +29,10 @@ const (
 	defaultJobBudget = 300
 )
 
-// jobBudget reads the per-refresh job-fetch budget; invalid values fall back to the default.
+// jobBudget reads the per-refresh job-fetch budget; a value that cannot be
+// used falls back to the default and warns once per value.
 func jobBudget() int {
-	if n, err := strconv.Atoi(os.Getenv(JobBudgetEnv)); err == nil && n >= 0 {
-		return n
-	}
-	return defaultJobBudget
+	return envknob.NonNegativeInt(JobBudgetEnv, defaultJobBudget)
 }
 
 // Adapter reads Actions history for one repository.

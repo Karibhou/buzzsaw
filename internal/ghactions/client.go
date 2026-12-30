@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/ghtoken"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
@@ -151,10 +151,7 @@ const defaultRateFloor = 100
 func RateFloor() int { return rateFloor() }
 
 func rateFloor() int {
-	if n, err := strconv.Atoi(os.Getenv(RateFloorEnv)); err == nil && n >= 0 {
-		return n
-	}
-	return defaultRateFloor
+	return envknob.NonNegativeInt(RateFloorEnv, defaultRateFloor)
 }
 
 // throttle waits for the rate-limit reset when the last response showed the

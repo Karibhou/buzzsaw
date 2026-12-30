@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 	"github.com/hivecommons/buzzsaw/internal/unstick/ghforge"
@@ -22,9 +23,10 @@ const defaultMemoCacheMax = 256
 
 // MemoCacheMax reads the memo entry cap from the environment. Both endpoints
 // are unauthenticated, so the cap bounds how many distinct queries one caller
-// can keep resident; each held report is a full PR-backlog classification.
+// can keep resident; each held report is a full PR-backlog classification. A
+// value that cannot be used keeps the default and warns once per value.
 func MemoCacheMax() int {
-	return unstick.EnvInt(MemoCacheMaxEnv, defaultMemoCacheMax)
+	return envknob.PositiveInt(MemoCacheMaxEnv, defaultMemoCacheMax)
 }
 
 // UnstickQuery selects what GET /v1/unstick examines. The API is read-only:

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 type fakeAPI struct {
@@ -555,5 +556,35 @@ func TestCacheSource(t *testing.T) {
 	bad := &fakeAPI{routes: map[string]string{}}
 	if _, err := New("o/r", bad, nil).CacheUsage(context.Background()); err == nil {
 		t.Error("usage error must propagate so diagnose can note it")
+	}
+}
+
+// A knob value that cannot be used keeps the default and logs one warning
+// naming the variable, the rejected value and the default kept, so an
+// operator lowering the budget or the floor with a typo'd value can tell
+// the configured value from the ignored one.
+func TestEnvKnobsWarnOnInvalidValue(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		resolve func() int
+		def     int
+	}{
+		{"job budget", JobBudgetEnv, jobBudget, defaultJobBudget},
+		{"rate floor", RateFloorEnv, rateFloor, defaultRateFloor},
+		{"artifact run lookups", ArtifactRunLookupsEnv, artifactRunLookups, defaultArtifactRunLookups},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(tt.env, "bogus")
+			log, restore := testutil.CaptureLog()
+			defer restore()
+			for range 2 {
+				if got := tt.resolve(); got != tt.def {
+					t.Fatalf("resolve() = %d, want default %d", got, tt.def)
+				}
+			}
+			testutil.WantWarns(t, log, 1, tt.env, "bogus", "keeping default "+strconv.Itoa(tt.def))
+		})
 	}
 }

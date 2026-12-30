@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/panel"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 func TestPanelCacheServesWarmingThenCached(t *testing.T) {
@@ -245,4 +247,27 @@ func TestReadyzConfiguredRepo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A serve-side knob value that cannot be used keeps the default and logs
+// one warning naming the variable, the rejected value and the default kept.
+func TestServeKnobsWarnOnInvalidValue(t *testing.T) {
+	t.Setenv(PanelRefreshEnv, "bogus")
+	t.Setenv(PanelCacheMaxEnv, "bogus")
+	t.Setenv(MemoCacheMaxEnv, "bogus")
+	log, restore := testutil.CaptureLog()
+	defer restore()
+	if got := PanelRefreshInterval(); got != defaultPanelRefresh {
+		t.Errorf("PanelRefreshInterval() = %v, want %v", got, defaultPanelRefresh)
+	}
+	if got := PanelCacheMax(); got != defaultPanelCacheMax {
+		t.Errorf("PanelCacheMax() = %d, want %d", got, defaultPanelCacheMax)
+	}
+	if got := MemoCacheMax(); got != defaultMemoCacheMax {
+		t.Errorf("MemoCacheMax() = %d, want %d", got, defaultMemoCacheMax)
+	}
+	testutil.WantWarns(t, log, 3,
+		PanelRefreshEnv, "keeping default "+defaultPanelRefresh.String(),
+		PanelCacheMaxEnv, "keeping default "+strconv.Itoa(defaultPanelCacheMax),
+		MemoCacheMaxEnv, "keeping default "+strconv.Itoa(defaultMemoCacheMax))
 }

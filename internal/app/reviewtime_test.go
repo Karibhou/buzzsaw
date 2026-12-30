@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 var clockT0 = time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
@@ -185,4 +187,21 @@ func TestClocksForHiveTimingAndThrottle(t *testing.T) {
 			wantMinutes(t, "throttled", clocks[0].Throttled, tt.throttled)
 		})
 	}
+}
+
+// An invalid BUZZSAW_REVIEW_TIME_MAX_PRS keeps the default fetch budget (the
+// sample is still taken) and logs one warning naming the knob, the rejected
+// value and the default kept.
+func TestReviewClocksInvalidBudgetKeepsDefaultAndWarns(t *testing.T) {
+	t.Setenv(ReviewMaxPRsEnv, "bogus")
+	log, restore := testutil.CaptureLog()
+	defer restore()
+	src := &stubReviewSource{}
+	prs := []ci.MergedPR{{Number: 1, MergedAt: at(1)}}
+	runs := []ci.Run{{HeadSHA: "aaaaaaaa", CreatedAt: at(0), PRs: []ci.PRRef{{Number: 1}}}}
+	_, sampled, total, _ := ReviewClocks(context.Background(), src, diskcache.NopCache{}, runs, prs, at(2), nil, nil)
+	if sampled != 1 || total != 1 {
+		t.Fatalf("sampled %d of %d, want the default budget to sample the one PR", sampled, total)
+	}
+	testutil.WantWarns(t, log, 1, ReviewMaxPRsEnv, "bogus", "keeping default "+strconv.Itoa(defaultReviewMaxPRs))
 }

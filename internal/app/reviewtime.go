@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/panics"
@@ -30,13 +30,6 @@ const (
 	minSHAPrefix         = 7
 	evidenceVersion      = "v1"
 )
-
-func envInt(name string, def int) int {
-	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n >= 0 {
-		return n
-	}
-	return def
-}
 
 // headEvidence is the cached read-only evidence for one head of a merged PR.
 type headEvidence struct {
@@ -159,7 +152,8 @@ func ReviewClocks(ctx context.Context, ad ci.Adapter, cache diskcache.Cache, run
 	}
 	sorted := append([]ci.MergedPR(nil), prs...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].MergedAt.After(sorted[j].MergedAt) })
-	budget := envInt(ReviewMaxPRsEnv, defaultReviewMaxPRs)
+	// A value that cannot be used keeps the default and warns once per value.
+	budget := envknob.NonNegativeInt(ReviewMaxPRsEnv, defaultReviewMaxPRs)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, reviewWorkers)

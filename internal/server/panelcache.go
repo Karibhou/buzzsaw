@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"os"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 )
 
@@ -35,24 +35,19 @@ const (
 	phaseQuick, phaseFull = "quick", "full"
 )
 
-// PanelRefreshInterval reads the refresh interval from the environment.
+// PanelRefreshInterval reads the refresh interval from the environment. A
+// value that cannot be used keeps the default and warns once per value.
 func PanelRefreshInterval() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv(PanelRefreshEnv)); err == nil && d > 0 {
-		return d
-	}
-	return defaultPanelRefresh
+	return envknob.PositiveDuration(PanelRefreshEnv, defaultPanelRefresh)
 }
 
 // PanelCacheMax reads the entry cap from the environment. /v1/panel is
 // unauthenticated, so the cache bounds how many distinct panels one caller
 // can keep resident; the default is an estimate with headroom for a dashboard
-// polling several repos with several windows each.
+// polling several repos with several windows each. A value that cannot be
+// used keeps the default and warns once per value.
 func PanelCacheMax() int {
-	max := defaultPanelCacheMax
-	if n, err := strconv.Atoi(os.Getenv(PanelCacheMaxEnv)); err == nil && n > 0 {
-		max = n
-	}
-	return max
+	return envknob.PositiveInt(PanelCacheMaxEnv, defaultPanelCacheMax)
 }
 
 // Option customises New.

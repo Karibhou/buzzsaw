@@ -15,10 +15,10 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
@@ -53,11 +53,7 @@ const defaultDirCacheMax = 4096
 // endpoints are unauthenticated and accept any OWNER/REPO, so the cap bounds
 // how many entries one caller can leave on the cache volume.
 func DirCacheMax() int {
-	n, err := strconv.Atoi(os.Getenv(DirCacheMaxEnv))
-	if err != nil || n <= 0 {
-		n = defaultDirCacheMax
-	}
-	return n
+	return envknob.PositiveInt(DirCacheMaxEnv, defaultDirCacheMax)
 }
 
 // DirCacheBytesEnv sets the byte budget of every cache directory the process
@@ -78,11 +74,7 @@ const defaultDirCacheBytes int64 = 512 << 20
 // budget bounds what the entry cap cannot: the bytes the entries occupy,
 // which is what fills the cache volume.
 func DirCacheBytes() int64 {
-	n, err := strconv.ParseInt(os.Getenv(DirCacheBytesEnv), 10, 64)
-	if err != nil || n <= 0 {
-		n = defaultDirCacheBytes
-	}
-	return n
+	return envknob.PositiveInt64(DirCacheBytesEnv, defaultDirCacheBytes)
 }
 
 // DirCache caches JSON files in a local directory. The entries are capped

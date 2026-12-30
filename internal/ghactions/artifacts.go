@@ -3,11 +3,10 @@ package ghactions
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 )
 
 const (
@@ -30,11 +29,7 @@ type apiArtifact struct {
 }
 
 func artifactRunLookups() int {
-	n, err := strconv.Atoi(os.Getenv(ArtifactRunLookupsEnv))
-	if err != nil || n < 0 {
-		return defaultArtifactRunLookups
-	}
-	return n
+	return envknob.NonNegativeInt(ArtifactRunLookupsEnv, defaultArtifactRunLookups)
 }
 
 // ListArtifacts implements ci.ArtifactSource with GET /actions/artifacts.

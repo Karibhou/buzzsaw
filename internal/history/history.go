@@ -10,11 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
@@ -117,20 +117,15 @@ type Store struct {
 	f          file
 }
 
-// RetentionFromEnv reads BUZZSAW_HISTORY_RETENTION, defaulting to 7 days.
+// RetentionFromEnv reads BUZZSAW_HISTORY_RETENTION, defaulting to 7 days. A
+// value below one bucket cannot hold any data and keeps the default.
 func RetentionFromEnv() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv(RetentionEnv)); err == nil && d >= bucket {
-		return d
-	}
-	return DefaultRetention
+	return envknob.DurationAtLeast(RetentionEnv, DefaultRetention, bucket)
 }
 
 // MaxBucketsFromEnv reads BUZZSAW_HISTORY_MAX_BUCKETS, defaulting to 720.
 func MaxBucketsFromEnv() int {
-	if n, err := strconv.Atoi(os.Getenv(MaxBucketsEnv)); err == nil && n > 0 {
-		return n
-	}
-	return DefaultMaxBuckets
+	return envknob.PositiveInt(MaxBucketsEnv, DefaultMaxBuckets)
 }
 
 // discardLogf reports store files Open had to discard, so silent data loss
