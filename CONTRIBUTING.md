@@ -91,6 +91,34 @@ recorded in [`.coverage-floor`](.coverage-floor). The gate is
 same way after `go test -coverprofile=coverage.out ./...`. Raise the floor
 in the same pull request that raises coverage, and never lower it.
 
+## CI on pull requests
+
+CI runs on every pull request with the gates above: `make lint` (gofmt, vet,
+duplication check), the tests with `-race` and the coverage floor (see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)). When a run fails,
+fix the cause and push again.
+
+A run that fails without a cause in the diff (a flaky or cut-off run) does
+not need a re-push. The hive can ask GitHub to re-run only the failed jobs
+of a finished, red run on the current head of an open pull request, at most
+twice per run, counted by GitHub's own run attempt, so a third flake needs
+a person. The request goes through the
+[`ci-rerun-request.yml`](.github/workflows/ci-rerun-request.yml) workflow,
+which starts only on the `hive.ci-rerun.v1` `repository_dispatch` event from
+the default branch: a pull request, a comment or a label cannot start it.
+Every input is checked by the pinned reusable workflow it calls in
+[hivecommons/infra](https://github.com/hivecommons/infra/blob/445fd0316f4d0ac18f7897d16b0457c616ba9f1a/.github/workflows/reusable-ci-rerun-request.yml):
+only the hive's App (`hivecommons-hive[bot]`) or a person with write access
+may ask, the pull request must be open with the run on its current head, and
+the job's own token carries only `actions: write` and
+`pull-requests: read`, with no checkout and no secret.
+
+To stop the workflow, set the repository variable `HIVE_CI_RERUN_REQUEST`
+to `off`. Two more variables tune it: `HIVE_CI_RERUN_APP_LOGINS`
+(comma-separated bot logins allowed to ask, default
+`hivecommons-hive[bot]`) and `HIVE_CI_RERUN_MAX` (re-runs allowed per run,
+default 2).
+
 ## Conduct
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
