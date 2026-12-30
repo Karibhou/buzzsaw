@@ -7,7 +7,7 @@ Thanks for helping cut CI minutes.
 1. Fork or branch from `main`. Never commit directly to `main`.
 2. Keep pull requests small and focused. Titles start with an emoji: feature, bug fix, docs, proposal, breaking, other. The table below maps each category to its emoji.
 3. Sign every commit with the Developer Certificate of Origin: `git commit -s`.
-4. Run `make check` (build, gofmt, vet, duplication check, dash check, tests) before pushing.
+4. Run `make check` (build, gofmt, vet, duplication check, changelog fragment check, dash check, tests) before pushing.
 5. Add table-driven tests for new behavior. Use golden files under `testdata/` for output formats, and fake the GitHub client rather than calling the network.
 
 ## PR title emoji
@@ -95,7 +95,7 @@ in the same pull request that raises coverage, and never lower it.
 ## CI on pull requests
 
 CI runs on every pull request with the gates above: `make lint` (gofmt, vet,
-duplication check, dash check), the tests with `-race` and the coverage floor (see
+duplication check, changelog fragment check, dash check), the tests with `-race` and the coverage floor (see
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). When a run fails,
 fix the cause and push again.
 
