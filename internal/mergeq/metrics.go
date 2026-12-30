@@ -162,6 +162,7 @@ var forgeFamilies = []family{
 	{"forge_not_found_exhausted_total", "counter", "Refusal retry budgets spent: a 404 still returned after the last retry, a tick error (Forgejo, Gitea), or a mergeability poll budget spent (GitLab).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundExhausted) }},
 	{"forge_unnumbered_pulls_total", "counter", "Pull request creations answered without a number and recovered by lookup.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Unnumbered) }},
 	{"forge_reused_pulls_total", "counter", "Scratch pull requests found already open and merged instead of recreated.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Reused) }},
+	{"forge_cleanup_errors_total", "counter", "Temp ref deletes that failed while rolling back a failed batch build inside the adapter; the ref stays on the host until it is deleted by hand.", func(s Snapshot) float64 { return float64(s.ForgeRetries.CleanupErrors) }},
 }
 
 // rateFamilies are the adapter's request budget, adapter-wide like the retry

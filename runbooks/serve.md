@@ -119,17 +119,39 @@ log line is rate-limited to one per minute and names the directory
 [`deploy/buzzsaw-serve.yaml`](../deploy/buzzsaw-serve.yaml)). Check the
 volume: the manifest provisions the cache as a `PersistentVolumeClaim`
 (`buzzsaw-cache`, 1Gi, ReadWriteOnce) writable through the pod's `fsGroup`,
-and the cache itself caps entries at `BUZZSAW_DIR_CACHE_MAX` (default 4096),
-so sustained errors mean the volume is full, read-only or lost its `fsGroup`
-permissions, not that the entry cap was hit.
+and the cache itself is capped twice, at `BUZZSAW_DIR_CACHE_MAX` entries
+(default 4096) and `BUZZSAW_DIR_CACHE_BYTES` bytes (default 512MiB), so
+sustained errors mean the volume is full, read-only or lost its `fsGroup`
+permissions, not that a cap was hit. The byte cap is the one that keeps the
+volume safe: what fills it is not entry count but entry size, because the
+`/v1` endpoints are unauthenticated and one caller working through large
+public repositories leaves entries holding up to a thousand job records
+(`jobs/<repo>/<run>/<attempt>`) or three thousand file names
+(`files/<repo>/<pr>`) each, so a few hundred entries can reach the whole
+claim with the entry count far under its cap. Both caps evict the oldest
+entries by file modification time, and a failed save also enforces them, so
+a volume the cache itself filled sheds its oldest entries on the next write
+attempt and recovers on its own; `buzzsaw_cache_evictions_total{reason}`
+(the closed set `bytes`, `entries`) shows which cap is doing the work. A
+volume that stays full with `reason="bytes"` evictions climbing is being
+filled by something other than the cache (or is read-only or lost its
+`fsGroup` permissions, where every eviction and save fails alike).
 
-**Remediation.** Free or repair the volume. On the shipped manifest the cache
-survives pod replacement on the `buzzsaw-cache` claim, including the history
-store that lives under `<cache-dir>/history/`; the Deployment's `Recreate`
-strategy trades a short outage on rollout for that survival. An operator who
-swapped the volume for an `emptyDir` (the manifest's commented alternative)
-loses the cache with the pod instead: restarting the pod clears it. If trend
-continuity matters, keep the persistent volume (see
+**Remediation.** Free or repair the volume. The cache reclaims its own
+bytes once saves are attempted again, so a volume the cache filled recovers
+without manual cleanup; to free space by hand anyway (the volume is full
+from something else sharing it, or the claim was swapped for a smaller one),
+delete the cache's own entry files, `<cache-dir>/[0-9a-f]*.json` (32 hex
+characters plus `.json`): that is always safe, because the entries are
+immutable API results that the next miss re-fetches. The history store
+under `<cache-dir>/history/` is not disposable; leave it alone. On the
+shipped manifest the cache survives pod
+replacement on the `buzzsaw-cache` claim, including that history store; the
+Deployment's `Recreate` strategy trades a short outage on rollout for that
+survival. An operator who swapped the volume for an `emptyDir` (the
+manifest's commented alternative) loses the cache with the pod instead:
+restarting the pod clears it. If trend continuity matters, keep the
+persistent volume (see
 [BuzzsawHistoryWriteErrors](#buzzsawhistorywriteerrors)).
 Cache contents are disposable; history is not.
 

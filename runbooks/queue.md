@@ -51,13 +51,63 @@ failure. Adjacent counters narrow it down:
   tolerable, a steady climb is not.
 - `buzzsaw_queue_integrate_tick_panics_total` (with `-integrate`) counts
   recovered panics in the integration lane's tick: a bug, not a forge
-  failure. Report it with the stack from the log.
+  failure. A panic unwinds past the error recording, so it never reaches
+  this alert's counters; it has its own rule, see
+  [BuzzsawQueueIntegrateTickPanics](#buzzsawqueueintegratetickpanics).
 
 **Remediation.** Fix the named cause: rotate the token or App credentials,
 wait out or fix the forge outage, repair the network. The queue retries on
 its own every poll interval (default 30 seconds); no restart is needed. For
 a dispatch failure, check the CI listener's health before restarting
 anything.
+
+## BuzzsawQueueIntegrateTickPanics
+
+```promql
+increase(buzzsaw_queue_integrate_tick_panics_total[30m]) > 0
+```
+
+**Symptom.** With `-integrate`, the integration lane's tick has panicked and
+been recovered in the last 30 minutes. A panic is a buzzsaw bug, not a forge
+failure, and it leaves every other signal green by construction: it unwinds
+past the error recording, so it never reaches
+`buzzsaw_queue_integrate_tick_errors_total` and
+[BuzzsawQueueTickErrors](#buzzsawqueuetickerrors) stays flat for it; the
+loop recovers the panic, logs it and retries the tick, and the next tick
+usually succeeds, so `buzzsaw_queue_integrate_last_tick_success_seconds`
+keeps refreshing and [BuzzsawQueueStuck](#buzzsawqueuestuck),
+[BuzzsawQueueStuckAcrossRestarts](#buzzsawqueuestuckacrossrestarts) and
+`/healthz` stay green while the counter climbs. Which lane tips sat
+unmerged depends on which ticks panicked: a tip only the panicked tick was
+carrying stays on its `BASE-lane-i` branch while everything reads healthy.
+The series is label-free, so the scrape target (the queue's `-metrics-addr`
+endpoint) says which run owns it.
+
+**Diagnosis.** stderr logs `integrate tick panicked` at error severity with
+the panic value and the stack, and the stack is the evidence a bug report
+needs. Read, in order:
+
+- The stack and the lines before it name the tick's action that panicked
+  (an orphan cleanup, a build start or a build check).
+- `buzzsaw_queue_integrate_tick_errors_total` climbing alongside means the
+  lane is failing its ticks outright too; diagnose it as
+  [BuzzsawQueueTickErrors](#buzzsawqueuetickerrors) first, since a forge
+  outage can panic a tick through an unhandled nil, but the error lines
+  name the cause.
+- The counter's climb rate against the poll interval (default 30 seconds)
+  says how much integration work is being lost: a panic on every tick means
+  nothing reaches the trunk at all, and
+  [BuzzsawQueueLaneNotIntegrating](#buzzsawqueuelanenotintegrating) or
+  [BuzzsawQueueMergesStalled](#buzzsawqueuemergesstalled) eventually fires
+  alongside.
+
+**Remediation.** Report the bug with the stack from the log. No restart is
+needed: the loop recovers each panic and retries, and once the bug is fixed
+the lane integrates the tips waiting on their lane branches again. If lane
+tips must reach the trunk before the fix lands, push the trunk into the
+lane branch or merge the tip by hand as
+[BuzzsawQueueLaneNotIntegrating](#buzzsawqueuelanenotintegrating)
+describes; do not scale the queue down for this, which stops every lane.
 
 ## BuzzsawQueueStuck
 

@@ -51,6 +51,9 @@ type scripted struct {
 	checked       bool
 	// listed is the head the queue listing shows for the labelled member.
 	listed string
+	// failDeletes makes every branch delete answer 500, as a host that cannot
+	// reach its ref store does.
+	failDeletes bool
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +90,10 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && s.listed != "" && strings.HasSuffix(p, "/merge_requests"):
 		write(200, []map[string]any{{"iid": 2, "sha": s.listed, "labels": []string{"queue"}}})
 	case r.Method == "DELETE":
+		if s.failDeletes {
+			write(500, map[string]string{"message": "delete failed"})
+			return
+		}
 		write(204, nil)
 	case r.Method == "POST" && strings.HasSuffix(p, "/merge_requests"):
 		write(201, map[string]int{"iid": 9})

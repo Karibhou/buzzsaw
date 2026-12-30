@@ -54,18 +54,47 @@ func DirCacheMax() int {
 	return n
 }
 
+// DirCacheBytesEnv sets the byte budget of every cache directory the process
+// uses; entries are dropped oldest-first once a directory holds more than
+// this many bytes.
+const DirCacheBytesEnv = "BUZZSAW_DIR_CACHE_BYTES"
+
+// defaultDirCacheBytes bounds the disk cache in bytes. The entry cap alone
+// does not bound the volume: one jobs entry can hold a thousand full job
+// records and one files entry three thousand file names, so a few thousand
+// entries can reach several times the serve claim. The default is sized
+// against the shipped claims (estimate): half the serve deployment's 1Gi
+// cache claim, and on the loop deployment a bounded share of the 2Gi state
+// claim the events log also rotates inside.
+const defaultDirCacheBytes int64 = 512 << 20
+
+// DirCacheBytes reads the disk cache byte budget from the environment. The
+// budget bounds what the entry cap cannot: the bytes the entries occupy,
+// which is what fills the cache volume.
+func DirCacheBytes() int64 {
+	n, err := strconv.ParseInt(os.Getenv(DirCacheBytesEnv), 10, 64)
+	if err != nil || n <= 0 {
+		n = defaultDirCacheBytes
+	}
+	return n
+}
+
 // DirCache caches JSON files in a local directory. The entries are capped
-// (MaxEntries, or BUZZSAW_DIR_CACHE_MAX, default 4096): once a directory is
-// over the cap the oldest entry by file modification time is evicted, so a
-// caller working through arbitrary repositories cannot grow the cache volume
-// without bound. Only files with the cache's own name shape are ever counted
-// or removed, so unrelated files sharing the directory (the loop state, stray
-// temporaries) are left alone.
+// twice (MaxEntries, or BUZZSAW_DIR_CACHE_MAX, default 4096; MaxBytes, or
+// BUZZSAW_DIR_CACHE_BYTES, default 512MiB): once a directory is over either
+// cap the oldest entries by file modification time are evicted, so a caller
+// working through arbitrary repositories cannot grow the cache volume
+// without bound in entries or in bytes. Only files with the cache's own name
+// shape are ever counted or removed, so unrelated files sharing the
+// directory (the loop state, stray temporaries) are left alone.
 type DirCache struct {
 	Dir string
 	// MaxEntries caps the entries kept in Dir; zero reads the
 	// BUZZSAW_DIR_CACHE_MAX environment variable.
 	MaxEntries int
+	// MaxBytes caps the bytes those entries occupy; zero reads the
+	// BUZZSAW_DIR_CACHE_BYTES environment variable.
+	MaxBytes int64
 }
 
 func (c DirCache) path(key string) string {
@@ -80,6 +109,15 @@ func (c DirCache) maxEntries() int {
 		return c.MaxEntries
 	}
 	return DirCacheMax()
+}
+
+// maxBytes resolves the byte budget: the MaxBytes field when set, else the
+// environment, else the default.
+func (c DirCache) maxBytes() int64 {
+	if c.MaxBytes > 0 {
+		return c.MaxBytes
+	}
+	return DirCacheBytes()
 }
 
 // cacheEntryShape matches the file names DirCache writes: 32 hex characters
@@ -118,6 +156,12 @@ func scanCacheDir(dir string) []cacheEntry {
 // CacheUsage counts the cache entries and on-disk bytes in dir (measured at
 // call time), for the /metrics exposition.
 func CacheUsage(dir string) (entries int, bytes int64) {
+	return scanCacheTotals(dir)
+}
+
+// scanCacheTotals counts the cache entries scanCacheDir lists and sums their
+// sizes, so the tracked state and the gauges agree on what is on disk.
+func scanCacheTotals(dir string) (entries int, bytes int64) {
 	for _, e := range scanCacheDir(dir) {
 		entries++
 		bytes += e.size
@@ -127,11 +171,12 @@ func CacheUsage(dir string) (entries int, bytes int64) {
 
 // cacheDir is the shared state of one cache directory: every DirCache value
 // with the same Dir consults it, because the server builds a fresh DirCache
-// per request. count is the entries known to exist; known says whether
-// count has been reconciled with the directory contents.
+// per request. count and bytes are the entry and byte totals known to exist;
+// known says whether they have been reconciled with the directory contents.
 type cacheDir struct {
 	mu    sync.Mutex
 	count int
+	bytes int64
 	known bool
 }
 
@@ -163,11 +208,14 @@ func (c DirCache) load(key string, v any) bool {
 // Save writes v atomically. The cache is optional, so a failure still does
 // not fail the caller, but it is logged (rate-limited) and counted instead
 // of vanishing: an unwritable cache directory silently converts every
-// request into full GitHub API spend on the shared token.
+// request into full GitHub API spend on the shared token. A failed save also
+// triggers the eviction pass, so a volume that is already full sheds its
+// oldest cache entries and the next save can succeed.
 func (c DirCache) Save(key string, v any) {
 	if err := c.save(key, v); err != nil {
 		observeCacheSaveFailure()
 		logCacheSaveFailure(c.Dir, err)
+		c.enforceBudgets()
 	}
 }
 
@@ -180,7 +228,11 @@ func (c DirCache) save(key string, v any) error {
 		return err
 	}
 	dst := c.path(key)
-	_, statErr := os.Stat(dst)
+	info, statErr := os.Stat(dst)
+	var oldSize int64
+	if statErr == nil {
+		oldSize = info.Size()
+	}
 	tmp, err := os.CreateTemp(c.Dir, "w-*")
 	if err != nil {
 		return err
@@ -199,45 +251,90 @@ func (c DirCache) save(key string, v any) error {
 		os.Remove(name)
 		return err
 	}
-	c.track(statErr == nil)
+	c.track(statErr == nil, oldSize, int64(len(b)))
 	return nil
 }
 
 // track records the entry the save wrote and evicts when the directory is
-// over the cap. The tracked count can drift (files removed outside the
+// over either cap. The tracked totals can drift (files removed outside the
 // cache, two saves of one key racing past one stat); every sweep recounts
 // from the directory, so drift self-heals.
-func (c DirCache) track(overwritten bool) {
+func (c DirCache) track(overwritten bool, oldSize, newSize int64) {
 	d := c.state()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.known {
 		// The scan runs after the save's rename, so it already counts the
-		// file this save wrote; the increment below would double it.
-		d.count = len(scanCacheDir(c.Dir))
+		// file this save wrote; the increments below would double it.
+		d.count, d.bytes = scanCacheTotals(c.Dir)
 		d.known = true
 	} else if !overwritten {
 		d.count++
+		d.bytes += newSize
+	} else {
+		d.bytes += newSize - oldSize
 	}
-	if max := c.maxEntries(); max > 0 && d.count > max {
-		c.evictLocked(d, max)
+	c.evictIfOverLocked(d)
+}
+
+// enforceBudgets runs the eviction pass outside a successful save. A volume
+// that is already full fails the save before the budget pass in track can
+// run, and without this call the oldest entries could never be removed
+// again, so a full volume stays full for the life of the claim. The pass is
+// cheap once the totals are known and does nothing when the directory is
+// under both caps (the volume is full for a reason outside the cache, and
+// the runbook's manual fallback covers that).
+func (c DirCache) enforceBudgets() {
+	d := c.state()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.known {
+		d.count, d.bytes = scanCacheTotals(c.Dir)
+		d.known = true
+	}
+	c.evictIfOverLocked(d)
+}
+
+// evictIfOverLocked runs the eviction pass when the tracked totals are over
+// either cap. It must be called with d.mu held.
+func (c DirCache) evictIfOverLocked(d *cacheDir) {
+	if max, budget := c.maxEntries(), c.maxBytes(); (max > 0 && d.count > max) || (budget > 0 && d.bytes > budget) {
+		c.evictLocked(d, max, budget)
 	}
 }
 
 // evictLocked drops the oldest entries by file modification time (which
 // every save refreshes, so recency follows writes) until the directory is
-// back at max. It must be called with d.mu held. The count is recounted from
-// the directory afterwards, so a removal that failed leaves the tracked
-// count honest.
-func (c DirCache) evictLocked(d *cacheDir, max int) {
+// back under both caps: at most max entries and at most budget bytes. It
+// must be called with d.mu held. The totals are recounted from the directory
+// afterwards, so a removal that failed leaves the tracked state honest.
+// Every removal is counted under the cap that fired it, for /metrics.
+func (c DirCache) evictLocked(d *cacheDir, max int, budget int64) {
 	ents := scanCacheDir(c.Dir)
-	if len(ents) > max {
-		slices.SortFunc(ents, func(a, b cacheEntry) int { return a.mod.Compare(b.mod) })
+	slices.SortFunc(ents, func(a, b cacheEntry) int { return a.mod.Compare(b.mod) })
+	if max > 0 && len(ents) > max {
 		for _, e := range ents[:len(ents)-max] {
-			os.Remove(filepath.Join(c.Dir, e.name))
+			if os.Remove(filepath.Join(c.Dir, e.name)) == nil {
+				observeCacheEviction(evictReasonEntries)
+			}
+		}
+		ents = ents[len(ents)-max:]
+	}
+	if budget > 0 {
+		var total int64
+		for _, e := range ents {
+			total += e.size
+		}
+		for i := 0; total > budget && i < len(ents); i++ {
+			// A removal that fails still advances: the file stays counted in
+			// the recount below, and the next oldest entry gets its chance.
+			if os.Remove(filepath.Join(c.Dir, ents[i].name)) == nil {
+				total -= ents[i].size
+				observeCacheEviction(evictReasonBytes)
+			}
 		}
 	}
-	d.count = len(scanCacheDir(c.Dir))
+	d.count, d.bytes = scanCacheTotals(c.Dir)
 }
 
 // cacheSurface maps a cache key to its /metrics label. The label set is
@@ -260,17 +357,25 @@ func cacheSurface(key string) string {
 	return "other"
 }
 
-// cacheCounterSet counts disk cache hits and misses by surface and failed
-// writes, for /metrics.
+// cacheCounterSet counts disk cache hits and misses by surface, failed
+// writes and evictions by the cap that fired them, for /metrics.
 type cacheCounterSet struct {
 	mu         sync.Mutex
 	hits       map[string]uint64
 	misses     map[string]uint64
+	evictions  map[string]uint64
 	saveErrors uint64
 }
 
 // cacheCounters is the process-wide disk cache counter set.
-var cacheCounters = cacheCounterSet{hits: map[string]uint64{}, misses: map[string]uint64{}}
+var cacheCounters = cacheCounterSet{hits: map[string]uint64{}, misses: map[string]uint64{}, evictions: map[string]uint64{}}
+
+// eviction reasons label the eviction counter; the set is closed so the
+// exposition cannot grow a label per call site.
+const (
+	evictReasonEntries = "entries"
+	evictReasonBytes   = "bytes"
+)
 
 func observeCacheOp(surface string, hit bool) {
 	cacheCounters.mu.Lock()
@@ -280,6 +385,15 @@ func observeCacheOp(surface string, hit bool) {
 	} else {
 		cacheCounters.misses[surface]++
 	}
+}
+
+// observeCacheEviction counts one removed cache entry under the cap that
+// fired, so an operator can see the byte budget working (and tell it from
+// the entry cap) in /metrics.
+func observeCacheEviction(reason string) {
+	cacheCounters.mu.Lock()
+	defer cacheCounters.mu.Unlock()
+	cacheCounters.evictions[reason]++
 }
 
 // observeCacheSaveFailure counts one failed cache write. Unlike the log line
@@ -296,6 +410,9 @@ func observeCacheSaveFailure() {
 type CacheStats struct {
 	// Hits and Misses count cache operations by surface label.
 	Hits, Misses map[string]uint64
+	// Evictions counts removed entries by the cap that fired (entries or
+	// bytes).
+	Evictions map[string]uint64
 	// SaveErrors counts failed cache writes, label-free and process-wide.
 	SaveErrors uint64
 	// Dirs lists the cache directories in use, sorted.
@@ -314,6 +431,10 @@ func ReadCacheStats() CacheStats {
 	for k, v := range cacheCounters.misses {
 		misses[k] = v
 	}
+	evictions := make(map[string]uint64, len(cacheCounters.evictions))
+	for k, v := range cacheCounters.evictions {
+		evictions[k] = v
+	}
 	saveErrors := cacheCounters.saveErrors
 	cacheCounters.mu.Unlock()
 	var dirs []string
@@ -322,7 +443,7 @@ func ReadCacheStats() CacheStats {
 		return true
 	})
 	sort.Strings(dirs)
-	return CacheStats{Hits: hits, Misses: misses, SaveErrors: saveErrors, Dirs: dirs}
+	return CacheStats{Hits: hits, Misses: misses, Evictions: evictions, SaveErrors: saveErrors, Dirs: dirs}
 }
 
 // saveFailLogInterval bounds how often cache save failures are logged: the

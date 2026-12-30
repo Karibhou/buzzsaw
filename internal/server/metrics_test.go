@@ -186,6 +186,25 @@ func assertValidExposition(t *testing.T, body string) {
 	}
 }
 
+// assertSeriesAtLeast checks that body exposes the family (with labels, for
+// example `cache="jobs"`, or without them when labels is empty) at a value of
+// at least min. The counters are process-wide, so the value is parsed and
+// compared, not matched exactly.
+func assertSeriesAtLeast(t *testing.T, body, family, labels string, min int64) {
+	t.Helper()
+	name := family
+	if labels != "" {
+		name += "{" + labels + "}"
+	}
+	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("%s series missing:\n%s", name, body)
+	}
+	if n, err := strconv.ParseInt(m[1], 10, 64); err != nil || n < min {
+		t.Errorf("%s = %s, want at least %d", name, m[1], min)
+	}
+}
+
 func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	logged := captureLog(t)
 	// The quick pass succeeds so the repo computes once and is exposed; the
@@ -461,7 +480,8 @@ func TestMetricsExportsGithubRetries(t *testing.T) {
 
 // TestMetricsExportsDiskCacheStats covers the /metrics wiring: once a disk
 // cache has been used, the hit and miss counters appear per surface (a
-// closed label set) together with the label-free entry and byte gauges, in
+// closed label set) together with the eviction counters per cap that fired
+// (another closed label set) and the label-free entry and byte gauges, in
 // an exposition that stays valid. The counters are process-wide, so the
 // series values are parsed and compared, not matched exactly.
 func TestMetricsExportsDiskCacheStats(t *testing.T) {
@@ -478,28 +498,15 @@ func TestMetricsExportsDiskCacheStats(t *testing.T) {
 	}
 	body := scrape()
 	for _, family := range []string{"buzzsaw_cache_hits_total", "buzzsaw_cache_misses_total"} {
-		m := regexp.MustCompile(`(?m)^` + family + `\{cache="jobs"\} (\d+)$`).FindStringSubmatch(body)
-		if m == nil {
-			t.Fatalf("%s series for the jobs surface missing:\n%s", family, body)
-		}
-		if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
-			t.Errorf("%s = %s, want at least 1", family, m[1])
-		}
+		assertSeriesAtLeast(t, body, family, `cache="jobs"`, 1)
 	}
-	for _, gauge := range []struct {
-		family string
-		min    int64
-	}{
-		{"buzzsaw_cache_entries", 1},
-		{"buzzsaw_cache_bytes", 1},
-	} {
-		m := regexp.MustCompile(`(?m)^` + gauge.family + ` (\d+)$`).FindStringSubmatch(body)
-		if m == nil {
-			t.Fatalf("%s gauge missing:\n%s", gauge.family, body)
-		}
-		if n, err := strconv.ParseInt(m[1], 10, 64); err != nil || n < gauge.min {
-			t.Errorf("%s = %s, want at least %d", gauge.family, m[1], gauge.min)
-		}
+	// Both caps are always present once the cache family is active, so a
+	// rule can watch the byte budget work from the first scrape.
+	for _, reason := range []string{"bytes", "entries"} {
+		assertSeriesAtLeast(t, body, "buzzsaw_cache_evictions_total", `reason="`+reason+`"`, 0)
+	}
+	for _, family := range []string{"buzzsaw_cache_entries", "buzzsaw_cache_bytes"} {
+		assertSeriesAtLeast(t, body, family, "", 1)
 	}
 	assertValidExposition(t, body)
 }

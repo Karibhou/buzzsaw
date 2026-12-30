@@ -44,6 +44,11 @@ type mock struct {
 	statusPages map[string]pagedStatus
 	// protected makes every ref update answer 422, as branch protection does.
 	protected bool
+	// failDeletes makes every branch delete answer 500, as a host that cannot
+	// reach its ref store does.
+	failDeletes bool
+	// failMerges makes every merge answer 500.
+	failMerges bool
 }
 
 // failStatusPastPageOne makes the host serve the commit's status listing in
@@ -126,9 +131,17 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(w, 200, nil)
 	case r.Method == "DELETE" && refMut.MatchString(p):
+		if m.failDeletes {
+			out(w, 500, map[string]string{"message": "delete failed"})
+			return
+		}
 		_ = f.DeleteRef(context.Background(), refMut.FindStringSubmatch(p)[1])
 		out(w, 204, nil)
 	case r.Method == "POST" && merges.MatchString(p):
+		if m.failMerges {
+			out(w, 500, map[string]string{"message": "merge failed"})
+			return
+		}
 		before, _ := f.RefSHA(s("base"))
 		sha, ok := f.MergeInto(s("base"), s("head"))
 		switch {
@@ -213,6 +226,54 @@ func TestGitHubAdapterConforms(t *testing.T) {
 		h.RefuseLanding = func() { e.mk.protected = true }
 		return h
 	})
+}
+
+// A temp ref delete that fails while rolling back a failed batch build must
+// be counted and logged, not dropped: the ref stays on the host, and silence
+// would hide the leak (#480).
+func TestFailedRollbackDeleteIsCountedAndLogged(t *testing.T) {
+	cases := []struct {
+		name     string
+		conflict bool // the batch fails on a member conflict, not a merge error
+	}{
+		{name: "conflict rollback", conflict: true},
+		{name: "merge error rollback"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(0, 0)
+			f := fake.New("main", func() time.Time { return now }, 12*time.Minute)
+			mk := &mock{f: f, failDeletes: true, failMerges: !tc.conflict}
+			srv := httptest.NewServer(mk)
+			t.Cleanup(srv.Close)
+			var logs []string
+			gh := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", Token: "t",
+				Log: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }})
+			h1 := f.AddPR(1, "main", map[string]string{"x": "one"}, 0)
+			h2 := f.AddPR(2, "main", map[string]string{"x": "two"}, 0)
+			tip, _ := gh.BaseTip(context.Background(), "main")
+			members := []forge.PR{{Number: 1, HeadSHA: h1}}
+			if tc.conflict {
+				members = append(members, forge.PR{Number: 2, HeadSHA: h2})
+			}
+			_, err := gh.CreateTempRef(context.Background(), "buzzsaw/queue/t", tip, members)
+			var ce *forge.ConflictError
+			if tc.conflict {
+				if !errors.As(err, &ce) || ce.PR != 2 {
+					t.Fatalf("want a conflict naming PR 2, got %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("want the merge error to stand")
+			}
+			if st := gh.RetryStats(); st.CleanupErrors != 1 {
+				t.Fatalf("cleanup errors = %d, want 1", st.CleanupErrors)
+			}
+			want := "deleting temp ref buzzsaw/queue/t"
+			if !strings.Contains(strings.Join(logs, "\n"), want) {
+				t.Fatalf("the failed rollback delete must be logged naming the ref, got:\n%s", strings.Join(logs, "\n"))
+			}
+		})
+	}
 }
 
 // TestQueueThroughGitHubAdapter drives the real queue core over the REST adapter,

@@ -32,9 +32,10 @@ func (r retryingForge) RetryStats() forge.RetryStats { return r.st }
 
 func TestAdapterRetryCountersAreExposedOnce(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
-	f := retryingForge{fake.New(base, c.now, ciDelay), forge.RetryStats{NotFoundRetries: 7, NotFoundExhausted: 2}}
+	f := retryingForge{fake.New(base, c.now, ciDelay), forge.RetryStats{NotFoundRetries: 7, NotFoundExhausted: 2, CleanupErrors: 5}}
 	out := exposition(f, c)
-	for _, want := range []string{"buzzsaw_queue_forge_not_found_retries_total 7\n", "buzzsaw_queue_forge_not_found_exhausted_total 2\n"} {
+	for _, want := range []string{"buzzsaw_queue_forge_not_found_retries_total 7\n", "buzzsaw_queue_forge_not_found_exhausted_total 2\n",
+		"buzzsaw_queue_forge_cleanup_errors_total 5\n"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
@@ -116,9 +117,10 @@ func TestAdapterReadingsSurviveTheRecorder(t *testing.T) {
 		absent []string
 	}{
 		{name: "retry counters reach the scrape",
-			f: retryingForge{fake.New(base, c.now, ciDelay), forge.RetryStats{NotFoundRetries: 7, NotFoundExhausted: 2}},
+			f: retryingForge{fake.New(base, c.now, ciDelay), forge.RetryStats{NotFoundRetries: 7, NotFoundExhausted: 2, CleanupErrors: 5}},
 			want: []string{"buzzsaw_queue_forge_not_found_retries_total 7\n",
-				"buzzsaw_queue_forge_not_found_exhausted_total 2\n"}},
+				"buzzsaw_queue_forge_not_found_exhausted_total 2\n",
+				"buzzsaw_queue_forge_cleanup_errors_total 5\n"}},
 		{name: "rate budget reaches the scrape",
 			f:    knownBudgetForge(c),
 			want: []string{"buzzsaw_queue_forge_rate_remaining 4223\n"}},
