@@ -273,6 +273,15 @@ spec:
             summary: Buzzsaw queue event log writes are failing
             description: Writes to the -events audit trail are failing (a full, read-only or unwritable events volume), so queue report under-reports the run while ticks keep succeeding and every other queue alert stays green.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueueeventlogerrors
+        - alert: BuzzsawQueueLandCommentErrors
+          expr: sum by (lane) (increase(buzzsaw_queue_land_comment_errors_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw queue lands PRs without their merge notice
+            description: Merge notice comments on landed PRs are failing to post (the queue's token lost the comment write scope, or the forge's comment API is failing). The landing stands, so buzzsaw_queue_landed_total keeps rising, ticks keep succeeding and every other queue alert stays green while each merged PR carries no trace of how or why it merged.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuelandcommenterrors
         - alert: BuzzsawEventLogRotateFailures
           expr: increase(buzzsaw_events_rotate_failures_total[30m]) > 0
           for: 15m
