@@ -191,9 +191,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			if now, _ := h.Forge.BaseTip(ctx, h.Base); now != sha {
 				t.Fatalf("base tip = %s, want landed %s", now, sha)
 			}
-			if got, _ := h.Forge.ListQueued(ctx, h.Base); len(got) != 0 {
-				t.Fatalf("landed PR still queued: %v", got)
-			}
+			awaitNoneQueued(t, h)
 		}},
 		{"ListRefsFindsTempBranchesWhenSupported", func(t *testing.T, h Harness) {
 			l, ok := h.Forge.(forge.RefLister)

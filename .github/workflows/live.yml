@@ -29,7 +29,7 @@ jobs:
           docker run -d --name gitlab -p 8929:8929 --shm-size 256m \
             -e GITLAB_ROOT_PASSWORD="$ROOT_PASS" \
             -e GITLAB_OMNIBUS_CONFIG="external_url 'http://localhost:8929'; puma['worker_processes']=0; sidekiq['concurrency']=4; prometheus_monitoring['enable']=false" \
-            gitlab/gitlab-ce:17.11.2-ce.0@sha256:92bfef66d5dc84e01bbfeb0291fd9efdb3a6fabd113cdecf236401526efde76f
+            gitlab/gitlab-ce:19.6.4-ce.0@sha256:1479c25f46fd57b3aee2f4075180b8d12545f4675c160f5f2d30ca07f8e027ed
           for i in $(seq 1 120); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' gitlab)" = healthy ] && break
             sleep 10
@@ -39,7 +39,18 @@ jobs:
         run: |
           TOKEN="glpat-$(openssl rand -hex 10)"
           echo "::add-mask::$TOKEN"
-          docker exec gitlab gitlab-rails runner "u=User.find_by_username('root'); t=u.personal_access_tokens.create!(scopes: ['api'], name: 'ci', expires_at: 30.days.from_now); t.set_token('$TOKEN'); t.save!"
+          # The 19.6 image reports Docker-healthy before its first
+          # reconfigure has finished the schema load, the seeds and the
+          # service restarts, so the rails runner can race a half-built
+          # database and the API probe a restarting workhorse. Retry both
+          # until they hold, then probe once more so the step still fails
+          # when GitLab never converges.
+          for i in $(seq 1 30); do
+            docker exec gitlab gitlab-rails runner "u=User.find_by_username('root'); t=u.personal_access_tokens.create!(scopes: ['api'], name: 'ci', expires_at: 30.days.from_now); t.set_token('$TOKEN'); t.save!" \
+              && curl -sf -H "PRIVATE-TOKEN: $TOKEN" http://localhost:8929/api/v4/version \
+              && break
+            sleep 10
+          done
           curl -sf -H "PRIVATE-TOKEN: $TOKEN" http://localhost:8929/api/v4/version
           echo "BUZZSAW_LIVE_GITLAB_TOKEN=$TOKEN" >> "$GITHUB_ENV"
       - name: Conformance and trigger against live GitLab
