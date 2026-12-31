@@ -50,6 +50,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Build static binary
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -100,6 +101,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Build release notes
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -142,6 +144,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Update releases whose notes changed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -180,6 +183,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Validate the deploy manifests against Kubernetes schemas
         # Pinned tool version; the dependabot github-actions ecosystem does
         # not see go run module pins, so bump this by hand.
@@ -252,6 +256,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Start ${{ matrix.kind }}
         run: |
           # The registry can time out transiently, so retry the pull with a
