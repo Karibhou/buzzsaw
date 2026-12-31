@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +20,10 @@ import (
 var (
 	capacityMu       sync.Mutex
 	capacityManagers = map[string]*capacity.Manager{}
+	// capacityDirs is every capacity state directory a manager has written
+	// under, kept after the manager is pruned so SweepCapacityFiles still
+	// covers its file. One per cache dir, which is process configuration.
+	capacityDirs = map[string]bool{}
 	// capacityEnvWarn logs the rejected capacity env lines once per process,
 	// not once per manager, so the log does not grow with the repos requested.
 	capacityEnvWarn sync.Once
@@ -57,7 +64,32 @@ func (s Source) capacityManager() *capacity.Manager {
 		m.Forge = s.capacityForge(cfg)
 	}
 	capacityManagers[key] = m
+	if path != "" {
+		capacityDirs[filepath.Dir(path)] = true
+	}
 	return m
+}
+
+// SweepCapacityFiles removes expired capacity state files (see
+// capacity.Sweep) from every capacity state directory in use, sparing the
+// files of managers still held. A failure is logged and retried on the next
+// call.
+func SweepCapacityFiles(now time.Time) {
+	capacityMu.Lock()
+	held := make(map[string]bool, len(capacityManagers))
+	for _, m := range capacityManagers {
+		if m.StatePath != "" {
+			held[m.StatePath] = true
+		}
+	}
+	dirs := slices.Collect(maps.Keys(capacityDirs))
+	capacityMu.Unlock()
+	retention := capacity.StateRetentionFromEnv()
+	for _, dir := range dirs {
+		if err := capacity.Sweep(dir, now, retention, held); err != nil {
+			oplog.Warnf("capacity state sweep failed dir=%s: %v", dir, err)
+		}
+	}
 }
 
 // CapacityFilingErrors returns a snapshot of the per-repo count of failed

@@ -91,7 +91,10 @@ limit is spent instead of stalling the refresh (the next tick retries).
 | `BUZZSAW_CAPACITY_CRITICAL_QUEUED` | | 400 |
 | `BUZZSAW_CAPACITY_MIN_SAMPLES` | | 5 |
 | `BUZZSAW_CAPACITY_JOB_BUDGET` | | 60 |
+| `BUZZSAW_CAPACITY_STATE_RETENTION` | | 7d (168h) |
 
 A value that does not parse, or a duration or count that is not positive, is ignored and the default stays in effect. Each ignored variable is logged once as a warning when the detector starts, naming the variable, the rejected value and the default kept. A boolean accepts `true`/`1`/`yes`/`on` and `false`/`0`/`no`/`off`, so a typo in `BUZZSAW_CAPACITY_DISABLED` leaves the detector running.
+
+`buzzsaw serve` keeps one detector state file per repository under `<cachedir>/capacity/`. On every panel refresh tick it removes the files no in-memory detector holds that were last written more than `BUZZSAW_CAPACITY_STATE_RETENTION` ago (a Go duration, at least 1h; an unusable value keeps the default and logs one warning), so a serve that answers panels for many repositories does not fill its cache volume. A file whose state records an open capacity issue is kept, so a repository that returns later comments on and recovers that issue instead of filing a duplicate.
 
 The detector runs on each panel refresh (`BUZZSAW_PANEL_REFRESH`), so timings are accurate to that interval.

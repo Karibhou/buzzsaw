@@ -122,3 +122,34 @@ func TestPruneTelemetryDropsCapacityManagers(t *testing.T) {
 		t.Error("capacity manager of a repo not live was kept")
 	}
 }
+
+func TestSweepCapacityFiles(t *testing.T) {
+	t.Cleanup(func() { PruneTelemetry(nil, 0) })
+	dir := t.TempDir()
+	held := capacity.StatePath(dir, "o/held")
+	gone := capacity.StatePath(dir, "o/gone")
+	capacityMu.Lock()
+	capacityManagers["o/held|"+held] = &capacity.Manager{Repo: "o/held", StatePath: held}
+	capacityManagers["o/gone|"+gone] = &capacity.Manager{Repo: "o/gone", StatePath: gone}
+	capacityDirs[capacity.StateDir(dir)] = true
+	capacityMu.Unlock()
+	t.Cleanup(func() {
+		capacityMu.Lock()
+		delete(capacityDirs, capacity.StateDir(dir))
+		capacityMu.Unlock()
+	})
+	for _, p := range []string{held, gone} {
+		if err := capacity.SaveState(p, capacity.State{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The gone repo leaves the panel cache; its file must still be swept.
+	PruneTelemetry(map[string]bool{"o/held": true}, 0)
+	SweepCapacityFiles(time.Now().Add(2 * capacity.StateRetentionFromEnv()))
+	if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expired state file of a pruned manager kept: %v", err)
+	}
+	if _, err := os.Stat(held); err != nil {
+		t.Errorf("state file of a held manager removed: %v", err)
+	}
+}

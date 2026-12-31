@@ -124,7 +124,7 @@ func FromEnv() Config {
 // StatePath is where the detector state for repo is kept under cacheDir.
 func StatePath(cacheDir, repo string) string {
 	name := strings.NewReplacer("/", "__", ":", "_").Replace(repo)
-	return filepath.Join(cacheDir, stateSubdir, name+".json")
+	return filepath.Join(StateDir(cacheDir), name+stateExt)
 }
 
 func envStr(k, def string) string {

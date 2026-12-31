@@ -350,6 +350,7 @@ func (c *panelCache) tick(b Backend) {
 		case <-t.C:
 			// Outside c.mu: the disk scan must not hold up requests.
 			app.SweepHistoryFiles(time.Now())
+			app.SweepCapacityFiles(time.Now())
 			if !c.sweep(b) {
 				return
 			}
