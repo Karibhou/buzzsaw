@@ -103,6 +103,7 @@ func parseQueueFlags(t *testing.T, args ...string) (*flag.FlagSet, *queueFlags) 
 	if err := fs.Parse(args); err != nil {
 		t.Fatal(err)
 	}
+	qf.noteSetFlags(fs)
 	return fs, &qf
 }
 
@@ -283,6 +284,61 @@ func TestQueueReportSilentOnCleanLog(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Unreadable event lines skipped") {
 		t.Fatalf("clean log must not warn, got:\n%s", out.String())
+	}
+}
+
+// A per-forge flag set for a forge that ignores it must fail the run instead
+// of being silently dropped (#589), and the queue's own default
+// -exclude-branches, which is the GitHub prefix list, must not trip that
+// rejection on a non-GitHub forge.
+func TestOptionsRejectPerForgeFlags(t *testing.T) {
+	cases := []struct {
+		name             string
+		args             []string
+		wantErr          string
+		wantExcludeUnset bool
+	}{
+		{name: "gitlab defaults set no github-only field", args: []string{"-repo", "o/r", "-forge", "gitlab"}, wantExcludeUnset: true},
+		{name: "forgejo defaults set no github-only field", args: []string{"-repo", "o/r", "-forge", "forgejo", "-api-url", "https://h/api/v1"}, wantExcludeUnset: true},
+		{name: "explicit exclude branches on gitlab", args: []string{"-repo", "o/r", "-forge", "gitlab", "-exclude-branches", "bot/"},
+			wantErr: "-exclude-branches is github only, not gitlab"},
+		{name: "allow forks on forgejo", args: []string{"-repo", "o/r", "-forge", "forgejo", "-api-url", "https://h/api/v1", "-allow-forks"},
+			wantErr: "-allow-forks is github only, not forgejo"},
+		{name: "git merge on gitlab", args: []string{"-repo", "o/r", "-forge", "gitlab", "-git-merge"},
+			wantErr: "-git-merge is forgejo/gitea only, not gitlab"},
+		{name: "list cache on github", args: []string{"-repo", "o/r", "-list-cache", "5m"},
+			wantErr: "-list-cache is forgejo/gitea only, not github"},
+		{name: "git merge stays valid on forgejo", args: []string{"-repo", "o/r", "-forge", "forgejo", "-api-url", "https://h/api/v1", "-git-merge"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(forges.URLEnv, "")
+			_, qf := parseQueueFlags(t, tc.args...)
+			o := qf.options(false)
+			if tc.wantExcludeUnset && o.ExcludeBranches != nil {
+				t.Fatalf("an unset -exclude-branches must not forward the GitHub default list to %s: %#v", qf.forgeName, o.ExcludeBranches)
+			}
+			_, err := forges.Open(o)
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.wantErr {
+				t.Fatalf("Open = %q, want %q", got, tc.wantErr)
+			}
+		})
+	}
+}
+
+// The queue command itself must fail on a per-forge flag the chosen forge
+// ignores (#589), before any API call is made.
+func TestQueueRunRejectsPerForgeFlag(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := runQueueLive([]string{"-repo", "o/r", "-forge", "gitlab", "-git-merge"}, &out, &errBuf); code != 2 {
+		t.Fatalf("exit %d, stderr %s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "-git-merge is forgejo/gitea only, not gitlab") {
+		t.Fatalf("stderr must name the flag and the forges that honor it, got:\n%s", errBuf.String())
 	}
 }
 

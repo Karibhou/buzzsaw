@@ -110,6 +110,11 @@ type queueFlags struct {
 	// token caches the forge token, resolved once by forgeToken.
 	token         string
 	tokenResolved bool
+	// set names the flags the operator passed explicitly (flag.FlagSet.Visit
+	// after Parse), so options() can tell a per-forge flag set for a forge
+	// that ignores it, which forges.Open rejects, from the flag's default
+	// value, which must stay silent.
+	set map[string]bool
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
@@ -257,10 +262,24 @@ func warnNoToken(cmd string, err error) {
 	oplog.Warnf("%s: %v; calling the forge API unauthenticated (on GitHub that is 60 requests an hour, and private repositories return 404)", cmd, err)
 }
 
+// noteSetFlags records the flags the operator passed explicitly. Call it
+// once after fs.Parse, before options().
+func (q *queueFlags) noteSetFlags(fs *flag.FlagSet) {
+	q.set = map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { q.set[f.Name] = true })
+}
+
 func (q *queueFlags) options(dry bool) forges.Options {
-	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: q.forgeToken(), DryRun: dry,
-		Labels:          q.labels,
-		ExcludeBranches: q.excludeBranches(), AllowForks: q.allowForks, Log: oplog.Warnf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
+	o := forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: q.forgeToken(), DryRun: dry,
+		Labels: q.labels, AllowForks: q.allowForks, Log: oplog.Warnf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
+	// -exclude-branches defaults to the GitHub prefix list, so it is
+	// forwarded only where the forge honors it or the operator set it; an
+	// explicit value on a forge that ignores it reaches forges.Open, which
+	// rejects it instead of dropping it (#589).
+	if forges.Normalize(q.forgeName) == forges.GitHub || q.set["exclude-branches"] {
+		o.ExcludeBranches = q.excludeBranches()
+	}
+	return o
 }
 
 // excludeBranches wires -exclude-branches into the adapter options. The
@@ -695,6 +714,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	qf.noteSetFlags(fs)
 	if err := qf.resolveLabels(fs); err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
@@ -812,6 +832,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	qf.noteSetFlags(fs)
 	vs, err := parseVariants(*variants)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)

@@ -3,9 +3,13 @@ package forges_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
@@ -30,6 +34,53 @@ func TestOpenSelectsAdapter(t *testing.T) {
 		f, err := forges.Open(forges.Options{Forge: c.forge, Repo: "o/r", APIURL: c.url})
 		if (err != nil) != c.wantErr || (err == nil && f.Kind() != c.kind) {
 			t.Errorf("Open(%q, %q) = %v, %v; want kind %q err %v", c.forge, c.url, f, err, c.kind, c.wantErr)
+		}
+	}
+}
+
+// TestOpenRejectsPerForgeOptions pins issue #589: an Options field only some
+// forges honor must fail Open for the others instead of being silently
+// dropped, and the zero value of every field must stay valid on every forge,
+// so an unset field keeps meaning "forge default".
+func TestOpenRejectsPerForgeOptions(t *testing.T) {
+	t.Setenv(forges.URLEnv, "")
+	tokenSource := func(context.Context) (string, error) { return "t", nil }
+	options := []struct {
+		flag      string
+		set       func(*forges.Options)
+		honoredBy []string
+	}{
+		{"-exclude-branches", func(o *forges.Options) { o.ExcludeBranches = []string{"sync/"} }, []string{forges.GitHub}},
+		{"-allow-forks", func(o *forges.Options) { o.AllowForks = true }, []string{forges.GitHub}},
+		{"-app-id", func(o *forges.Options) { o.TokenSource = tokenSource }, []string{forges.GitHub}},
+		{"-list-cache", func(o *forges.Options) { o.ListCacheTTL = time.Minute }, []string{forges.Forgejo, forges.Gitea}},
+		{"-git-merge", func(o *forges.Options) { o.GitMerge = true }, []string{forges.Forgejo, forges.Gitea}},
+	}
+	for _, opt := range options {
+		for _, forge := range []string{"", forges.GitHub, forges.Forgejo, forges.Gitea, forges.GitLab} {
+			name := forges.Normalize(forge)
+			wantErr := ""
+			if !slices.Contains(opt.honoredBy, name) {
+				wantErr = fmt.Sprintf("%s is %s only, not %s", opt.flag, strings.Join(opt.honoredBy, "/"), name)
+			}
+			t.Run(opt.flag+" on "+name, func(t *testing.T) {
+				o := forges.Options{Forge: forge, Repo: "o/r", APIURL: "https://h/api/v1"}
+				opt.set(&o)
+				_, err := forges.Open(o)
+				got := ""
+				if err != nil {
+					got = err.Error()
+				}
+				if got != wantErr {
+					t.Fatalf("Open = %q, want %q", got, wantErr)
+				}
+			})
+		}
+	}
+	// The zero value of every field is valid everywhere.
+	for _, forge := range []string{"", forges.GitHub, forges.Forgejo, forges.Gitea, forges.GitLab} {
+		if _, err := forges.Open(forges.Options{Forge: forge, Repo: "o/r", APIURL: "https://h/api/v1"}); err != nil {
+			t.Errorf("Open(%q) with only zero options = %v, want no error", forge, err)
 		}
 	}
 }

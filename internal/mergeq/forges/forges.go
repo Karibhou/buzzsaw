@@ -165,10 +165,43 @@ func ResolveURL(flag string) string {
 	return os.Getenv(URLEnv)
 }
 
+// Validate rejects per-forge options set for a forge that ignores them (each
+// field's comment names its forges). The queue is a write path, so a setting
+// the chosen forge would silently drop must fail the run, the same way
+// -app-id is GitHub only and CheckFlag names a forge a command does not
+// serve: the error names the flag and the forges that honor it. Zero values
+// are valid everywhere, so an unset field keeps meaning "forge default". An
+// unknown forge name passes, because Open reports it itself.
+func (o Options) Validate() error {
+	name := Normalize(o.Forge)
+	if !slices.Contains(Names(), name) {
+		return nil
+	}
+	for _, c := range []struct {
+		flag      string
+		set       bool
+		honoredBy []string
+	}{
+		{"-exclude-branches", o.ExcludeBranches != nil, []string{GitHub}},
+		{"-allow-forks", o.AllowForks, []string{GitHub}},
+		{"-app-id", o.TokenSource != nil, []string{GitHub}},
+		{"-list-cache", o.ListCacheTTL != 0, []string{Forgejo, Gitea}},
+		{"-git-merge", o.GitMerge, []string{Forgejo, Gitea}},
+	} {
+		if c.set && !slices.Contains(c.honoredBy, name) {
+			return fmt.Errorf("%s is %s only, not %s", c.flag, strings.Join(c.honoredBy, "/"), name)
+		}
+	}
+	return nil
+}
+
 // Open builds the adapter for o.Forge (default github).
 func Open(o Options) (forge.Forge, error) {
 	if o.Repo == "" {
 		return nil, fmt.Errorf("-repo is required")
+	}
+	if err := o.Validate(); err != nil {
+		return nil, err
 	}
 	url := ResolveURL(o.APIURL)
 	switch strings.ToLower(o.Forge) {
