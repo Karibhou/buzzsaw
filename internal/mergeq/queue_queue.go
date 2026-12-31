@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,34 +62,42 @@ func (q *Queue) validate(ctx context.Context, byNum map[int]forge.PR) error {
 	}
 	for i := 0; i < len(q.pipeline); {
 		b := q.pipeline[i]
-		bad := b.parent != tip && (b.isolated || i == 0)
-		if bad {
+		moved := b.parent != tip && (b.isolated || i == 0)
+		if moved {
 			q.stats.BaseMovedCount++
 		}
+		stale := false
 		for _, m := range b.members {
 			cur, ok := byNum[m.Number]
 			if !ok || cur.Hold || cur.HeadSHA != m.HeadSHA {
-				bad = true
+				stale = true
 			}
 		}
+		var causes []string
+		if moved {
+			causes = append(causes, "base moved")
+		}
+		if stale {
+			causes = append(causes, "members changed")
+		}
 		switch {
-		case !bad:
+		case len(causes) == 0:
 			i++
 		case b.isolated:
-			if err := q.dropIsolated(ctx, i); err != nil {
+			if err := q.dropIsolated(ctx, i, strings.Join(causes, "; ")); err != nil {
 				return err
 			}
 		default:
-			return q.invalidateFrom(ctx, i)
+			return q.invalidateFrom(ctx, i, strings.Join(causes, "; "))
 		}
 	}
 	return nil
 }
 
 // dropIsolated deletes the isolated batch at i and returns its group to the front.
-func (q *Queue) dropIsolated(ctx context.Context, i int) error {
+func (q *Queue) dropIsolated(ctx context.Context, i int, cause string) error {
 	b := q.pipeline[i]
-	if err := q.f.DeleteRef(ctx, b.name); err != nil {
+	if err := forge.DeleteCause(ctx, q.f, b.name, cause); err != nil {
 		return err
 	}
 	q.stats.Invalidations++
@@ -98,10 +107,11 @@ func (q *Queue) dropIsolated(ctx context.Context, i int) error {
 }
 
 // invalidateFrom deletes batches i.. and returns frozen groups to the front.
-func (q *Queue) invalidateFrom(ctx context.Context, i int) error {
+// cause names why on each batch's cancel event.
+func (q *Queue) invalidateFrom(ctx context.Context, i int, cause string) error {
 	var back [][]forge.PR
 	for _, b := range q.pipeline[i:] {
-		if err := q.f.DeleteRef(ctx, b.name); err != nil {
+		if err := forge.DeleteCause(ctx, q.f, b.name, cause); err != nil {
 			return err
 		}
 		q.stats.Invalidations++
@@ -151,14 +161,14 @@ func (q *Queue) advance(ctx context.Context, byNum map[int]forge.PR) error {
 			if err := q.land(ctx, b, byNum); err != nil {
 				if errors.Is(err, forge.ErrBaseMoved) {
 					q.stats.BaseMovedCount++
-					return q.invalidateFrom(ctx, 0)
+					return q.invalidateFrom(ctx, 0, "base moved")
 				}
 				return err
 			}
 			q.pipeline = q.pipeline[1:]
 		case forge.Failure:
 			// Everything behind a red batch contains it.
-			if err := q.invalidateFrom(ctx, 1); err != nil {
+			if err := q.invalidateFrom(ctx, 1, "bisect teardown: a batch ahead went red"); err != nil {
 				return err
 			}
 			if err := q.f.DeleteRef(ctx, b.name); err != nil {
@@ -197,7 +207,7 @@ func (q *Queue) advanceIsolated(ctx context.Context, byNum map[int]forge.PR) err
 				return err
 			}
 			if b.parent != tip {
-				if err := q.dropIsolated(ctx, i); err != nil {
+				if err := q.dropIsolated(ctx, i, "base moved"); err != nil {
 					return err
 				}
 				continue
@@ -205,7 +215,7 @@ func (q *Queue) advanceIsolated(ctx context.Context, byNum map[int]forge.PR) err
 			if err := q.land(ctx, b, byNum); err != nil {
 				if errors.Is(err, forge.ErrBaseMoved) {
 					q.stats.BaseMovedCount++
-					if err := q.dropIsolated(ctx, i); err != nil {
+					if err := q.dropIsolated(ctx, i, "base moved"); err != nil {
 						return err
 					}
 					continue
@@ -312,6 +322,10 @@ func (q *Queue) trigger(ctx context.Context, name, sha string, members []forge.P
 		q.stats.TriggerErrors++
 		return cleanupAfterTrigger(ctx, q.f, name, err, &q.stats.CleanupErrors)
 	}
+	// The build event is reported here rather than at ref creation so it
+	// means what builds_total means: a dispatch that failed leaves no build
+	// line, and the report's Builds column cannot read retries as progress.
+	forge.BuildStarted(q.f, name, sha)
 	return nil
 }
 
@@ -321,7 +335,10 @@ func (q *Queue) trigger(ctx context.Context, name, sha string, members []forge.P
 // so the branch that would otherwise leak silently is visible in metrics and
 // on the tick's log line instead of being discarded.
 func cleanupAfterTrigger(ctx context.Context, f forge.Forge, name string, err error, count *int) error {
-	if delErr := f.DeleteRef(ctx, name); delErr != nil {
+	// The teardown names the dispatch failure, so the cancel event says why
+	// the ref died without joining the stderr tick error, which does not
+	// survive the pod.
+	if delErr := forge.DeleteCause(ctx, f, name, "dispatch failed: "+err.Error()); delErr != nil {
 		*count++
 		return errors.Join(err, fmt.Errorf("delete %s: %w", name, delErr))
 	}

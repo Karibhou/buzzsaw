@@ -36,6 +36,8 @@ func TestForgeWrappersImplementEveryOptionalInterface(t *testing.T) {
 		{name: "forge.FileLister", iface: reflect.TypeOf((*forge.FileLister)(nil)).Elem()},
 		{name: "forge.EventErrorReporter", iface: reflect.TypeOf((*forge.EventErrorReporter)(nil)).Elem()},
 		{name: "forge.EventStatsReporter", iface: reflect.TypeOf((*forge.EventStatsReporter)(nil)).Elem()},
+		{name: "forge.BuildDispatchReporter", iface: reflect.TypeOf((*forge.BuildDispatchReporter)(nil)).Elem()},
+		{name: "forge.CauseDeleter", iface: reflect.TypeOf((*forge.CauseDeleter)(nil)).Elem()},
 	}
 	// The wrappers are built the way production builds them: a recorder over
 	// the shared adapter, and a lane wrapper around that recorder.

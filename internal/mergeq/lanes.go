@@ -113,6 +113,25 @@ func (l laneForge) ListFiles(ctx context.Context, number int) ([]string, error) 
 	return fl.ListFiles(ctx, number)
 }
 
+// BuildDispatched forwards the dispatch notice, so a lane queue's build
+// events keep the meaning of builds_total: one line per build whose CI
+// dispatch started, never one per created ref.
+func (l laneForge) BuildDispatched(name, sha string) {
+	if r, ok := l.Forge.(forge.BuildDispatchReporter); ok {
+		r.BuildDispatched(name, sha)
+	}
+}
+
+// DeleteRefCause forwards the cause-carrying delete, so a lane queue's
+// cancel events name their teardown cause like an undivided queue's. A
+// wrapped forge without the optional interface deletes through DeleteRef.
+func (l laneForge) DeleteRefCause(ctx context.Context, name, cause string) error {
+	if d, ok := l.Forge.(forge.CauseDeleter); ok {
+		return d.DeleteRefCause(ctx, name, cause)
+	}
+	return l.DeleteRef(ctx, name)
+}
+
 func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error) {
 	all, err := l.Forge.ListQueued(ctx, l.base)
 	if err != nil {

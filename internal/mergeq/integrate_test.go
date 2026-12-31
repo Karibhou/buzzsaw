@@ -1,6 +1,7 @@
 package mergeq_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 )
 
 func TestByPathAndByOwnersRoute(t *testing.T) {
@@ -421,5 +423,64 @@ func testSkippedLaneReport(t *testing.T, push map[string]string) {
 	r.run(t, time.Hour)
 	if n := r.g.Snapshot().SkippedLanes; n != 0 {
 		t.Fatalf("skipped lanes %d after the lane returned to the trunk, want 0", n)
+	}
+}
+
+// The integration lane's trail keeps the dispatch semantics a queue's has:
+// a build line only once the CI dispatch started, and a teardown that names
+// the dispatch failure, so a broken trigger cannot read as build progress
+// there either.
+func TestIntegratorTrailKeepsDispatchSemantics(t *testing.T) {
+	f, c, defs := laneSetup(1)
+	// Move the lane tip off the trunk so a build starts.
+	head := f.AddPR(1, defs[0].Base, map[string]string{"a/f1": "x"}, 0)
+	if _, ok := f.MergeInto(defs[0].Base, head); !ok {
+		t.Fatal("cannot move the lane tip")
+	}
+	var buf bytes.Buffer
+	rec := obs.NewRecorder(f, &buf, "integrate")
+	rec.Now = c.now
+	errTrigger := errors.New("workflow_dispatch: 502")
+	tr := &onceTrigger{err: errTrigger}
+	g, err := mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{
+		Trunk: base, Now: c.now, RunID: "thisrun", Trigger: tr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Tick(context.Background()); !errors.Is(err, errTrigger) {
+		t.Fatalf("tick error %v, want the trigger error", err)
+	}
+	// The once trigger dispatches from here on, so the retry builds.
+	if err := g.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs, _, err := obs.Read(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var builds, cancels int
+	for _, e := range evs {
+		switch e.Ev {
+		case obs.EvBuild:
+			builds++
+		case obs.EvCancel:
+			cancels++
+			assertDispatchFailureDetail(t, e.Detail, errTrigger)
+		}
+	}
+	if builds != 1 {
+		t.Fatalf("%d build events, want exactly the dispatched one", builds)
+	}
+	if cancels != 1 {
+		t.Fatalf("%d cancel events, want the failed dispatch's teardown", cancels)
+	}
+}
+
+// assertDispatchFailureDetail fails the test unless a cancel event's detail
+// names both the dispatch failure and the underlying trigger error.
+func assertDispatchFailureDetail(t *testing.T, detail string, cause error) {
+	t.Helper()
+	if !strings.Contains(detail, "dispatch failed") || !strings.Contains(detail, cause.Error()) {
+		t.Errorf("cancel detail %q, want the dispatch failure and its error named", detail)
 	}
 }

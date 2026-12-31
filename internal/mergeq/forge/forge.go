@@ -180,6 +180,45 @@ func CleanupDelete(ctx context.Context, f Forge, name string, count *atomic.Int6
 	}
 }
 
+// BuildDispatchReporter is optional: a forge decoration that records when
+// the CI dispatch for a temporary commit started. The queue reports the
+// dispatch only once the trigger call has succeeded, so the decoration
+// writes its build record then rather than at ref creation: a dispatch that
+// fails tears the ref down and rebuilds it, and a record per created ref
+// would read as build progress exactly when the trigger is broken, the way
+// builds_total refuses to count those batches.
+type BuildDispatchReporter interface {
+	BuildDispatched(name, sha string)
+}
+
+// CauseDeleter is optional: a forge decoration that accepts why a temporary
+// ref is deleted and records the cause on the teardown, so an audit trail
+// separates a failed CI dispatch from an invalidation. The cause is
+// decoration state, not host state, so DeleteRef keeps its signature and
+// host adapters keep ignoring it.
+type CauseDeleter interface {
+	DeleteRefCause(ctx context.Context, name, cause string) error
+}
+
+// BuildStarted tells f that the CI dispatch for the temporary ref name
+// started a build, when f records dispatches. A forge without the optional
+// interface is told nothing, exactly as before.
+func BuildStarted(f Forge, name, sha string) {
+	if r, ok := f.(BuildDispatchReporter); ok {
+		r.BuildDispatched(name, sha)
+	}
+}
+
+// DeleteCause deletes the temporary ref name and tells f why, when f records
+// causes, so the teardown names its cause in the audit trail. A forge
+// without the optional interface is deleted through DeleteRef unchanged.
+func DeleteCause(ctx context.Context, f Forge, name, cause string) error {
+	if d, ok := f.(CauseDeleter); ok {
+		return d.DeleteRefCause(ctx, name, cause)
+	}
+	return f.DeleteRef(ctx, name)
+}
+
 // EventErrorReporter is optional: a forge decorator that keeps an event log
 // reports how many of its event writes failed, so the exposition can carry
 // the audit trail's health next to the tick counters.

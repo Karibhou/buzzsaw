@@ -154,7 +154,13 @@ func (q *Queue) advanceDiag(ctx context.Context, byNum map[int]forge.PR) error {
 			i++
 			continue
 		}
-		if err := q.f.DeleteRef(ctx, b.name); err != nil {
+		// A stale isolation build is the only teardown here whose cancel
+		// event fires (a finished one already reported), so it names why.
+		cause := "isolation settled"
+		if stale {
+			cause = "members changed"
+		}
+		if err := forge.DeleteCause(ctx, q.f, b.name, cause); err != nil {
 			return err
 		}
 		q.diag = append(q.diag[:i], q.diag[i+1:]...)

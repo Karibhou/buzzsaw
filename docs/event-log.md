@@ -53,12 +53,12 @@ Queue events, written by `queue run`, `queue shadow` and the integration lane:
 | name | meaning | other fields |
 |------|---------|--------------|
 | `admit` | a PR was first seen admitted | `pr`, `sha` |
-| `build` | a temporary commit was created (one CI build) | `prs`, `sha`, `ref` |
+| `build` | a temporary commit's CI dispatch started a build; a dispatch that failed leaves no `build` line, because the ref is deleted and the batch rebuilt | `prs`, `sha`, `ref` |
 | `conflict` | a member could not be merged onto the batch | `pr` (the member), `prs` (the batch), `ref` |
 | `result` | the first non-pending CI verdict of a build | `prs`, `sha`, `ok` (true: green), `detail` (the verdict) |
 | `land` | the base branch fast-forwarded to a build | `prs`, `sha` |
 | `eject` | a PR was removed from the queue | `pr`, `detail` (the reason) |
-| `cancel` | a build was deleted before it reported | `prs`, `sha`, `ref` |
+| `cancel` | a build was deleted before it reported | `prs`, `sha`, `ref`, `detail` (why it was torn down: a failed CI dispatch with its error, a base that moved, members that changed, a bisect teardown; one folded line) |
 | `moved` | a fast-forward was refused because the base had moved | `sha` |
 | `stats` | periodic counters, one line per lane per minute | `detail` (`inflight=N builds=N landed=N ejected=N bisects=N invalidations=N moved=N`) |
 | `comment` | the merge notice posted on a landed PR | `pr`, `ok` (false: the notice was lost), `detail` (the error, when lost) |

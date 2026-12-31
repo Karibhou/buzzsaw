@@ -3,6 +3,7 @@ package mergeq_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -187,4 +188,75 @@ func TestLaneQueuesCleanOrphanLaneBranches(t *testing.T) {
 	if _, ok := f.RefSHA("other/keep"); !ok {
 		t.Error("branches outside the queue prefix must not be touched")
 	}
+}
+
+// Every production wiring hands each lane a recorder over the shared
+// adapter, and the lane wrapper sits between that recorder and the queue.
+// The dispatch and cause notifications must survive the wrapper: without
+// the forwarders a lane's trail showed no build line at all, and its
+// cancels named no cause, the same way it used to lose the adapter's
+// readings.
+func TestLaneTrailKeepsDispatchSemantics(t *testing.T) {
+	// buildTrail runs one lane queue per recorder over the shared fake and
+	// returns the parsed event log. When ticksFail is set the tick error is
+	// expected (a broken trigger fails every lane) and ignored.
+	buildTrail := func(t *testing.T, cfg mergeq.Config, ticksFail bool) []obs.Event {
+		t.Helper()
+		const n = 2
+		f, c, defs := laneSetup(n)
+		cfg.Now = c.now
+		var buf bytes.Buffer
+		p, err := mergeq.NewPartitionedFunc(func(l mergeq.Lane) forge.Forge {
+			return obs.NewRecorder(f, &buf, l.Name)
+		}, mergeq.ByNumber(n), defs, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// PR 1 routes to lane-1, PR 2 to lane-0; each lane gets one member.
+		f.AddPR(1, defs[1].Base, map[string]string{"a": "1"}, 0)
+		f.AddPR(2, defs[0].Base, map[string]string{"b": "1"}, 0)
+		f.Enqueue(1)
+		f.Enqueue(2)
+		for end := c.t.Add(5 * time.Minute); c.t.Before(end); c.t = c.t.Add(tick) {
+			if err := p.Tick(context.Background()); err != nil && !ticksFail {
+				t.Fatal(err)
+			}
+		}
+		evs, _, err := obs.Read(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	cfg := mergeq.Config{BatchSize: 2, Depth: 1, MaxWait: time.Minute}
+	t.Run("build waits for the dispatch", func(t *testing.T) {
+		evs := buildTrail(t, cfg, false)
+		lanes := map[string]bool{}
+		for _, e := range evs {
+			if e.Ev == obs.EvBuild {
+				lanes[e.Variant] = true
+			}
+		}
+		for _, name := range []string{"lane-0", "lane-1"} {
+			if !lanes[name] {
+				t.Errorf("%s wrote no build event, want one per dispatched build:\n%+v", name, evs)
+			}
+		}
+	})
+	t.Run("cancel names its cause", func(t *testing.T) {
+		errTrigger := errors.New("workflow_dispatch: 422")
+		causeCfg := cfg
+		causeCfg.Trigger = failTrigger{errTrigger}
+		evs := buildTrail(t, causeCfg, true)
+		var cancels int
+		for _, e := range evs {
+			if e.Ev == obs.EvCancel {
+				cancels++
+				assertDispatchFailureDetail(t, e.Detail, errTrigger)
+			}
+		}
+		if cancels == 0 {
+			t.Fatal("no cancel events, want one per attempted dispatch per lane")
+		}
+	})
 }

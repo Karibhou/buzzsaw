@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,12 +19,12 @@ import (
 // Event names.
 const (
 	EvAdmit    = "admit"    // a PR was first seen admitted
-	EvBuild    = "build"    // a temporary commit was created (one CI build)
+	EvBuild    = "build"    // a temporary commit's CI dispatch started a build
 	EvConflict = "conflict" // a member could not be merged onto the batch
 	EvResult   = "result"   // first non-pending CI verdict of a build
 	EvLand     = "land"     // base fast-forwarded to a build
 	EvEject    = "eject"    // a PR was removed from the queue
-	EvCancel   = "cancel"   // a build was deleted before it reported
+	EvCancel   = "cancel"   // a build was deleted before it reported, cause in the detail
 	EvMoved    = "moved"    // fast-forward refused, base moved
 	EvStats    = "stats"    // periodic counters
 )
@@ -184,11 +185,28 @@ func (r *Recorder) CreateTempRef(ctx context.Context, name, parent string, membe
 		return sha, err
 	}
 	if err == nil {
+		// The sha is registered here because the result, land and cancel
+		// events key on it, but the build event is not: it waits for
+		// BuildDispatched, which the queue calls only once the CI dispatch
+		// started. A ref whose dispatch failed is deleted and its batch
+		// rebuilt, so a build line per created ref would read as build
+		// progress exactly when the trigger is broken.
 		r.builds[sha] = &build{prs: nums}
 		r.byRef[name] = sha
-		r.emit(Event{Ev: EvBuild, PRs: nums, SHA: sha, Ref: name})
 	}
 	return sha, err
+}
+
+// BuildDispatched writes the build event for the temporary ref name, whose
+// CI dispatch just started. The queue calls it only after the trigger call
+// succeeded, so the event means what builds_total means: one CI build that
+// actually started, never a ref whose dispatch failed and was rebuilt.
+func (r *Recorder) BuildDispatched(name, sha string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.builds[sha]; b != nil {
+		r.emit(Event{Ev: EvBuild, PRs: b.prs, SHA: sha, Ref: name})
+	}
 }
 
 func (r *Recorder) RefStatus(ctx context.Context, name, sha string) (forge.Status, error) {
@@ -262,13 +280,27 @@ func (r *Recorder) RateBudget() (forge.RateBudget, bool) {
 }
 
 func (r *Recorder) DeleteRef(ctx context.Context, name string) error {
+	return r.deleteRef(ctx, name, "")
+}
+
+// DeleteRefCause deletes a temporary ref and records why on its cancel
+// event, so a teardown is self-explaining in the trail: a dispatch that
+// failed, a base that moved or a bisect teardown read apart without joining
+// the stderr tick log, which does not survive the pod. The cause is folded
+// to one line the way the gate and round causes are.
+func (r *Recorder) DeleteRefCause(ctx context.Context, name, cause string) error {
+	return r.deleteRef(ctx, name, cause)
+}
+
+func (r *Recorder) deleteRef(ctx context.Context, name, cause string) error {
 	err := r.Forge.DeleteRef(ctx, name)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sha, ok := r.byRef[name]; ok {
 		delete(r.byRef, name)
 		if b := r.builds[sha]; b != nil && !b.landed && !b.reported {
-			r.emit(Event{Ev: EvCancel, PRs: b.prs, SHA: sha, Ref: name})
+			r.emit(Event{Ev: EvCancel, PRs: b.prs, SHA: sha, Ref: name,
+				Detail: strings.Join(strings.Fields(cause), " ")})
 		}
 	}
 	return err

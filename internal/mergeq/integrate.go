@@ -187,14 +187,16 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 	if sha == trunkTip {
 		// These lanes hold nothing the trunk lacks, so none is stranded.
 		g.unskip(idx)
-		return false, g.f.DeleteRef(ctx, name)
+		return false, forge.DeleteCause(ctx, g.f, name, "lane tips already on the trunk")
 	}
 	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
 		g.stats.TriggerErrors++
 		return false, cleanupAfterTrigger(ctx, g.f, name, err, &g.stats.CleanupErrors)
 	}
 	// Counted only once the dispatch started a build, like the queue's fill
-	// does, so a failing trigger cannot read as build progress.
+	// does, so a failing trigger cannot read as build progress. The build
+	// event is reported here for the same reason.
+	forge.BuildStarted(g.f, name, sha)
 	g.stats.Builds++
 	g.cur = &integration{name: name, sha: sha, lanes: idx, tips: tips}
 	return true, nil
