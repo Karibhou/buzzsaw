@@ -115,7 +115,7 @@ When any PR in the window merged, `diagnose` adds a `heads_attribution` section
 | cause | what it means | how it is told apart |
 | --- | --- | --- |
 | `stale_base` | merge from base or rebase with no new work | head commit subject starts with `Merge branch`/`Merge remote-tracking branch`, or equals the previous head's subject |
-| `push_battery` | a new head within `BUZZSAW_PUSH_BATTERY_MINUTES` (default 15) of the previous one | creation gap |
+| `push_battery` | a new head within `BUZZSAW_PUSH_BATTERY_MINUTES` (default 15, one `WARN` per invalid value) of the previous one | creation gap |
 | `new_commits` | genuinely new work | everything else |
 | `merge_group` | a merge queue temp head | run event `merge_group` |
 | `event_duplicate` | the same workflow ran twice on one head at attempt 1 (labeled, synchronize, pull_request_target) | run level, counted in runs not heads |
@@ -123,10 +123,11 @@ When any PR in the window merged, `diagnose` adds a `heads_attribution` section
 
 Every cause carries measured minutes and its share of all extra minutes. Two
 estimates follow. The batching simulation runs the full suite at most once per
-`BUZZSAW_BATCH_WINDOW_MINUTES` (default 180) per PR: the first head in a window
-runs at once, later heads wait for the window to close and only the last one
-runs; it reports heads skipped, minutes saved per PR and the feedback latency
-that costs. The queue comparison turns the merge rate and p50 CI wall into
+`BUZZSAW_BATCH_WINDOW_MINUTES` (default 180, one `WARN` per invalid value) per PR:
+the first head in a window runs at once, later heads wait for the window to
+close and only the last one runs; it reports heads skipped, minutes saved per
+PR and the feedback latency that costs. The queue comparison turns the merge
+rate and p50 CI wall into
 landings per CI wall and estimates runner minutes per merged PR today, with a
 native merge queue (stale-base heads vanish, one authoritative run per PR is
 added) and with a buzzsaw queue (the authoritative run is shared by the PRs that
@@ -140,6 +141,11 @@ the authoritative run beats both today and the native queue by at least 5%,
 reruns rather than a moving base. The
 `retry-inflated-heads` recommendation carries the same breakdown as metrics and
 states the verdict in its proposed change.
+
+Both windows take positive whole minutes. An unset variable keeps the default
+silently. For each rejected value, Buzzsaw keeps the default and logs one
+`WARN` line per process naming the variable, the rejected value and the
+default in minutes.
 
 ## Feeding a Hive dashboard panel
 

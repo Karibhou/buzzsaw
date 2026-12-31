@@ -7,13 +7,12 @@
 package heads
 
 import (
-	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
@@ -67,10 +66,8 @@ type Options struct {
 
 // WindowFromEnv reads a minute count from env, falling back to def.
 func WindowFromEnv(key string, def time.Duration) time.Duration {
-	if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n > 0 {
-		return time.Duration(n) * time.Minute
-	}
-	return def
+	minutes := envknob.PositiveInt(key, int(def/time.Minute))
+	return time.Duration(minutes) * time.Minute
 }
 
 func (o Options) withDefaults() Options {

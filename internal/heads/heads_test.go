@@ -150,13 +150,37 @@ func TestQueueVerdict(t *testing.T) {
 	}
 }
 
-func TestWindowFromEnv(t *testing.T) {
-	t.Setenv(BatchWindowEnv, "90")
-	if got := WindowFromEnv(BatchWindowEnv, DefaultBatchWindow); got != 90*time.Minute {
-		t.Errorf("got %v", got)
+func TestWindowDefaultsFromEnv(t *testing.T) {
+	defaults := Options{BatteryWindow: DefaultBatteryWindow, BatchWindow: DefaultBatchWindow}
+	tests := []struct {
+		name    string
+		battery string
+		batch   string
+		want    Options
+		warns   int
+	}{
+		{"unset", "", "", defaults, 0},
+		{"valid", "5", "90", Options{BatteryWindow: 5 * time.Minute, BatchWindow: 90 * time.Minute}, 0},
+		{"unparseable", "1.5", "1Om", defaults, 2},
+		{"zero", "0", "0", defaults, 2},
+		{"negative", "-5", "-5", defaults, 2},
 	}
-	t.Setenv(BatchWindowEnv, "nope")
-	if got := WindowFromEnv(BatchWindowEnv, DefaultBatchWindow); got != DefaultBatchWindow {
-		t.Errorf("got %v", got)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(BatteryWindowEnv, tc.battery)
+			t.Setenv(BatchWindowEnv, tc.batch)
+			log, restore := testutil.CaptureLog()
+			defer restore()
+
+			// Repeated attribution should warn only once per rejected value.
+			for range 2 {
+				if got := (Options{}).withDefaults(); got != tc.want {
+					t.Fatalf("got %+v, want %+v", got, tc.want)
+				}
+			}
+			testutil.WantWarns(t, log, tc.warns, "level=WARN",
+				BatteryWindowEnv, tc.battery, "keeping default 15",
+				BatchWindowEnv, tc.batch, "keeping default 180")
+		})
 	}
 }
