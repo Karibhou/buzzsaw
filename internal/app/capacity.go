@@ -17,6 +17,9 @@ import (
 var (
 	capacityMu       sync.Mutex
 	capacityManagers = map[string]*capacity.Manager{}
+	// capacityEnvWarn logs the rejected capacity env lines once per process,
+	// not once per manager, so the log does not grow with the repos requested.
+	capacityEnvWarn sync.Once
 )
 
 // capacityManager returns the shared manager for the source, or nil when the
@@ -44,9 +47,11 @@ func (s Source) capacityManager() *capacity.Manager {
 	if m, ok := capacityManagers[key]; ok {
 		return m
 	}
-	for _, line := range capacity.RejectedEnv() {
-		oplog.Warnf("%s", line)
-	}
+	capacityEnvWarn.Do(func() {
+		for _, line := range capacity.RejectedEnv() {
+			oplog.Warnf("%s", line)
+		}
+	})
 	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: oplog.Infof, LogWarn: oplog.Warnf, LogErr: oplog.Errorf}
 	if cfg.FileIssues {
 		m.Forge = s.capacityForge(cfg)

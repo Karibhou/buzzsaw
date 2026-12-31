@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/history"
 )
 
@@ -102,5 +103,22 @@ func TestSweepHistoryFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.CacheDir, "history", "o__held@.json")); err != nil {
 		t.Errorf("file of an open store removed: %v", err)
+	}
+}
+
+func TestPruneTelemetryDropsCapacityManagers(t *testing.T) {
+	capacityMu.Lock()
+	capacityManagers["o/live|p"] = &capacity.Manager{Repo: "o/live"}
+	capacityManagers["o/gone|p"] = &capacity.Manager{Repo: "o/gone"}
+	capacityMu.Unlock()
+	t.Cleanup(func() { PruneTelemetry(nil, 0) })
+	PruneTelemetry(map[string]bool{"o/live": true}, 0)
+	capacityMu.Lock()
+	defer capacityMu.Unlock()
+	if _, ok := capacityManagers["o/live|p"]; !ok {
+		t.Error("live repo's capacity manager was pruned")
+	}
+	if _, ok := capacityManagers["o/gone|p"]; ok {
+		t.Error("capacity manager of a repo not live was kept")
 	}
 }

@@ -6,11 +6,12 @@ import (
 	"slices"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/history"
 )
 
 // PruneTelemetry drops the process-wide per-repo state (open history stores,
-// history write error counts, enrichment error counts) of every repo not in
+// history write error counts, enrichment error counts, capacity managers) of every repo not in
 // live, then closes the least recently used stores beyond maxStores (0 or less
 // means no cap): one live repo can be requested with any number of branches,
 // and each branch has its own store. A dropped store loses nothing that was
@@ -26,6 +27,18 @@ func PruneTelemetry(live map[string]bool, maxStores int) {
 	enrichErrsMu.Lock()
 	maps.DeleteFunc(enrichErrs, func(repo string, _ map[string]uint64) bool { return !live[repo] })
 	enrichErrsMu.Unlock()
+
+	pruneCapacityManagers(live)
+}
+
+// pruneCapacityManagers drops the capacity managers of every repo not in live.
+// A dropped manager loses nothing saved: the next panel for the repo rebuilds
+// it from its state file. Its filing error count restarts from zero, a counter
+// reset to Prometheus.
+func pruneCapacityManagers(live map[string]bool) {
+	capacityMu.Lock()
+	defer capacityMu.Unlock()
+	maps.DeleteFunc(capacityManagers, func(_ string, m *capacity.Manager) bool { return !live[m.Repo] })
 }
 
 func pruneStores(live map[string]bool, maxStores int) {
