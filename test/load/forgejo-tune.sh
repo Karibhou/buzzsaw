@@ -7,7 +7,7 @@
 # Variables for up: FJIMAGE, PGARGS, FJENV, PGVOL, DATAVOL, CTX.
 set -eu
 CTX="${CTX:-hive-ci}"
-FJIMAGE="${FJIMAGE:-codeberg.org/forgejo/forgejo:11}"
+FJIMAGE="${FJIMAGE:-codeberg.org/forgejo/forgejo:15@sha256:bdd1a2a2f684d323e865dfcfa0344ce2c84a9b2a0565b7721d18b1ca79080749}"
 PGARGS="${PGARGS:-}"
 FJENV="${FJENV:-}"
 if [ -z "$PGARGS" ]; then PGARGS='"-c", "log_min_messages=warning"'; fi

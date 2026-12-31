@@ -46,7 +46,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16
+          image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
           env:
             - {name: POSTGRES_PASSWORD, value: loadtest}
             - {name: POSTGRES_USER, value: forgejo}
@@ -128,7 +128,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: runner
-      image: alpine:3.20
+      image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
       command: ["sleep", "86400"]
       resources:
         requests: {cpu: "1", memory: 512Mi}

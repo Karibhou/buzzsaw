@@ -1,6 +1,6 @@
 # Forgejo PR-creation tuning
 
-Goal: raise merges per hour on one Postgres-backed Forgejo (Forgejo 11.0.16). Labels follow `docs/reference-architecture.md`: **measured** is a run, **estimate** is not. All runs here are **emulated** CI (12 minute wall, results posted by `tools/queueload`). No real-CI run was done for this study.
+Goal: raise merges per hour on one Postgres-backed Forgejo (Forgejo 11.0.16). Labels follow `docs/reference-architecture.md`: **measured** is a run, **estimate** is not. All runs here are **emulated** CI (12 minute wall, results posted by `tools/queueload`). No real-CI run was done for this study. The manifests in `test/load/` now deploy Forgejo 15, pinned by digest, so the Reproduce commands below run a newer line than the one this study measured.
 
 ## Testbed
 
