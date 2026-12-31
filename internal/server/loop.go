@@ -14,7 +14,7 @@ import (
 // liveLoop computes the loop status with a read-only GitHub adapter. It reads
 // the guard state the CLI saved (parked PRs, re-admit counts) but never writes
 // it: the API cannot apply anything.
-func liveLoop(cacheDir string, noCache bool) func(context.Context, UnstickQuery) (loop.Report, error) {
+func liveLoop(cacheDir string, noCache bool, apiURL string) func(context.Context, UnstickQuery) (loop.Report, error) {
 	var cache unstick.Cache = &unstick.MemCache{}
 	if cacheDir != "" && !noCache {
 		cache = diskcache.DirCache{Dir: cacheDir}
@@ -30,7 +30,7 @@ func liveLoop(cacheDir string, noCache bool) func(context.Context, UnstickQuery)
 		if err != nil {
 			return loop.Report{}, err
 		}
-		h, err := ghforge.Open(q.Repo, "", true)
+		h, err := ghforge.Open(q.Repo, apiURL, true)
 		if err != nil {
 			return loop.Report{}, err
 		}

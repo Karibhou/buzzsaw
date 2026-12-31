@@ -93,8 +93,8 @@ func LiveBackend(base app.Source) Backend {
 		Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
 			return app.Panel(ctx, with(s), time.Now().UTC(), o)
 		},
-		Unstick: liveUnstick(base.CacheDir, base.NoCache),
-		Loop:    liveLoop(base.CacheDir, base.NoCache),
+		Unstick: liveUnstick(base.CacheDir, base.NoCache, base.ForgeURL),
+		Loop:    liveLoop(base.CacheDir, base.NoCache, base.ForgeURL),
 	}
 }
 

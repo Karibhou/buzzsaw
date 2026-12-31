@@ -37,9 +37,10 @@ type UnstickQuery struct {
 	Profile string
 }
 
-// liveUnstick runs the real classifier with a read-only GitHub adapter and a
+// liveUnstick runs the real classifier with a read-only GitHub adapter on the
+// API root apiURL (empty means github.com) and a
 // process-wide cache of completed-commit check results.
-func liveUnstick(cacheDir string, noCache bool) func(context.Context, UnstickQuery) (unstick.Report, error) {
+func liveUnstick(cacheDir string, noCache bool, apiURL string) func(context.Context, UnstickQuery) (unstick.Report, error) {
 	var cache unstick.Cache = &unstick.MemCache{}
 	if cacheDir != "" && !noCache {
 		cache = diskcache.DirCache{Dir: cacheDir}
@@ -51,7 +52,7 @@ func liveUnstick(cacheDir string, noCache bool) func(context.Context, UnstickQue
 		if err != nil {
 			return unstick.Report{}, err
 		}
-		f, err := ghforge.Open(q.Repo, "", true)
+		f, err := ghforge.Open(q.Repo, apiURL, true)
 		if err != nil {
 			return unstick.Report{}, err
 		}
