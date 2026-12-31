@@ -145,9 +145,18 @@ func (p Params) Validate() error {
 		{"runner-mem-gib", p.RunnerMemGiB, p.RunnerMemGiB > 0},
 		{"node-mem-gib", p.NodeMemGiB, p.NodeMemGiB > 0},
 		{"donor-share", p.DonorShare, p.DonorShare >= 0 && p.DonorShare <= 1},
+		{"queue-wait-min", p.QueueWaitMin, p.QueueWaitMin > 0},
+		{"h1", p.H1, p.H1 > 0},
+		{"m1", p.M1, p.M1 > 0},
+		{"m2", p.M2, p.M2 >= 0},
+		{"ci-wall-min", p.CIWallMin, p.CIWallMin > 0},
+		{"stale-prob", p.StaleProb, p.StaleProb >= 0 && p.StaleProb < 1},
+		{"node-cost-hr", p.NodeCostHr, p.NodeCostHr >= 0},
+		{"heads-per-pr", p.HeadsPerPR, p.HeadsPerPR >= 1},
+		{"min-per-head", p.MinPerHead, p.MinPerHead > 0},
 	}
 	for _, c := range checks {
-		if !c.ok || math.IsNaN(c.v) {
+		if !c.ok || math.IsNaN(c.v) || math.IsInf(c.v, 0) {
 			return fmt.Errorf("invalid %s: %v", c.name, c.v)
 		}
 	}

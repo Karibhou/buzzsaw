@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -468,15 +469,25 @@ func sizeParams(q url.Values) (size.Params, string, error) {
 	return p, tier, nil
 }
 
+// respond writes v as the response body. The value is encoded into a buffer
+// first: json.Encoder refuses values an input slipped past validation (Inf,
+// NaN), and encoding straight to w would commit a 200 whose body is empty or
+// truncated with no status signal a client could alert on. A buffer lets the
+// failure become a 500 with the standard error body instead.
 func respond(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		fail(w, http.StatusBadGateway, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	enc := json.NewEncoder(w)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
-	enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		fail(w, http.StatusInternalServerError, fmt.Errorf("encode response: %w", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(buf.Bytes())
 }
 
 // fail writes err as the JSON response body and stashes it on the response

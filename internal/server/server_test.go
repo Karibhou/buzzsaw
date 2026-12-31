@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -132,6 +133,10 @@ func TestEndpoints(t *testing.T) {
 		}},
 		{"size invalid", "/v1/size?batch=0", 400, nil},
 		{"size bad number", "/v1/size?batch=abc", 400, nil},
+		{"size inf merges", "/v1/size?merges_per_year=Inf", 400, nil},
+		{"size stale prob out of range", "/v1/size?stale_prob=99", 400, nil},
+		{"size negative h1", "/v1/size?h1=-3", 400, nil},
+		{"size negative min per head", "/v1/size?min_per_head=-5", 400, nil},
 		{"health", "/healthz", 200, nil},
 		{"ready without panel cache", "/readyz", 200, nil},
 	}
@@ -180,6 +185,21 @@ func TestPostNotAllowed(t *testing.T) {
 	New(fakeBackend(t)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/size", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+// TestRespondEncodeFailure keeps a serialization failure from being committed
+// as a 200 with an empty body: json.Encoder refuses Inf and NaN, so respond
+// must answer 500 with the standard error body instead.
+func TestRespondEncodeFailure(t *testing.T) {
+	rec := httptest.NewRecorder()
+	respond(rec, math.Inf(1), nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("code %d want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || m["error"] == "" {
+		t.Errorf("body %s: %v", rec.Body, err)
 	}
 }
 

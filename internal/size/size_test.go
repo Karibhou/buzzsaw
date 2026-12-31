@@ -135,6 +135,18 @@ func TestValidate(t *testing.T) {
 		func(p *Params) { p.PassRate = 1.5 },
 		func(p *Params) { p.Utilization = 0 },
 		func(p *Params) { p.PeakFactor = 0.5 },
+		func(p *Params) { p.MergesPerYear = math.Inf(1) },
+		func(p *Params) { p.PassRate = math.NaN() },
+		func(p *Params) { p.QueueWaitMin = 0 },
+		func(p *Params) { p.H1 = -3 },
+		func(p *Params) { p.M1 = 0 },
+		func(p *Params) { p.M2 = -1 },
+		func(p *Params) { p.CIWallMin = 0 },
+		func(p *Params) { p.StaleProb = 99 },
+		func(p *Params) { p.StaleProb = 1 },
+		func(p *Params) { p.NodeCostHr = -0.01 },
+		func(p *Params) { p.HeadsPerPR = 0.5 },
+		func(p *Params) { p.MinPerHead = -5 },
 	}
 	for i, mut := range bad {
 		p, _ := Preset(Tier250k)
