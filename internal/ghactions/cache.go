@@ -31,12 +31,6 @@ const DirCacheMaxEnv = diskcache.DirCacheMaxEnv
 // this many bytes.
 const DirCacheBytesEnv = diskcache.DirCacheBytesEnv
 
-// DirCacheMax reads the disk cache entry cap from the environment.
-func DirCacheMax() int { return diskcache.DirCacheMax() }
-
-// DirCacheBytes reads the disk cache byte budget from the environment.
-func DirCacheBytes() int64 { return diskcache.DirCacheBytes() }
-
 // CacheUsage counts the cache entries and on-disk bytes in dir (measured at
 // call time), for the /metrics exposition.
 func CacheUsage(dir string) (entries int, bytes int64) {

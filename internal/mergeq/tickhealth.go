@@ -123,12 +123,6 @@ func (g *Integrator) TickHealth() (time.Duration, bool) {
 	return g.health.status(now)
 }
 
-// SinceLastTickSuccess is Snapshot().SinceLastTickSuccess without waiting for a running tick.
-func (g *Integrator) SinceLastTickSuccess() time.Duration {
-	age, _ := g.TickHealth()
-	return age
-}
-
 // RecordTickPanic counts a tick that panicked and was recovered by the loop
 // that owns this integrator. The panic unwound past Tick before its own
 // health record ran, so the loop reports it here: without the guard it would
