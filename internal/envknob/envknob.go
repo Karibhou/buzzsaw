@@ -56,6 +56,10 @@ func NonNegativeInt(name string, def int) int { return read(name, def, 0, strcon
 // PositiveInt64 reads name as a 64-bit integer that must be positive.
 func PositiveInt64(name string, def int64) int64 { return read(name, def, 1, parseInt64) }
 
+// NonNegativeInt64 reads name as a 64-bit integer that may be zero. A
+// negative or unparseable value keeps def.
+func NonNegativeInt64(name string, def int64) int64 { return read(name, def, 0, parseInt64) }
+
 // PositiveDuration reads name as a duration that must be positive.
 func PositiveDuration(name string, def time.Duration) time.Duration {
 	return read(name, def, time.Nanosecond, time.ParseDuration)

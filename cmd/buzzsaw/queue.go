@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/ghapp"
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -149,8 +150,8 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.hiveTokenEnv, "hive-token-env", app.HiveTokenEnv, "environment variable holding an optional bearer token for the hive dashboard")
 	fs.Float64Var(&q.minHeadroom, "review-min-headroom", review.DefaultMinHeadroomPct, "reviewer provider headroom percent under which reviews count as throttled (hive's dispatch floor)")
 	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics and the /healthz tick-health probe on this address (for example :9102); set it for any supervised queue run, since the probe target exists only here")
-	fs.Int64Var(&q.appID, "app-id", envInt64(appIDEnv), "GitHub: App id; with -app-key-file the queue mints and refreshes installation tokens scoped to -repo (env "+appIDEnv+")")
-	fs.Int64Var(&q.appInstall, "app-installation-id", envInt64(appInstallEnv), "GitHub: installation id (default: discovered from -repo)")
+	fs.Int64Var(&q.appID, "app-id", envknob.NonNegativeInt64(appIDEnv, 0), "GitHub: App id; with -app-key-file the queue mints and refreshes installation tokens scoped to -repo (env "+appIDEnv+")")
+	fs.Int64Var(&q.appInstall, "app-installation-id", envknob.NonNegativeInt64(appInstallEnv, 0), "GitHub: installation id (default: discovered from -repo)")
 	fs.StringVar(&q.appKeyFile, "app-key-file", os.Getenv(appKeyEnv), "GitHub: App private key PEM file (env "+appKeyEnv+")")
 	fs.IntVar(&q.batch, "batch", 6, "max PRs per batch (B)")
 	fs.IntVar(&q.depth, "depth", 5, "max concurrent speculative batches (D)")
@@ -174,11 +175,6 @@ const (
 	appInstallEnv = "BUZZSAW_APP_INSTALLATION_ID"
 	appKeyEnv     = "BUZZSAW_APP_KEY_FILE"
 )
-
-func envInt64(name string) int64 {
-	n, _ := strconv.ParseInt(os.Getenv(name), 10, 64)
-	return n
-}
 
 // queueAppPermissions is the least privilege the queue needs on the repository.
 var queueAppPermissions = map[string]string{"contents": "write", "pull_requests": "write", "issues": "write",
