@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
@@ -198,5 +199,51 @@ func TestChangeCISkippedJobs(t *testing.T) {
 	}
 	if got := rep.ChangeCI.BlockedMinutesP50; got != 0 {
 		t.Errorf("blocked = %.2f, want 0 (the skipped job adds no wait)", got)
+	}
+}
+
+// TestChangeSamplesExposed covers the per-change samples the repo-stats store
+// records: every merged change with full job timestamps carries its PR number,
+// head SHA and CI end, and the report JSON keeps them out (the report is a
+// window summary; the samples feed the learned stage durations).
+func TestChangeSamplesExposed(t *testing.T) {
+	fx := testutil.Fixture()
+	rep, err := Compute(context.Background(), fx.Runs, fx, Options{MinSamples: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.ChangeSamples) != 3 {
+		t.Fatalf("samples = %d, want 3 (one per merged PR): %+v", len(rep.ChangeSamples), rep.ChangeSamples)
+	}
+	byPR := map[int]ChangeSample{}
+	for _, s := range rep.ChangeSamples {
+		byPR[s.PR] = s
+	}
+	// PR 1 merges on head a1, PR 2 on b2 (the later head) and PR 3 on c1.
+	for pr, sha := range map[int]string{1: "a1", 2: "b2", 3: "c1"} {
+		s, ok := byPR[pr]
+		if !ok {
+			t.Errorf("PR %d has no sample: %+v", pr, rep.ChangeSamples)
+			continue
+		}
+		if s.HeadSHA != sha {
+			t.Errorf("PR %d sample head = %q, want %q", pr, s.HeadSHA, sha)
+		}
+		if s.At.Before(testutil.Epoch) || s.At.IsZero() {
+			t.Errorf("PR %d sample CI end = %v, want the last job completion", pr, s.At)
+		}
+		if s.Wall <= 0 || s.Blocked < 0 || s.Running <= 0 {
+			t.Errorf("PR %d sample = %+v, want a positive split", pr, s)
+		}
+	}
+	if _, ok := byPR[4]; ok {
+		t.Error("unmerged PR 4 has a sample")
+	}
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "change_samples") || strings.Contains(string(b), "ChangeSamples") {
+		t.Error("report JSON serializes the per-change samples; they are an input to the learned durations, not part of the report")
 	}
 }

@@ -271,3 +271,34 @@ func TestServeKnobsWarnOnInvalidValue(t *testing.T) {
 		PanelCacheMaxEnv, "keeping default "+strconv.Itoa(defaultPanelCacheMax),
 		MemoCacheMaxEnv, "keeping default "+strconv.Itoa(defaultMemoCacheMax))
 }
+
+// TestLastErrorsPicksMostRecentEntry covers the per-repository error the
+// repo-stats document carries: when one repository has several entries (the
+// same repo asked for with two windows), the most recently requested entry's
+// error wins, and an exact tie falls to the later cache key, so the answer
+// never depends on map iteration order.
+func TestLastErrorsPicksMostRecentEntry(t *testing.T) {
+	now := time.Now()
+	c := &panelCache{entries: map[string]*panelEntry{
+		"o/r\x00\x001":  {src: app.Source{Repo: "o/r"}, lastErr: "older", lastReq: now.Add(-time.Hour)},
+		"o/r\x00\x002":  {src: app.Source{Repo: "o/r"}, lastErr: "newer", lastReq: now},
+		"o/ok\x00\x001": {src: app.Source{Repo: "o/ok"}, lastReq: now},
+	}}
+	errs := c.lastErrors()
+	if len(errs) != 1 {
+		t.Fatalf("errors = %+v, want only the failing repository", errs)
+	}
+	if errs["o/r"] != "newer" {
+		t.Errorf("o/r error = %q, want the most recently requested entry's", errs["o/r"])
+	}
+	// An exact tie: the later cache key wins, whatever order the map
+	// iterates in.
+	tie := now.Add(-30 * time.Minute)
+	c = &panelCache{entries: map[string]*panelEntry{
+		"o/r\x00\x001": {src: app.Source{Repo: "o/r"}, lastErr: "first", lastReq: tie},
+		"o/r\x00\x002": {src: app.Source{Repo: "o/r"}, lastErr: "second", lastReq: tie},
+	}}
+	if errs = c.lastErrors(); errs["o/r"] != "second" {
+		t.Errorf("tied error = %q, want the later cache key's", errs["o/r"])
+	}
+}

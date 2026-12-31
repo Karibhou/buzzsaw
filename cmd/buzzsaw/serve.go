@@ -65,7 +65,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	fmt.Fprintf(stdout, "buzzsaw serving on http://%s (GET /v1/measure, /v1/diagnose, /v1/panel, /v1/unstick, /v1/size, /openapi.json)\n", *addr)
+	fmt.Fprintf(stdout, "buzzsaw serving on http://%s (GET /v1/measure, /v1/diagnose, /v1/panel, /v1/repo-stats, /v1/unstick, /v1/size, /openapi.json)\n", *addr)
 	if err := server.Serve(ctx, *addr, server.New(server.LiveBackend(base), server.WithPanelCache(ctx, server.PanelRefreshInterval(), configured...))); err != nil {
 		fmt.Fprintln(stderr, "serve:", err)
 		return 1

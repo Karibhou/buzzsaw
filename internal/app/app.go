@@ -319,6 +319,10 @@ func IssueLinks(ctx context.Context, api ghactions.API, repo string) (map[string
 // that read the GitHub API (issue links, queue merges) run only when the
 // source is GitHub-backed (see githubBacked).
 func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) (panel.Panel, error) {
+	// The repo-stats store is opened before the fetch, so a refresh that
+	// fails still leaves the repository answerable from the samples a
+	// previous refresh (or a previous process) recorded.
+	stats := s.repoStatsStore()
 	ad, runs, since, until, err := s.Fetch(ctx, now)
 	if err != nil {
 		return panel.Panel{}, err
@@ -369,7 +373,8 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	}
 	gate := s.withReview(ctx, &pn, until)
 	s.withCapacity(ctx, &pn, ad, runs, since, now)
-	s.withReviewTimeAndHistory(ctx, &pn, ad, runs, mergedList, gate, until)
+	clocks := s.withReviewTimeAndHistory(ctx, &pn, ad, runs, mergedList, gate, until)
+	s.recordRepoStats(stats, rep, clocks, now)
 	return pn, nil
 }
 

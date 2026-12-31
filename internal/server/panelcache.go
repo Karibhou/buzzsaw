@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -232,6 +234,40 @@ func (c *panelCache) panels() []panel.Panel {
 	return out
 }
 
+// configuredRepos returns the configured repositories, the ones /v1/repo-stats
+// answers for when no repo filter names any.
+func (c *panelCache) configuredRepos() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.repos)
+}
+
+// lastErrors returns each repository's last refresh error, keyed by repo, for
+// /v1/repo-stats: a repository that keeps failing to refresh is answered with
+// its last figures and that error instead of being hidden. One repository can
+// have several entries (the same repo asked for with two windows); the most
+// recently requested one wins, and an exact tie falls to the later cache key,
+// so the answer never depends on map iteration order.
+func (c *panelCache) lastErrors() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	chosen := map[string]*panelEntry{}
+	for _, k := range slices.Sorted(maps.Keys(c.entries)) {
+		e := c.entries[k]
+		if e.lastErr == "" {
+			continue
+		}
+		if cur, ok := chosen[e.src.Repo]; !ok || !e.lastReq.Before(cur.lastReq) {
+			chosen[e.src.Repo] = e
+		}
+	}
+	out := make(map[string]string, len(chosen))
+	for r, e := range chosen {
+		out[r] = e.lastErr
+	}
+	return out
+}
+
 func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 	if e.p == nil {
 		return panel.Panel{SchemaVersion: panel.SchemaVersion, Repo: e.src.Repo, Branch: e.src.Branch, State: stateWarming, Refreshing: e.refreshing, LastError: e.lastErr,
@@ -348,8 +384,9 @@ func (c *panelCache) tick(b Backend) {
 		case <-c.ctx.Done():
 			return
 		case <-t.C:
-			// Outside c.mu: the disk scan must not hold up requests.
+			// Outside c.mu: the disk scans must not hold up requests.
 			app.SweepHistoryFiles(time.Now())
+			app.SweepRepoStatsFiles(time.Now())
 			app.SweepCapacityFiles(time.Now())
 			if !c.sweep(b) {
 				return

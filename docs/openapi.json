@@ -1614,6 +1614,140 @@
         "title": "Buzzsaw Recommendation",
         "type": "object"
       },
+      "RepoStage": {
+        "description": "One stage of one repository. A reader ignores stage names it does not know; a stage the backend cannot see is left out. Below min_samples the stage reports its samples and no durations.",
+        "properties": {
+          "as_of": {
+            "description": "When the figures were last worked out.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "below_minimum": {
+            "description": "True when samples is under min_samples; the stage then carries no durations.",
+            "type": "boolean"
+          },
+          "label": {
+            "enum": [
+              "measured",
+              "estimate"
+            ],
+            "type": "string"
+          },
+          "p50_minutes": {
+            "description": "Time on the clock per change, median; omitted below min_samples.",
+            "type": "number"
+          },
+          "p90_minutes": {
+            "type": "number"
+          },
+          "run_p50_minutes": {
+            "description": "Checks only: the part of the change's CI time a job was running, median.",
+            "type": "number"
+          },
+          "run_p90_minutes": {
+            "type": "number"
+          },
+          "samples": {
+            "description": "Changes the figures are based on; the true count, never zero.",
+            "type": "integer"
+          },
+          "stage": {
+            "description": "checks, review_wait, in_review, or a name a later backend adds.",
+            "type": "string"
+          },
+          "wait_p50_minutes": {
+            "description": "Checks only: the part of the change's CI time a job was queued and none was running, median; present where the split is known.",
+            "type": "number"
+          },
+          "wait_p90_minutes": {
+            "type": "number"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "samples",
+          "label",
+          "window_start",
+          "window_end",
+          "as_of"
+        ],
+        "type": "object"
+      },
+      "RepoStageList": {
+        "description": "One repository's stages. A repository whose refresh fails keeps its last figures with their as_of and the error.",
+        "properties": {
+          "as_of": {
+            "description": "When the figures were last worked out.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "backend": {
+            "description": "The CI backend, github-actions or tekton.",
+            "type": "string"
+          },
+          "error": {
+            "description": "The repository's last refresh error, when there was one.",
+            "type": "string"
+          },
+          "forge": {
+            "description": "The forge serving PR state, for example github or forgejo.",
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/RepoStage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "repo",
+          "forge",
+          "backend",
+          "stages"
+        ],
+        "type": "object"
+      },
+      "RepoStats": {
+        "description": "Learned stage durations for every repository in one answer; see docs/repo-stats.md.",
+        "properties": {
+          "min_samples": {
+            "description": "Fewest samples a stage needs before its durations are reported (BUZZSAW_REPO_STATS_MIN_SAMPLES, default 5).",
+            "type": "integer"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoStageList"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "window_hours": {
+            "description": "The rolling window the figures cover (BUZZSAW_REPO_STATS_WINDOW, default 168).",
+            "type": "number"
+          }
+        },
+        "required": [
+          "schema_version",
+          "window_hours",
+          "min_samples",
+          "repos"
+        ],
+        "type": "object"
+      },
       "ReviewCapacity": {
         "description": "Review capacity read from the review source (hive), measured. Present only when BUZZSAW_HIVE_URL is set.",
         "properties": {
@@ -2387,6 +2521,45 @@
           }
         },
         "summary": "One document for the Hive dashboard panel"
+      }
+    },
+    "/v1/repo-stats": {
+      "get": {
+        "description": "How long a change usually spends in each stage (checks, review_wait, in_review), learned from per-change samples the panel refresh records, over a rolling window (BUZZSAW_REPO_STATS_WINDOW, default 168h). Reading never calls the forge. Without a repo filter the answer covers the configured repositories (serve --repo); a repeated repo filter restricts it. A repository whose refresh fails keeps its last figures with their as_of and the error.",
+        "operationId": "repo-stats",
+        "parameters": [
+          {
+            "description": "OWNER/REPO, repeatable; default: every configured repository",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoStats"
+                }
+              }
+            },
+            "description": "Repo stats document"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Learned per-repository stage durations over a rolling window, all repositories in one answer"
       }
     },
     "/v1/size": {

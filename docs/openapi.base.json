@@ -70,6 +70,21 @@
         }
       }
     },
+    "/v1/repo-stats": {
+      "get": {
+        "operationId": "repo-stats",
+        "summary": "Learned per-repository stage durations over a rolling window, all repositories in one answer",
+        "description": "How long a change usually spends in each stage (checks, review_wait, in_review), learned from per-change samples the panel refresh records, over a rolling window (BUZZSAW_REPO_STATS_WINDOW, default 168h). Reading never calls the forge. Without a repo filter the answer covers the configured repositories (serve --repo); a repeated repo filter restricts it. A repository whose refresh fails keeps its last figures with their as_of and the error.",
+        "parameters": [
+          {"name": "repo", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": "string"}}, "description": "OWNER/REPO, repeatable; default: every configured repository"}
+        ],
+        "responses": {
+          "200": {"description": "Repo stats document", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RepoStats"}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/unstick": {
       "get": {
         "operationId": "unstick",
@@ -437,6 +452,50 @@
             "unit": {"type": "string"}, "better": {"type": "string", "enum": ["up", "down"]},
             "timestamps": {"type": "array", "items": {"type": "string", "format": "date-time"}},
             "values": {"type": "array", "items": {"type": ["number", "null"]}}}}}
+        }
+      },
+      "RepoStats": {
+        "type": "object",
+        "description": "Learned stage durations for every repository in one answer; see docs/repo-stats.md.",
+        "required": ["schema_version", "window_hours", "min_samples", "repos"],
+        "properties": {
+          "schema_version": {"type": "string"},
+          "window_hours": {"type": "number", "description": "The rolling window the figures cover (BUZZSAW_REPO_STATS_WINDOW, default 168)."},
+          "min_samples": {"type": "integer", "description": "Fewest samples a stage needs before its durations are reported (BUZZSAW_REPO_STATS_MIN_SAMPLES, default 5)."},
+          "repos": {"type": "array", "items": {"$ref": "#/components/schemas/RepoStageList"}}
+        }
+      },
+      "RepoStageList": {
+        "type": "object",
+        "description": "One repository's stages. A repository whose refresh fails keeps its last figures with their as_of and the error.",
+        "required": ["repo", "forge", "backend", "stages"],
+        "properties": {
+          "repo": {"type": "string"},
+          "forge": {"type": "string", "description": "The forge serving PR state, for example github or forgejo."},
+          "backend": {"type": "string", "description": "The CI backend, github-actions or tekton."},
+          "as_of": {"type": "string", "format": "date-time", "description": "When the figures were last worked out."},
+          "error": {"type": "string", "description": "The repository's last refresh error, when there was one."},
+          "stages": {"type": "array", "items": {"$ref": "#/components/schemas/RepoStage"}}
+        }
+      },
+      "RepoStage": {
+        "type": "object",
+        "description": "One stage of one repository. A reader ignores stage names it does not know; a stage the backend cannot see is left out. Below min_samples the stage reports its samples and no durations.",
+        "required": ["stage", "samples", "label", "window_start", "window_end", "as_of"],
+        "properties": {
+          "stage": {"type": "string", "description": "checks, review_wait, in_review, or a name a later backend adds."},
+          "p50_minutes": {"type": "number", "description": "Time on the clock per change, median; omitted below min_samples."},
+          "p90_minutes": {"type": "number"},
+          "wait_p50_minutes": {"type": "number", "description": "Checks only: the part of the change's CI time a job was queued and none was running, median; present where the split is known."},
+          "wait_p90_minutes": {"type": "number"},
+          "run_p50_minutes": {"type": "number", "description": "Checks only: the part of the change's CI time a job was running, median."},
+          "run_p90_minutes": {"type": "number"},
+          "samples": {"type": "integer", "description": "Changes the figures are based on; the true count, never zero."},
+          "label": {"type": "string", "enum": ["measured", "estimate"]},
+          "below_minimum": {"type": "boolean", "description": "True when samples is under min_samples; the stage then carries no durations."},
+          "window_start": {"type": "string", "format": "date-time"},
+          "window_end": {"type": "string", "format": "date-time"},
+          "as_of": {"type": "string", "format": "date-time", "description": "When the figures were last worked out."}
         }
       },
       "Panel": {

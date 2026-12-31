@@ -143,10 +143,10 @@ states the verdict in its proposed change.
 
 ## Feeding a Hive dashboard panel
 
-`buzzsaw serve` (default 127.0.0.1:8088) exposes six read-only v1 endpoints:
-`GET /v1/measure`, `/v1/diagnose`, `/v1/size`, `/v1/panel`, `/v1/unstick` and
-`/v1/loop`, plus `GET /healthz`, `GET /readyz`, `GET /metrics` and
-`GET /openapi.json`.
+`buzzsaw serve` (default 127.0.0.1:8088) exposes seven read-only v1 endpoints:
+`GET /v1/measure`, `/v1/diagnose`, `/v1/size`, `/v1/panel`, `/v1/repo-stats`,
+`/v1/unstick` and `/v1/loop`, plus `GET /healthz`, `GET /readyz`, `GET /metrics`
+and `GET /openapi.json`.
 
 `/v1/unstick` serves the same document as `buzzsaw unstick` (never with
 `--apply`; the endpoint cannot write, see `docs/unstick.md`) and `/v1/loop`
@@ -179,6 +179,25 @@ docs for the opt-in setting. Example:
 ```
 buzzsaw serve &
 curl 'http://127.0.0.1:8088/v1/panel?repo=hivecommons/hive&branch=v6'
+```
+
+## Learned stage durations per repository
+
+`GET /v1/repo-stats` answers for every configured repository how long a change
+usually spends in each stage (`checks`, `review_wait`, `in_review`), learned
+from per-change samples over a rolling window (default 7 days), so a hive can
+send new work to the repositories that have room and hold back the full ones,
+and say why in one sentence ("checks take 34 minutes"). Reading it never calls
+the forge: the samples are recorded by the panel refresh at no extra API call
+and persist under `<cachedir>/repostats/`. A repository below the minimum
+sample count says so with its samples and no durations, and one whose refresh
+fails keeps its last figures with their `as_of` and an error. See
+`docs/repo-stats.md` for the fields, the stage definitions and the
+`BUZZSAW_REPO_STATS_*` settings.
+
+```
+buzzsaw serve --repo hivecommons/hive &
+curl 'http://127.0.0.1:8088/v1/repo-stats'
 ```
 
 ## Limits

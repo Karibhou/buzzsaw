@@ -41,6 +41,9 @@ type heldStore struct {
 	used time.Time
 }
 
+func (h *heldStore) heldRepo() string    { return h.repo }
+func (h *heldStore) heldUsed() time.Time { return h.used }
+
 // historyLogf logs history store write failures; tests may redirect it.
 var historyLogf = oplog.Errorf
 
@@ -144,11 +147,13 @@ func backfillBuckets(ctx context.Context, now time.Time, retention time.Duration
 }
 
 // withReviewTimeAndHistory adds reviewer time, then records the panel stats in
-// the history store (backfilling an empty store) and attaches the series.
+// the history store (backfilling an empty store) and attaches the series. It
+// returns the head clocks it read (nil when there was no review source), so
+// the caller can record the per-change stage samples from the same refresh.
 // Everything here is best effort and read-only toward GitHub and hive. A
 // history write failure does not fail the panel: it is logged and counted
 // (noteHistoryError) and the panel serves without its history series.
-func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, ad ci.Adapter, runs []ci.Run, prs []ci.MergedPR, rv *review.Report, now time.Time) {
+func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, ad ci.Adapter, runs []ci.Run, prs []ci.MergedPR, rv *review.Report, now time.Time) []reviewtime.Clock {
 	store := s.historyStore()
 	var spans func(from, to time.Time) ([][2]time.Time, bool)
 	if store != nil {
@@ -182,16 +187,17 @@ func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, a
 	sum, known := reviewSummary(clocks, sampled, total)
 	pn.WithReviewTime(sum, ok && known)
 	if store == nil {
-		return
+		return clocks
 	}
 	if store.Empty() {
 		s.backfill(ctx, store, ad, now, clocks)
 	}
 	if err := store.Record(now, pn.HistoryValues()); err != nil {
 		s.noteHistoryError(err)
-		return
+		return clocks
 	}
 	pn.WithHistory(store.View(now))
+	return clocks
 }
 
 // backfill seeds an empty store from run level timing and merged PRs over the

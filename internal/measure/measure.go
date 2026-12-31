@@ -131,6 +131,11 @@ type Report struct {
 	// no PR source resolved the merged set, or when fewer changes than the
 	// minimum sample carry the job timestamps the split needs.
 	ChangeCI *ChangeCI `json:"change_ci,omitempty"`
+	// ChangeSamples are the per merged change CI splits behind ChangeCI and
+	// its samples. Not serialized: the report is a window summary, while the
+	// panel records these so per-repository stage durations can be learned
+	// over a rolling window (see internal/repostats).
+	ChangeSamples []ChangeSample `json:"-"`
 	// MinutesBasis explains minutes_per_head_mean when some runs in the
 	// window were timed by run-level estimate; nil when none were.
 	MinutesBasis *ci.MinutesBasis `json:"minutes_basis,omitempty"`
@@ -255,6 +260,7 @@ func Compute(ctx context.Context, runs []ci.Run, prs PRSource, opts ...Options) 
 			return rep, err
 		}
 		rep.Merged = m
+		rep.ChangeSamples = samples
 		rep.ChangeCI = newChangeCI(samples, o.MinSamples)
 	}
 	// Count from the runs themselves, not an adapter-wide counter: the counter
@@ -373,7 +379,7 @@ func MergedSet(ctx context.Context, nums []int, prs PRSource) (map[int]bool, err
 	return merged, panics.First(firstErr, panicked...)
 }
 
-func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSource) (MergedPRs, []changeSample, error) {
+func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSource) (MergedPRs, []ChangeSample, error) {
 	prh := PRHeads(runs)
 	nums := make([]int, 0, len(prh))
 	for n := range prh {
@@ -389,7 +395,7 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 		byHead[r.HeadSHA] = append(byHead[r.HeadSHA], r)
 	}
 	var mins, heads []float64
-	var samples []changeSample
+	var samples []ChangeSample
 	for _, n := range nums {
 		if !merged[n] {
 			continue
@@ -404,6 +410,7 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 		heads = append(heads, float64(len(prh[n])))
 		if sha, ok := mergedHead(runs, prh[n]); ok {
 			if s, ok := changeSplit(byHead[sha]); ok {
+				s.PR, s.HeadSHA = n, sha
 				samples = append(samples, s)
 			}
 		}
@@ -411,9 +418,14 @@ func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSo
 	return MergedPRs{Count: len(mins), HeadsPerPRMean: stats.Mean(heads), MinutesPerPR: stats.Mean(mins), MinutesPerPRP50: stats.Median(mins), MinutesPerPRP90: stats.Percentile(mins, 0.9)}, samples, nil
 }
 
-// changeSample is one merged change's measured CI time split, in minutes.
-type changeSample struct {
-	wall, blocked, running float64
+// ChangeSample is one merged change's measured CI time split, in minutes. PR
+// and HeadSHA name the change; At is its CI end (the last job completion on
+// the head that merged), which a rolling window is measured against.
+type ChangeSample struct {
+	PR                     int
+	HeadSHA                string
+	At                     time.Time
+	Wall, Blocked, Running float64
 }
 
 // mergedHead picks the head of a merged PR that the merge used: the head
@@ -455,7 +467,7 @@ func mergedHead(runs []ci.Run, heads map[string]bool) (string, bool) {
 // change's CI ended, the last completion the timestamps show. ok is false
 // when the timestamps the split needs are missing: a job with no queue time
 // (a run timed at run level), or no job that completed.
-func changeSplit(runs []ci.Run) (s changeSample, ok bool) {
+func changeSplit(runs []ci.Run) (s ChangeSample, ok bool) {
 	var queued, running []span
 	var first, last time.Time
 	sawCompletion := false
@@ -494,18 +506,19 @@ func changeSplit(runs []ci.Run) (s changeSample, ok bool) {
 	}
 	run := union(running, first, last)
 	wait := union(queued, first, last)
-	s.wall = last.Sub(first).Minutes()
-	s.running = minutes(run)
-	s.blocked = minutes(wait) - minutes(intersect(wait, run))
-	if s.blocked < 0 {
-		s.blocked = 0
+	s.At = last
+	s.Wall = last.Sub(first).Minutes()
+	s.Running = minutes(run)
+	s.Blocked = minutes(wait) - minutes(intersect(wait, run))
+	if s.Blocked < 0 {
+		s.Blocked = 0
 	}
 	return s, true
 }
 
 // newChangeCI aggregates the per change samples into the reported split; nil
 // when fewer than minSamples changes carry the timestamps the split needs.
-func newChangeCI(samples []changeSample, minSamples int) *ChangeCI {
+func newChangeCI(samples []ChangeSample, minSamples int) *ChangeCI {
 	if minSamples <= 0 {
 		minSamples = DefaultMinSamples
 	}
@@ -517,8 +530,8 @@ func newChangeCI(samples []changeSample, minSamples int) *ChangeCI {
 	running := make([]float64, len(samples))
 	share := make([]float64, len(samples))
 	for i, s := range samples {
-		wall[i], blocked[i], running[i] = s.wall, s.blocked, s.running
-		share[i] = s.blocked / s.wall
+		wall[i], blocked[i], running[i] = s.Wall, s.Blocked, s.Running
+		share[i] = s.Blocked / s.Wall
 	}
 	return &ChangeCI{
 		N:                 len(samples),

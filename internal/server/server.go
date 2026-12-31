@@ -18,6 +18,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/procmetrics"
+	"github.com/hivecommons/buzzsaw/internal/repostats"
 	"github.com/hivecommons/buzzsaw/internal/size"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
@@ -69,6 +70,9 @@ type Backend struct {
 	Panel    func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error)
 	Unstick  func(ctx context.Context, q UnstickQuery) (unstick.Report, error)
 	Loop     func(ctx context.Context, q UnstickQuery) (loop.Report, error)
+	// RepoStats aggregates the learned per-repository stage durations; repos
+	// nil means every repository recorded. Reading it never calls the forge.
+	RepoStats func(repos []string, now time.Time) repostats.Doc
 }
 
 // LiveBackend uses the real adapters selected by base: the backend
@@ -95,6 +99,9 @@ func LiveBackend(base app.Source) Backend {
 		},
 		Unstick: liveUnstick(base.CacheDir, base.NoCache, base.ForgeURL),
 		Loop:    liveLoop(base.CacheDir, base.NoCache, base.ForgeURL),
+		RepoStats: func(repos []string, now time.Time) repostats.Doc {
+			return app.RepoStatsView(base, repos, now)
+		},
 	}
 }
 
@@ -222,6 +229,41 @@ func New(b Backend, opts ...Option) http.Handler {
 		defer cancel()
 		p, err := b.Panel(ctx, src, opts)
 		respond(w, p, err)
+	})
+	mux.HandleFunc("GET /v1/repo-stats", func(w http.ResponseWriter, r *http.Request) {
+		if b.RepoStats == nil {
+			fail(w, http.StatusNotImplemented, fmt.Errorf("repo stats are not available on this backend"))
+			return
+		}
+		// The repo filter can be repeated; each value must name one
+		// repository before it reaches the store.
+		var repos []string
+		seen := map[string]bool{}
+		for _, v := range r.URL.Query()["repo"] {
+			if err := validateRepo(v); err != nil {
+				fail(w, http.StatusBadRequest, err)
+				return
+			}
+			if !seen[v] {
+				seen[v] = true
+				repos = append(repos, v)
+			}
+		}
+		// Without a filter the answer covers the configured repositories;
+		// without configured repositories, every repository recorded.
+		if len(repos) == 0 && pc != nil {
+			repos = pc.configuredRepos()
+		}
+		doc := b.RepoStats(repos, time.Now().UTC())
+		// A repository whose refresh fails keeps its last figures with their
+		// as_of and the error, so one failure does not hide the others.
+		if pc != nil {
+			errs := pc.lastErrors()
+			for i := range doc.Repos {
+				doc.Repos[i].Error = errs[doc.Repos[i].Repo]
+			}
+		}
+		respond(w, doc, nil)
 	})
 	mux.HandleFunc("GET /v1/unstick", func(w http.ResponseWriter, r *http.Request) {
 		uq, err := unstickQuery(r.URL.Query())
