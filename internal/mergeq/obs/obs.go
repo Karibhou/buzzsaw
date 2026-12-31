@@ -39,6 +39,12 @@ const EvComment = "comment"
 // Declared apart from the block above for the same reason as EvComment.
 const EvGate = "gate"
 
+// EvTick is a failed reconcile tick, with ok false and the one-line cause in
+// the detail; it is emitted at most once per report window rather than per
+// tick, so a failing forge cannot flood the audit log. Declared apart from
+// the block above for the same reason as EvComment.
+const EvTick = "tick"
+
 // Event is one log line.
 type Event struct {
 	T       time.Time `json:"t"`

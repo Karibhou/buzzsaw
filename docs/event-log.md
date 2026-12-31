@@ -63,6 +63,7 @@ Queue events, written by `queue run`, `queue shadow` and the integration lane:
 | `stats` | periodic counters, one line per lane per minute | `detail` (`inflight=N builds=N landed=N ejected=N bisects=N invalidations=N moved=N`) |
 | `comment` | the merge notice posted on a landed PR | `pr`, `ok` (false: the notice was lost), `detail` (the error, when lost) |
 | `gate` | a review gate read failure made the queue fail open, once per report window rather than per tick | `detail` (the cause); `ok` is always false, so it is omitted |
+| `tick` | a reconcile tick returned an error, once per report window rather than per tick | `detail` (the one-line cause); `ok` is always false, so it is omitted |
 
 Watch events, written by `loop --watch` and `unstick --loop`:
 
@@ -83,7 +84,8 @@ Watch events, written by `loop --watch` and `unstick --loop`:
 | `unstick` | `buzzsaw unstick --loop` |
 
 `queue report` folds the log one variant at a time: `stats` lines are skipped,
-`gate` events feed the "Gate fail-open" column, `comment` events with no `ok`
+`gate` events feed the "Gate fail-open" column, `tick` events feed the
+"Tick errors" column, `comment` events with no `ok`
 feed "Comments lost", and merges per hour, batch sizes, bisects (a red `result`
 with more than one member) and time to merge (`admit` to `land`) p50 and p90
 come from the rest.

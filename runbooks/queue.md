@@ -37,11 +37,14 @@ label under `-integrate` is the integration lane: lanes keep landing on their
 own branches while nothing reaches the trunk. Its failures log as
 `integrate tick failed`.
 
-**Diagnosis.** Every failing tick is logged to stderr at error severity
-(leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), naming
-the lane and the error, so the log tells the four causes apart: a revoked
-token or bad credentials, a forge outage, a network failure, or a CI dispatch
-failure. Adjacent counters narrow it down:
+**Diagnosis.** The `-events` audit log records failed ticks as `tick` events
+(rate-limited to one per minute per lane, including the `integrate` variant,
+with `ok` absent and the one-line cause in `detail`) and survives pod
+recreations. Every failing tick is also logged live to stderr at error
+severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity),
+naming the lane and the error, so the cause tells the four failures apart: a
+revoked token or bad credentials, a forge outage, a network failure, or a CI
+dispatch failure. Adjacent counters narrow it down:
 
 - `buzzsaw_queue_review_gate_errors_total` counts ticks where the review gate
   could not be read and the queue failed open; those are hive-side dashboard

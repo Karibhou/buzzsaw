@@ -97,6 +97,31 @@ func TestSummarizeCountsGateFailOpenPerVariant(t *testing.T) {
 	}
 }
 
+func TestSummarizeCountsTickErrorsPerVariant(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name    string
+		variant string
+		want    int
+	}{
+		{name: "primary variant", variant: "a", want: 2},
+		{name: "other variant", variant: "b", want: 1},
+	}
+	evs := []Event{
+		{T: t0, Variant: "a", Ev: EvTick, OK: false, Detail: "forge 503"},
+		{T: t0.Add(2 * time.Minute), Variant: "a", Ev: EvTick, OK: false, Detail: "token revoked"},
+		{T: t0.Add(3 * time.Minute), Variant: "a", Ev: EvTick, OK: true},
+		{T: t0.Add(4 * time.Minute), Variant: "b", Ev: EvTick, OK: false, Detail: "timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if s := Summarize(evs, tc.variant, 10); s.TickErrors != tc.want {
+				t.Fatalf("tick errors = %d, want %d", s.TickErrors, tc.want)
+			}
+		})
+	}
+}
+
 func TestSummarizeEmptyVariantIsZero(t *testing.T) {
 	s := Summarize([]Event{{T: time.Now(), Variant: "x", Ev: EvAdmit, PR: 1}}, "none", 10)
 	if s.Admitted != 0 || s.Hours != 0 || s.MergesPerHr != 0 || s.BuildsPerMrg != 0 || s.TTMp50 != 0 {
@@ -115,7 +140,7 @@ func TestVariantsSortedAndDeduped(t *testing.T) {
 }
 
 func TestMarkdownRendersRowPerSummary(t *testing.T) {
-	out := Markdown([]Summary{{Variant: "v1", Hours: 1.5, Admitted: 3, Merged: 2, CommentLost: 1, GateErrors: 2, TTMp50: 90*time.Second + 400*time.Millisecond}, {Variant: "v2"}})
+	out := Markdown([]Summary{{Variant: "v1", Hours: 1.5, Admitted: 3, Merged: 2, CommentLost: 1, GateErrors: 2, TickErrors: 3, TTMp50: 90*time.Second + 400*time.Millisecond}, {Variant: "v2"}})
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("want header, rule and 2 rows, got %d lines:\n%s", len(lines), out)
@@ -123,8 +148,8 @@ func TestMarkdownRendersRowPerSummary(t *testing.T) {
 	if !strings.HasPrefix(lines[2], "| v1 | 1.50 | 3 | 2 |") || !strings.Contains(lines[2], "| 1m30s |") {
 		t.Fatalf("row one wrong: %s", lines[2])
 	}
-	if !strings.Contains(lines[0], "Gate fail-open") || !strings.Contains(lines[2], "| 1 | 2 | 1m30s |") {
-		t.Fatalf("gate column missing or misplaced:\n%s", out)
+	if !strings.Contains(lines[0], "Gate fail-open") || !strings.Contains(lines[0], "Tick errors") || !strings.Contains(lines[2], "| 1 | 2 | 3 | 1m30s |") {
+		t.Fatalf("gate/tick columns missing or misplaced:\n%s", out)
 	}
 	if !strings.HasPrefix(lines[3], "| v2 | 0.00 | 0 | 0 |") {
 		t.Fatalf("row two wrong: %s", lines[3])

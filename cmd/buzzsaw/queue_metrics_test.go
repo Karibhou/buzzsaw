@@ -385,7 +385,7 @@ func TestIntegrateLoopRecoversTickPanics(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()
 	stderr := newSyncBuffer()
-	integrateLoop(ctx, g, 10*time.Millisecond, stderr)
+	integrateLoop(ctx, g, nil, 10*time.Millisecond, stderr)
 
 	out := stderr.String()
 	line := regexp.MustCompile(`(?m)^time=\S+ level=ERROR msg="integrate tick panicked" panic=boom`)

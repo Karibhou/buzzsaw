@@ -25,7 +25,7 @@ func TestEventLogDocGolden(t *testing.T) {
 		}
 	}
 	for _, ev := range []string{EvAdmit, EvBuild, EvConflict, EvResult, EvLand,
-		EvEject, EvCancel, EvMoved, EvStats, EvComment, EvGate} {
+		EvEject, EvCancel, EvMoved, EvStats, EvComment, EvGate, EvTick} {
 		if !strings.Contains(s, "`"+ev+"`") {
 			t.Errorf("docs/event-log.md does not document event %s", ev)
 		}

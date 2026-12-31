@@ -49,6 +49,7 @@ const (
 	defaultCIWall        = 12 * time.Minute
 	defaultCIMinutes     = 135.0
 	statsEvery           = time.Minute
+	tickErrEvery         = time.Minute
 	defaultCacheTTL      = 20 * time.Second
 	variantFields        = 3
 	metricsHeaderTimeout = 5 * time.Second
@@ -491,14 +492,51 @@ func wireSkippedLaneLog(g *mergeq.Integrator, stderr io.Writer) {
 	}
 }
 
+// tickErrLimiter bounds how often a queue loop writes a failed tick to the
+// durable -events log: the first failure of an outage is recorded at once,
+// later ones at most once per tickErrEvery (the same bound the gate event
+// uses), and a successful tick resets the window.
+type tickErrLimiter struct {
+	now  func() time.Time
+	last time.Time
+}
+
+func (l *tickErrLimiter) record(rec *obs.Recorder, err error) {
+	if err == nil {
+		l.last = time.Time{}
+		return
+	}
+	if rec == nil {
+		return
+	}
+	now := time.Now()
+	if l.now != nil {
+		now = l.now()
+	}
+	if !l.last.IsZero() && now.Before(l.last.Add(tickErrEvery)) {
+		return
+	}
+	l.last = now
+	rec.Log(obs.Event{
+		Ev:     obs.EvTick,
+		OK:     false,
+		Detail: strings.Join(strings.Fields(err.Error()), " "),
+	})
+}
+
 // loop ticks q until ctx ends. Transient errors are logged with a timestamp,
 // counted in the queue's tick_errors_total, and retried.
 func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
 	logger := newLogger(stderr)
 	nextStats := time.Time{}
+	var tickErrs tickErrLimiter
 	for {
-		if err := tick(ctx, q, rec, logger); err != nil && ctx.Err() == nil {
-			logger.Error("tick failed", "variant", rec.Variant, "error", err)
+		err := tick(ctx, q, rec, logger)
+		if ctx.Err() == nil {
+			if err != nil {
+				logger.Error("tick failed", "variant", rec.Variant, "error", err)
+			}
+			tickErrs.record(rec, err)
 		}
 		if now := time.Now(); !now.Before(nextStats) {
 			s := q.Stats()
@@ -533,11 +571,16 @@ func tick(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, logger *slog.
 // integrateLoop ticks the integration lane until ctx ends. Transient errors
 // are logged with a timestamp, counted in integrate_tick_errors_total, and
 // retried.
-func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration, stderr io.Writer) {
+func integrateLoop(ctx context.Context, g *mergeq.Integrator, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
 	logger := newLogger(stderr)
+	var tickErrs tickErrLimiter
 	for {
-		if err := integrateTick(ctx, g, logger); err != nil && ctx.Err() == nil {
-			logger.Error("integrate tick failed", "error", err)
+		err := integrateTick(ctx, g, logger)
+		if ctx.Err() == nil {
+			if err != nil {
+				logger.Error("integrate tick failed", "error", err)
+			}
+			tickErrs.record(rec, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -697,10 +740,11 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		var g *mergeq.Integrator
+		var intRec *obs.Recorder
 		if qf.integrate {
-			rec := obs.NewRecorder(f, w, "integrate")
-			wireRecorderLogs(rec, stderr)
-			g, err = mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
+			intRec = obs.NewRecorder(f, w, "integrate")
+			wireRecorderLogs(intRec, stderr)
+			g, err = mergeq.NewIntegrator(intRec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
 			if err != nil {
 				fmt.Fprintln(stderr, "queue run:", err)
 				return 2
@@ -712,7 +756,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 				tickHealthProbe(qf.poll, laneTicks(p, g)...), stderr)
 		}
 		if g != nil {
-			go integrateLoop(ctx, g, qf.poll, stderr)
+			go integrateLoop(ctx, g, intRec, qf.poll, stderr)
 		}
 		wait()
 		return 0

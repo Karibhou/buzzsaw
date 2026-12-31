@@ -16,6 +16,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
@@ -308,4 +309,134 @@ func TestOptionsExcludeBranches(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTickErrLimiterRateLimitsAndResets(t *testing.T) {
+	t0 := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	now := t0
+	var events bytes.Buffer
+	rec := obs.NewRecorder(fake.New("main", func() time.Time { return now }, 0), &events, "live")
+	lim := tickErrLimiter{now: func() time.Time { return now }}
+
+	steps := []struct {
+		name     string
+		advance  time.Duration
+		err      error
+		wantEmit bool
+		wantDet  string
+	}{
+		{name: "first failure emits folded cause", err: errors.New("forge 503:\n\tupstream down"), wantEmit: true, wantDet: "forge 503: upstream down"},
+		{name: "within window suppressed", advance: 30 * time.Second, err: errors.New("still down"), wantEmit: false},
+		{name: "after window emits", advance: 30 * time.Second, err: errors.New("still down"), wantEmit: true, wantDet: "still down"},
+		{name: "success resets window", advance: 10 * time.Second, err: nil, wantEmit: false},
+		{name: "new outage after success emits immediately", advance: 10 * time.Second, err: errors.New("token revoked"), wantEmit: true, wantDet: "token revoked"},
+	}
+
+	emitted := 0
+	for _, tc := range steps {
+		t.Run(tc.name, func(t *testing.T) {
+			now = now.Add(tc.advance)
+			lim.record(rec, tc.err)
+			evs, _, err := obs.Read(bytes.NewReader(events.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantEmit {
+				emitted++
+			}
+			if len(evs) != emitted {
+				t.Fatalf("events = %d, want %d (%+v)", len(evs), emitted, evs)
+			}
+			if tc.wantEmit {
+				got := evs[len(evs)-1]
+				if got.Ev != obs.EvTick || got.OK || got.Variant != "live" || got.Detail != tc.wantDet {
+					t.Fatalf("got event %+v, want ev=tick ok=false variant=live detail=%q", got, tc.wantDet)
+				}
+			}
+		})
+	}
+}
+
+type tickFailingForge struct {
+	*fake.Forge
+	err    error
+	calls  int
+	cancel context.CancelFunc
+}
+
+func (f *tickFailingForge) fail() error {
+	f.calls++
+	if f.calls >= 2 && f.cancel != nil {
+		f.cancel()
+	}
+	return f.err
+}
+
+func (f *tickFailingForge) ListQueued(context.Context, string) ([]forge.PR, error) {
+	return nil, f.fail()
+}
+
+func (f *tickFailingForge) ListRefs(context.Context, string) ([]string, error) {
+	return nil, f.fail()
+}
+
+func assertSingleTickEvent(t *testing.T, events *bytes.Buffer, wantVariant, wantDetail string) {
+	t.Helper()
+	evs, _, err := obs.Read(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ticks []obs.Event
+	for _, e := range evs {
+		if e.Ev == obs.EvTick {
+			ticks = append(ticks, e)
+		}
+	}
+	if len(ticks) != 1 || ticks[0].OK || ticks[0].Variant != wantVariant || ticks[0].Detail != wantDetail {
+		t.Fatalf("want one %s tick event with detail %q, got %+v", wantVariant, wantDetail, ticks)
+	}
+}
+
+func TestQueueLoopAndIntegrateLoopRecordTickErrors(t *testing.T) {
+	t.Run("queue loop", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &tickFailingForge{
+			Forge:  fake.New("main", time.Now, 0),
+			err:    errors.New("forge\n503"),
+			cancel: cancel,
+		}
+		var events, stderr bytes.Buffer
+		rec := obs.NewRecorder(f, &events, "live")
+		q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 1, Depth: 1})
+		loop(ctx, q, rec, time.Millisecond, &stderr)
+
+		if !strings.Contains(stderr.String(), "tick failed") {
+			t.Fatalf("expected stderr tick failed, got %q", stderr.String())
+		}
+		assertSingleTickEvent(t, &events, "live", "forge 503")
+	})
+
+	t.Run("integrate loop", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &tickFailingForge{
+			Forge:  fake.New("main", time.Now, 0),
+			err:    errors.New("auth\nrevoked"),
+			cancel: cancel,
+		}
+		var events, stderr bytes.Buffer
+		defs := []mergeq.Lane{{Name: "lane-0", Base: "main-lane-0"}}
+		intRec := obs.NewRecorder(f, &events, "integrate")
+		g, err := mergeq.NewIntegrator(intRec, defs, mergeq.IntegratorConfig{Trunk: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		integrateLoop(ctx, g, intRec, time.Millisecond, &stderr)
+
+		if !strings.Contains(stderr.String(), "integrate tick failed") {
+			t.Fatalf("expected stderr integrate tick failed, got %q", stderr.String())
+		}
+		assertSingleTickEvent(t, &events, "integrate", "auth revoked")
+	})
 }

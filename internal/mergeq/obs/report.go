@@ -49,6 +49,7 @@ type Summary struct {
 	BaseMoved    int
 	CommentLost  int // merge notices that failed to post on a landed PR
 	GateErrors   int // review gate read failures that made the queue fail open (one per report window, not per tick)
+	TickErrors   int // failed reconcile ticks (one per report window, not per tick)
 	AvgBatch     float64
 	BatchHist    map[int]int
 	MergesPerHr  float64
@@ -107,6 +108,10 @@ func Summarize(events []Event, variant string, ciMinutes float64) Summary {
 		case EvGate:
 			if !e.OK {
 				s.GateErrors++
+			}
+		case EvTick:
+			if !e.OK {
+				s.TickErrors++
 			}
 		case EvLand:
 			for _, p := range e.PRs {
@@ -170,12 +175,12 @@ func Variants(events []Event) []string {
 // Markdown renders summaries as a table.
 func Markdown(sums []Summary) string {
 	var b strings.Builder
-	b.WriteString("| Variant | Hours | Admitted | Merged | Merges/hr | Builds | Avg batch | Builds/merge | Extra CI min/merge | Bisects | Red singles | Conflicts | Cancelled | Comments lost | Gate fail-open | TTM p50 | TTM p90 |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| Variant | Hours | Admitted | Merged | Merges/hr | Builds | Avg batch | Builds/merge | Extra CI min/merge | Bisects | Red singles | Conflicts | Cancelled | Comments lost | Gate fail-open | Tick errors | TTM p50 | TTM p90 |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, s := range sums {
-		fmt.Fprintf(&b, "| %s | %.2f | %d | %d | %.1f | %d | %.2f | %.2f | %.1f | %d | %d | %d | %d | %d | %d | %s | %s |\n",
+		fmt.Fprintf(&b, "| %s | %.2f | %d | %d | %.1f | %d | %.2f | %.2f | %.1f | %d | %d | %d | %d | %d | %d | %d | %s | %s |\n",
 			s.Variant, s.Hours, s.Admitted, s.Merged, s.MergesPerHr, s.Builds, s.AvgBatch, s.BuildsPerMrg,
-			s.ExtraMinPerM, s.Bisects, s.RedSingles, s.Conflicts, s.Cancelled, s.CommentLost, s.GateErrors,
+			s.ExtraMinPerM, s.Bisects, s.RedSingles, s.Conflicts, s.Cancelled, s.CommentLost, s.GateErrors, s.TickErrors,
 			s.TTMp50.Round(time.Second), s.TTMp90.Round(time.Second))
 	}
 	return b.String()
