@@ -535,3 +535,104 @@ func TestDirCacheCountsEverySaveFailure(t *testing.T) {
 		t.Errorf("SaveErrors = %d after a successful save, want 3", snap.SaveErrors)
 	}
 }
+
+// TestDirCacheSweepsStaleTempFiles covers crashed-save recovery: w-*
+// temporaries older than tempMaxAge are removed on the first save after
+// startup, on eviction, on a failed save (even when tracked cache entries are
+// under budget), and on periodic saves once tempSweepInterval has elapsed.
+// Recent w-* files (potentially in-flight) and unrelated files are kept.
+func TestDirCacheSweepsStaleTempFiles(t *testing.T) {
+	staleTime := time.Now().Add(-tempMaxAge - time.Hour)
+	recentTime := time.Now().Add(-time.Minute)
+
+	plant := func(t *testing.T, dir string) (stale, recent, foreign, tempDir string) {
+		t.Helper()
+		stale = filepath.Join(dir, "w-stale123")
+		recent = filepath.Join(dir, "w-recent123")
+		foreign = filepath.Join(dir, "loop-o-r.json")
+		tempDir = filepath.Join(dir, "w-subdir")
+		for _, p := range []string{stale, recent, foreign} {
+			if err := os.WriteFile(p, []byte("payload"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(tempDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{stale, foreign, tempDir} {
+			if err := os.Chtimes(p, staleTime, staleTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(recent, recentTime, recentTime); err != nil {
+			t.Fatal(err)
+		}
+		return stale, recent, foreign, tempDir
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T, dir string) (stale, recent, foreign, tempDir string)
+	}{
+		{
+			name: "first save on cold state under budget",
+			run: func(t *testing.T, dir string) (string, string, string, string) {
+				stale, recent, foreign, tempDir := plant(t, dir)
+				c := DirCache{Dir: dir, MaxEntries: 100, MaxBytes: 1 << 20}
+				c.Save("k1", cachePayload{N: 1})
+				return stale, recent, foreign, tempDir
+			},
+		},
+		{
+			name: "eviction pass when over budget",
+			run: func(t *testing.T, dir string) (string, string, string, string) {
+				c := DirCache{Dir: dir, MaxEntries: 1, MaxBytes: 1 << 20}
+				// Warm state before planting so !d.known does not do the sweep.
+				c.Save("warm", cachePayload{N: 1})
+				stale, recent, foreign, tempDir := plant(t, dir)
+				c.Save("trigger", cachePayload{N: 2})
+				return stale, recent, foreign, tempDir
+			},
+		},
+		{
+			name: "failed save under tracked budget",
+			run: func(t *testing.T, dir string) (string, string, string, string) {
+				c := DirCache{Dir: dir, MaxEntries: 100, MaxBytes: 1 << 20}
+				// Warm state with 0 entries/bytes via failed save, then plant.
+				c.Save("k", make(chan int))
+				stale, recent, foreign, tempDir := plant(t, dir)
+				c.Save("k", make(chan int))
+				return stale, recent, foreign, tempDir
+			},
+		},
+		{
+			name: "periodic sweep after tempSweepInterval",
+			run: func(t *testing.T, dir string) (string, string, string, string) {
+				c := DirCache{Dir: dir, MaxEntries: 100, MaxBytes: 1 << 20}
+				c.Save("warm", cachePayload{N: 1})
+				stale, recent, foreign, tempDir := plant(t, dir)
+				d := c.state()
+				d.mu.Lock()
+				d.lastTempSweep = time.Now().Add(-tempSweepInterval - time.Minute)
+				d.mu.Unlock()
+				c.Save("next", cachePayload{N: 2})
+				return stale, recent, foreign, tempDir
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stale, recent, foreign, tempDir := tt.run(t, dir)
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Errorf("stale temp %s still exists (err=%v)", stale, err)
+			}
+			for _, keep := range []string{recent, foreign, tempDir} {
+				if _, err := os.Stat(keep); err != nil {
+					t.Errorf("expected %s to survive: %v", keep, err)
+				}
+			}
+		})
+	}
+}

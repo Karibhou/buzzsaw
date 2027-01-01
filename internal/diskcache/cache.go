@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -173,12 +174,25 @@ func scanCacheTotals(dir string) (entries int, bytes int64) {
 // with the same Dir consults it, because the server builds a fresh DirCache
 // per request. count and bytes are the entry and byte totals known to exist;
 // known says whether they have been reconciled with the directory contents.
+// lastTempSweep records when stale w-* save temporaries were last swept.
 type cacheDir struct {
-	mu    sync.Mutex
-	count int
-	bytes int64
-	known bool
+	mu            sync.Mutex
+	count         int
+	bytes         int64
+	known         bool
+	lastTempSweep time.Time
 }
+
+const (
+	// tempPrefix is the CreateTemp pattern prefix used by save.
+	tempPrefix = "w-"
+	// tempMaxAge is the age past which a leftover w-* temporary file is
+	// treated as abandoned by a killed process and removed.
+	tempMaxAge = 24 * time.Hour
+	// tempSweepInterval bounds how often a healthy cache directory is
+	// scanned for stale w-* temporaries outside eviction or failed saves.
+	tempSweepInterval = time.Hour
+)
 
 // cacheDirs indexes the shared per-directory state and doubles as the list
 // of directories in use, for /metrics.
@@ -233,7 +247,7 @@ func (c DirCache) save(key string, v any) error {
 	if statErr == nil {
 		oldSize = info.Size()
 	}
-	tmp, err := os.CreateTemp(c.Dir, "w-*")
+	tmp, err := os.CreateTemp(c.Dir, tempPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -263,18 +277,27 @@ func (c DirCache) track(overwritten bool, oldSize, newSize int64) {
 	d := c.state()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := time.Now()
 	if !d.known {
+		sweepStaleTemps(c.Dir, now, tempMaxAge)
+		d.lastTempSweep = now
 		// The scan runs after the save's rename, so it already counts the
 		// file this save wrote; the increments below would double it.
 		d.count, d.bytes = scanCacheTotals(c.Dir)
 		d.known = true
-	} else if !overwritten {
-		d.count++
-		d.bytes += newSize
 	} else {
-		d.bytes += newSize - oldSize
+		if !overwritten {
+			d.count++
+			d.bytes += newSize
+		} else {
+			d.bytes += newSize - oldSize
+		}
+		if now.Sub(d.lastTempSweep) >= tempSweepInterval {
+			sweepStaleTemps(c.Dir, now, tempMaxAge)
+			d.lastTempSweep = now
+		}
 	}
-	c.evictIfOverLocked(d)
+	c.evictIfOverLocked(d, now)
 }
 
 // enforceBudgets runs the eviction pass outside a successful save. A volume
@@ -283,23 +306,28 @@ func (c DirCache) track(overwritten bool, oldSize, newSize int64) {
 // again, so a full volume stays full for the life of the claim. The pass is
 // cheap once the totals are known and does nothing when the directory is
 // under both caps (the volume is full for a reason outside the cache, and
-// the runbook's manual fallback covers that).
+// the runbook's manual fallback covers that). Stale w-* temporaries are
+// always swept here too, because they are not counted in d.count or d.bytes
+// and can themselves fill the volume.
 func (c DirCache) enforceBudgets() {
 	d := c.state()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := time.Now()
+	sweepStaleTemps(c.Dir, now, tempMaxAge)
+	d.lastTempSweep = now
 	if !d.known {
 		d.count, d.bytes = scanCacheTotals(c.Dir)
 		d.known = true
 	}
-	c.evictIfOverLocked(d)
+	c.evictIfOverLocked(d, now)
 }
 
 // evictIfOverLocked runs the eviction pass when the tracked totals are over
 // either cap. It must be called with d.mu held.
-func (c DirCache) evictIfOverLocked(d *cacheDir) {
+func (c DirCache) evictIfOverLocked(d *cacheDir, now time.Time) {
 	if max, budget := c.maxEntries(), c.maxBytes(); (max > 0 && d.count > max) || (budget > 0 && d.bytes > budget) {
-		c.evictLocked(d, max, budget)
+		c.evictLocked(d, max, budget, now)
 	}
 }
 
@@ -309,7 +337,9 @@ func (c DirCache) evictIfOverLocked(d *cacheDir) {
 // must be called with d.mu held. The totals are recounted from the directory
 // afterwards, so a removal that failed leaves the tracked state honest.
 // Every removal is counted under the cap that fired it, for /metrics.
-func (c DirCache) evictLocked(d *cacheDir, max int, budget int64) {
+func (c DirCache) evictLocked(d *cacheDir, max int, budget int64, now time.Time) {
+	sweepStaleTemps(c.Dir, now, tempMaxAge)
+	d.lastTempSweep = now
 	ents := scanCacheDir(c.Dir)
 	slices.SortFunc(ents, func(a, b cacheEntry) int { return a.mod.Compare(b.mod) })
 	if max > 0 && len(ents) > max {
@@ -335,6 +365,27 @@ func (c DirCache) evictLocked(d *cacheDir, max int, budget int64) {
 		}
 	}
 	d.count, d.bytes = scanCacheTotals(c.Dir)
+}
+
+// sweepStaleTemps removes leftover w-* save temporaries in dir whose
+// modification time is older than maxAge before now. Unrelated files and
+// recent w-* files (which may belong to an in-flight save) are left alone.
+func sweepStaleTemps(dir string, now time.Time, maxAge time.Duration) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-maxAge)
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), tempPrefix) || !e.Type().IsRegular() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
 }
 
 // cacheCounterSet counts disk cache hits and misses by surface, failed
