@@ -11,12 +11,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
@@ -83,15 +82,7 @@ var ErrKilled = errors.New("loop: kill switch engaged, no action taken")
 // Killed reports whether any kill switch is on: the loop's own
 // BUZZSAW_LOOP_DISABLE or BUZZSAW_LOOP_KILL_FILE, or unstick's.
 func Killed() bool {
-	if v := strings.ToLower(os.Getenv(DisableEnv)); v != "" && v != "0" && v != "false" {
-		return true
-	}
-	if p := os.Getenv(KillFileEnv); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return unstick.Killed()
+	return envknob.KillSwitch(DisableEnv, KillFileEnv) || unstick.Killed()
 }
 
 // Host is what the loop needs from a git host: everything unstick needs plus

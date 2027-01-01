@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,3 +73,45 @@ func DurationAtLeast(name string, def, min time.Duration) time.Duration {
 }
 
 func parseInt64(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
+
+// Bool reads name as a switch: true, 1, yes or on turn it on, and false, 0,
+// no or off turn it off, case-insensitive and ignoring surrounding space.
+// A blank value keeps def silently; any other word keeps def and warns.
+func Bool(name string, def bool) bool {
+	value := os.Getenv(name)
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	case "":
+		return def
+	}
+	rejected(name, value, def)
+	return def
+}
+
+// String reads name as free text with surrounding space trimmed. An unset
+// or blank value keeps def; there is nothing to reject, so it never warns.
+func String(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
+}
+
+// KillSwitch reports whether a kill switch is engaged: disableEnv set to
+// anything but 0 or false (case-insensitive), or the file named by
+// killFileEnv exists. It deliberately engages on any other value, including
+// words Bool reads as off such as no: a safety stop errs on stopping.
+func KillSwitch(disableEnv, killFileEnv string) bool {
+	if v := strings.ToLower(os.Getenv(disableEnv)); v != "" && v != "0" && v != "false" {
+		return true
+	}
+	if p := os.Getenv(killFileEnv); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}

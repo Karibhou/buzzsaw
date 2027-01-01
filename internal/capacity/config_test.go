@@ -2,9 +2,11 @@ package capacity
 
 import (
 	"path/filepath"
-	"strings"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 func TestFromEnvDefaults(t *testing.T) {
@@ -77,44 +79,6 @@ func TestFromEnvKeepsDefaultOnBadValues(t *testing.T) {
 	}
 }
 
-func TestEnvBool(t *testing.T) {
-	cases := []struct {
-		value string
-		def   bool
-		want  bool
-	}{
-		{"true", false, true},
-		{"1", false, true},
-		{"YES", false, true},
-		{" On ", false, true},
-		{"false", true, false},
-		{"0", true, false},
-		{"no", true, false},
-		{"OFF", true, false},
-		{"", true, true},
-		{"", false, false},
-		{"maybe", true, true},
-		{"maybe", false, false},
-	}
-	for _, tc := range cases {
-		t.Setenv("BUZZSAW_TEST_BOOL", tc.value)
-		if got := envBool("BUZZSAW_TEST_BOOL", tc.def); got != tc.want {
-			t.Errorf("envBool(%q, %v) = %v, want %v", tc.value, tc.def, got, tc.want)
-		}
-	}
-}
-
-func TestEnvStrTrimsAndFallsBack(t *testing.T) {
-	t.Setenv("BUZZSAW_TEST_STR", "   ")
-	if got := envStr("BUZZSAW_TEST_STR", "def"); got != "def" {
-		t.Errorf("blank value = %q, want default", got)
-	}
-	t.Setenv("BUZZSAW_TEST_STR", "  val  ")
-	if got := envStr("BUZZSAW_TEST_STR", "def"); got != "val" {
-		t.Errorf("padded value = %q, want %q", got, "val")
-	}
-}
-
 func TestStatePath(t *testing.T) {
 	got := StatePath("/cache", "hivecommons/hive")
 	want := filepath.Join("/cache", "capacity", "hivecommons__hive.json")
@@ -128,29 +92,30 @@ func TestStatePath(t *testing.T) {
 	}
 }
 
-func TestRejectedEnv(t *testing.T) {
-	if got := RejectedEnv(); len(got) != 0 {
-		t.Fatalf("RejectedEnv() with empty environment = %v, want none", got)
-	}
+// TestFromEnvWarnsOnRejectedValues pins that every rejected capacity value
+// is warned about through envknob, once, naming the variable, the value and
+// the default kept, while accepted and unset knobs stay silent.
+func TestFromEnvWarnsOnRejectedValues(t *testing.T) {
+	log, restore := testutil.CaptureLog()
+	defer restore()
 	t.Setenv(EnvWaitThreshold, "5 min")
 	t.Setenv(EnvMinSamples, "five")
 	t.Setenv(EnvDisabled, "flase")
 	t.Setenv(EnvJobBudget, "0")
 	t.Setenv(EnvFileIssues, "on")
 	t.Setenv(EnvSustainFor, "20m")
-	got := RejectedEnv()
-	if len(got) != 4 {
-		t.Fatalf("RejectedEnv() = %v, want 4 lines", got)
+	t.Setenv(EnvIssueRepo, "   ")
+	c := FromEnv()
+	want := Default()
+	want.FileIssues, want.SustainFor = true, 20*time.Minute
+	if c != want {
+		t.Fatalf("FromEnv() = %+v, want %+v", c, want)
 	}
-	for _, want := range []string{EnvWaitThreshold + `="5 min"`, EnvMinSamples + `="five"`, EnvDisabled + `="flase"`, EnvJobBudget + `="0"`} {
-		found := false
-		for _, l := range got {
-			if strings.Contains(l, want) {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("no line mentions %s in %v", want, got)
-		}
-	}
+	testutil.WantWarns(t, log, 4,
+		EnvWaitThreshold, "5 min", "keeping default "+DefaultWaitThreshold.String(),
+		EnvMinSamples, "five", "keeping default "+strconv.Itoa(DefaultMinSamples),
+		EnvDisabled, "flase", "keeping default false",
+		EnvJobBudget, "keeping default "+strconv.Itoa(DefaultJobBudget))
+	FromEnv()
+	testutil.WantWarns(t, log, 4)
 }

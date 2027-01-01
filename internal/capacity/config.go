@@ -4,12 +4,11 @@
 package capacity
 
 import (
-	"fmt"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 )
 
 // Defaults for every tunable.
@@ -100,24 +99,35 @@ func Default() Config {
 	}
 }
 
-// FromEnv overlays the environment on the defaults. Unparsable values keep the default.
+// FromEnv overlays the environment on the defaults. Every knob goes through
+// envknob: an unparsable or non-positive value keeps the default and logs
+// one warning naming the variable, the rejected value and the default kept.
 func FromEnv() Config {
 	c := Default()
-	c.Disabled = envBool(EnvDisabled, false)
-	c.FileIssues = envBool(EnvFileIssues, c.FileIssues)
-	c.IssueRepo = envStr(EnvIssueRepo, c.IssueRepo)
-	c.Assignee = envStr(EnvAssignee, c.Assignee)
-	c.WaitThreshold = envDur(EnvWaitThreshold, c.WaitThreshold)
-	c.SustainFor = envDur(EnvSustainFor, c.SustainFor)
-	c.RecoverBelow = envDur(EnvRecoverBelow, c.RecoverBelow)
-	c.RecoverFor = envDur(EnvRecoverFor, c.RecoverFor)
-	c.CriticalWait = envDur(EnvCriticalWait, c.CriticalWait)
-	c.RecentWindow = envDur(EnvRecentWindow, c.RecentWindow)
-	c.CommentEvery = envDur(EnvCommentEvery, c.CommentEvery)
-	c.QueuedThreshold = envInt(EnvQueuedThreshold, c.QueuedThreshold)
-	c.CriticalQueued = envInt(EnvCriticalQueued, c.CriticalQueued)
-	c.MinSamples = envInt(EnvMinSamples, c.MinSamples)
-	c.JobBudget = envInt(EnvJobBudget, c.JobBudget)
+	c.Disabled = envknob.Bool(EnvDisabled, false)
+	c.FileIssues = envknob.Bool(EnvFileIssues, c.FileIssues)
+	c.IssueRepo = envknob.String(EnvIssueRepo, c.IssueRepo)
+	c.Assignee = envknob.String(EnvAssignee, c.Assignee)
+	for _, d := range []struct {
+		name string
+		dst  *time.Duration
+	}{
+		{EnvWaitThreshold, &c.WaitThreshold}, {EnvSustainFor, &c.SustainFor},
+		{EnvRecoverBelow, &c.RecoverBelow}, {EnvRecoverFor, &c.RecoverFor},
+		{EnvCriticalWait, &c.CriticalWait}, {EnvRecentWindow, &c.RecentWindow},
+		{EnvCommentEvery, &c.CommentEvery},
+	} {
+		*d.dst = envknob.PositiveDuration(d.name, *d.dst)
+	}
+	for _, n := range []struct {
+		name string
+		dst  *int
+	}{
+		{EnvQueuedThreshold, &c.QueuedThreshold}, {EnvCriticalQueued, &c.CriticalQueued},
+		{EnvMinSamples, &c.MinSamples}, {EnvJobBudget, &c.JobBudget},
+	} {
+		*n.dst = envknob.PositiveInt(n.name, *n.dst)
+	}
 	return c
 }
 
@@ -125,86 +135,4 @@ func FromEnv() Config {
 func StatePath(cacheDir, repo string) string {
 	name := strings.NewReplacer("/", "__", ":", "_").Replace(repo)
 	return filepath.Join(StateDir(cacheDir), name+stateExt)
-}
-
-func envStr(k, def string) string {
-	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-		return v
-	}
-	return def
-}
-
-func envBool(k string, def bool) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
-	case "true", "1", "yes", "on":
-		return true
-	case "false", "0", "no", "off":
-		return false
-	}
-	return def
-}
-
-// envPositive parses k and keeps the value only when parse succeeds and it is positive.
-func envPositive[T int | time.Duration](k string, def T, parse func(string) (T, error)) T {
-	if v, err := parse(os.Getenv(k)); err == nil && v > 0 {
-		return v
-	}
-	return def
-}
-
-func envDur(k string, def time.Duration) time.Duration {
-	return envPositive(k, def, time.ParseDuration)
-}
-
-func envInt(k string, def int) int { return envPositive(k, def, strconv.Atoi) }
-
-// RejectedEnv describes every capacity variable that is set to a value
-// FromEnv discards, one line each naming the variable, the rejected value and
-// the default that stays in effect. An empty value counts as unset.
-func RejectedEnv() []string {
-	d := Default()
-	var out []string
-	bad := func(k, def string) {
-		out = append(out, fmt.Sprintf("capacity: ignoring %s=%q (not a valid value); keeping default %s", k, os.Getenv(k), def))
-	}
-	for _, e := range []struct {
-		k   string
-		def bool
-	}{{EnvDisabled, false}, {EnvFileIssues, d.FileIssues}} {
-		v := strings.ToLower(strings.TrimSpace(os.Getenv(e.k)))
-		switch v {
-		case "", "true", "1", "yes", "on", "false", "0", "no", "off":
-		default:
-			bad(e.k, strconv.FormatBool(e.def))
-		}
-	}
-	for _, e := range []struct {
-		k   string
-		def time.Duration
-	}{
-		{EnvWaitThreshold, d.WaitThreshold}, {EnvSustainFor, d.SustainFor},
-		{EnvRecoverBelow, d.RecoverBelow}, {EnvRecoverFor, d.RecoverFor},
-		{EnvCriticalWait, d.CriticalWait}, {EnvRecentWindow, d.RecentWindow},
-		{EnvCommentEvery, d.CommentEvery},
-	} {
-		if v := os.Getenv(e.k); v != "" {
-			if x, err := time.ParseDuration(v); err != nil || x <= 0 {
-				bad(e.k, e.def.String())
-			}
-		}
-	}
-	for _, e := range []struct {
-		k   string
-		def int
-	}{
-		{EnvQueuedThreshold, d.QueuedThreshold}, {EnvCriticalQueued, d.CriticalQueued},
-		{EnvMinSamples, d.MinSamples}, {EnvJobBudget, d.JobBudget},
-	} {
-		if v := os.Getenv(e.k); v != "" {
-			if x, err := strconv.Atoi(v); err != nil || x <= 0 {
-				bad(e.k, strconv.Itoa(e.def))
-			}
-		}
-	}
-	return out
 }

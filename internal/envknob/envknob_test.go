@@ -1,6 +1,8 @@
 package envknob
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ func TestReadersKeepDefaultAndWarnOnRejectedValues(t *testing.T) {
 	const posInt64 = "BUZZSAW_TEST_ENVKNOB_POS_INT64"
 	const posDur = "BUZZSAW_TEST_ENVKNOB_POS_DUR"
 	const atLeast = "BUZZSAW_TEST_ENVKNOB_AT_LEAST"
+	const text = "BUZZSAW_TEST_ENVKNOB_STRING"
 	defDur := 10 * time.Minute
 	retention := 7 * 24 * time.Hour
 	tests := []knobCase{
@@ -49,6 +52,8 @@ func TestReadersKeepDefaultAndWarnOnRejectedValues(t *testing.T) {
 		{"at least accepts the minimum", atLeast, "1h", retention.String(), time.Hour, 0, func() any { return DurationAtLeast(atLeast, retention, time.Hour) }},
 		{"at least rejects below the minimum", atLeast, "30m", retention.String(), retention, 1, func() any { return DurationAtLeast(atLeast, retention, time.Hour) }},
 		{"unset keeps the default silently", posInt, "", "7", 7, 0, func() any { return PositiveInt(posInt, 7) }},
+		{"string trims surrounding space", text, "  org/repo  ", "def", "org/repo", 0, func() any { return String(text, "def") }},
+		{"string blank keeps the default silently", text, "   ", "def", "def", 0, func() any { return String(text, "def") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sub, func(t *testing.T) {
@@ -103,4 +108,78 @@ func TestWarningNamesVariableValueAndDefault(t *testing.T) {
 	// warning puts around the value, so the buffer holds NAME=\"2h\": assert
 	// the raw value, not the quoted form, to stay independent of that.
 	testutil.WantWarns(t, log, 1, "level=WARN", "ignoring invalid "+name, "2h", "keeping default 300")
+}
+
+// TestBool pins Bool's vocabulary: the on and off words in any case and with
+// surrounding space, a blank value keeping the default silently and any
+// other word keeping it with one warning.
+func TestBool(t *testing.T) {
+	const name = "BUZZSAW_TEST_ENVKNOB_BOOL"
+	tests := []struct {
+		value     string
+		def, want bool
+		warns     int
+	}{
+		{"true", false, true, 0},
+		{"1", false, true, 0},
+		{"YES", false, true, 0},
+		{" On ", false, true, 0},
+		{"false", true, false, 0},
+		{"0", true, false, 0},
+		{"no", true, false, 0},
+		{"OFF", true, false, 0},
+		{"", true, true, 0},
+		{"", false, false, 0},
+		{"   ", true, true, 0},
+		{"maybe", true, true, 1},
+		{"perhaps", false, false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			log, restore := testutil.CaptureLog()
+			defer restore()
+			t.Setenv(name, tt.value)
+			if got := Bool(name, tt.def); got != tt.want {
+				t.Fatalf("Bool(%q, %v) = %v, want %v", tt.value, tt.def, got, tt.want)
+			}
+			testutil.WantWarns(t, log, tt.warns, name, tt.value)
+		})
+	}
+}
+
+// TestKillSwitch pins the kill switch rule: any non-empty value except 0 or
+// false engages it, including words Bool reads as off, and so does an
+// existing kill file; a kill file that does not exist does not.
+func TestKillSwitch(t *testing.T) {
+	const disable = "BUZZSAW_TEST_ENVKNOB_DISABLE"
+	const killFile = "BUZZSAW_TEST_ENVKNOB_KILL_FILE"
+	present := filepath.Join(t.TempDir(), "kill")
+	if err := os.WriteFile(present, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "absent")
+	tests := []struct {
+		value, file string
+		want        bool
+	}{
+		{"", "", false},
+		{"0", "", false},
+		{"false", "", false},
+		{"FALSE", "", false},
+		{"1", "", true},
+		{"true", "", true},
+		{"no", "", true},
+		{"off", "", true},
+		{"anything", "", true},
+		{"", missing, false},
+		{"", present, true},
+		{"0", present, true},
+	}
+	for _, tt := range tests {
+		t.Setenv(disable, tt.value)
+		t.Setenv(killFile, tt.file)
+		if got := KillSwitch(disable, killFile); got != tt.want {
+			t.Errorf("KillSwitch(%s=%q, %s=%q) = %v, want %v", disable, tt.value, killFile, tt.file, got, tt.want)
+		}
+	}
 }

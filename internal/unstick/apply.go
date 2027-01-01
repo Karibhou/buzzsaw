@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
+
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 )
 
 // Apply result statuses.
@@ -48,17 +48,7 @@ func ownershipErr(cfg Config) error {
 
 // Killed reports whether the kill switch is on: BUZZSAW_UNSTICK_DISABLE set to
 // anything but 0 or false, or the file named by BUZZSAW_UNSTICK_KILL_FILE exists.
-func Killed() bool {
-	if v := strings.ToLower(os.Getenv(DisableEnv)); v != "" && v != "0" && v != "false" {
-		return true
-	}
-	if p := os.Getenv(KillFileEnv); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
-}
+func Killed() bool { return envknob.KillSwitch(DisableEnv, KillFileEnv) }
 
 // Apply executes the first step of rep.Plan, one interval's worth. The caller
 // runs it again after the interval; pacing lives outside so a cron job or the
