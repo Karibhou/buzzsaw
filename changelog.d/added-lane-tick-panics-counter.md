@@ -1,1 +1,0 @@
-The per-lane queue now counts recovered tick panics in `buzzsaw_queue_tick_panics_total{lane}`. Before, a panic that unwound past the tick health record was counted nowhere, so an intermittent panic left every queue metric and alert green. `tick_errors_total` keeps its meaning and does not count panics.

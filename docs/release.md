@@ -6,6 +6,14 @@ assembled notes. The fragments under `changelog.d/` are the raw material
 for those notes; this document is the procedure that folds them in,
 consumes them, and cuts the tag.
 
+## When to cut a release
+
+When a fix for a security finding lands on `main`, open a release PR as
+soon as the fix merges. Use the version rules below to account for the
+other changes already on `main`. For routine changes, open a release PR
+when the oldest unconsumed changelog fragment reaches seven days on
+`main`.
+
 ## Assemble the notes
 
 1. Pick the version. The previous tag is `git tag --list 'v*' | sort -V |
@@ -60,6 +68,14 @@ Pushing a `v*` tag triggers `.github/workflows/ci.yml`:
   raw fragment list with filenames and no intro, so it is a stopgap, not
   the release page. The job fails when no notes exist at all, so a tag
   cut with no notes is visible instead of silent.
+
+## Update the deploy pins
+
+After the tagged image is published, update the image tags in
+`deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`, and
+`deploy/buzzsaw-loop.yaml` in a follow-up PR. Update the image example and
+review any version-specific guidance in `deploy/README.md` at the same
+time.
 
 ## Notes merged after the tag
 
