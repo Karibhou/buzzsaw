@@ -113,18 +113,25 @@ are retried on later rounds. No restart needed.
 buzzsaw_loop_state_fresh_start == 1 and buzzsaw_process_uptime_seconds < 86400
 ```
 
-**Symptom.** The loop started from a missing guard state file. Re-admit
+**Symptom.** The loop started from a missing guard state file, or moved a
+corrupt one aside and started empty. Re-admit
 budgets, comment and action dedupe, and the ledger were reset, so PRs may
 be re-admitted past their budget and diagnosis comments repeated. The
 `and` clause limits the alert to the first day, since the gauge stays 1 for
 the whole run.
 
-**Diagnosis.** On a first run this is expected. Otherwise the state file is
-not on a persistent volume: check that `--cache-dir` (or `--state`) points
-at the PVC mount and that the claim is bound.
+**Diagnosis.** On a first run this is expected. If the start log has the
+error line `guard state file is corrupt`, the file existed but did not parse
+(often the zero-length or partial file a node crash or power loss leaves);
+its `quarantined` field names the `<path>.corrupt-<UTC stamp>` copy, kept
+for diagnosis. Otherwise the state file is not on a persistent volume: check
+that `--cache-dir` (or `--state`) points at the PVC mount and that the claim
+is bound.
 
 **Remediation.** Fix the volume so later restarts keep state. Watch
-re-admitted and commented PRs for duplicates until the budgets refill.
+re-admitted and commented PRs for duplicates until the budgets refill. A
+quarantined copy is never read back; once it has been looked at, delete it
+from the volume so it does not accumulate.
 
 ## BuzzsawLoopEventLogErrors
 
@@ -230,6 +237,15 @@ is silent meanwhile. The 15 minutes is an estimate that leaves room for a
 - A crash loop whose stderr names the kill switch is
   [Kill switch engaged](#kill-switch-engaged). Any other crash names its
   cause in `kubectl logs --previous`.
+- A crash loop whose stderr reads `loop: state file <path>: state file is
+  corrupt: ...` is an unparseable guard state file on an unsupervised run
+  (no `--watch` with `--metrics-addr`), or a supervised run whose
+  quarantine rename failed (followed by `loop: quarantining the corrupt
+  state file: ...`). Otherwise a supervised run moves the file aside and
+  starts empty instead. Move the file aside by hand
+  (`mv <path> <path>.corrupt-manual`) and restart (after fixing the volume
+  permission or mount error if the rename failed); the guards reset as in
+  [BuzzsawLoopStateFreshStart](#buzzsawloopstatefreshstart).
 - A running pod whose log repeats `metrics listener failed; retrying` cannot
   bind `--metrics-addr`; the error on that line says why.
 - A running pod that answers `/metrics` through

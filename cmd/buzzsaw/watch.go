@@ -182,7 +182,7 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 		m.metric(w, "state_save_errors_total", "counter", "Guard state saves that failed, including the retries while applying is suspended: the round's guard updates were not persisted, so the loop stopped applying until a save succeeds (see State).", float64(m.stateSaveErrs))
 	}
 	if m.stateFresh {
-		m.metric(w, "state_fresh_start", "gauge", "The run started from a missing guard state file (1), so re-admit budgets, comment and action dedupe, and the ledger began empty; with the start warning this tells a state-losing restart from a first run.", 1)
+		m.metric(w, "state_fresh_start", "gauge", "The run started from a missing guard state file, or from an empty one after moving a corrupt file aside (1), so re-admit budgets, comment and action dedupe, and the ledger began empty; with the start warning or error this tells a state-losing restart from a first run.", 1)
 	}
 	m.metric(w, "unread_prs", "gauge", "PRs the last round could not read in full (API budget, rate floor or a failed read); they are not acted on although the round still counts as successful.", float64(m.unread))
 	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))

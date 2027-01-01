@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
@@ -94,7 +96,28 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	if path == "" {
 		path = bzloop.DefaultStatePath(dir, *repo)
 	}
+	// supervised is a run a supervisor restarts on exit: exiting it on a
+	// condition the restart does not clear only crash-loops the pod.
+	supervised := *watch && *metricsAddr != ""
 	st, fresh, err := bzloop.LoadStateFresh(path)
+	// quarantined names where a corrupt state file was moved, or is empty.
+	var quarantined string
+	if err != nil && supervised && errors.Is(err, bzloop.ErrStateCorrupt) {
+		// A state file that exists and does not parse (the zero-length or
+		// partial file a host crash can leave) would fail every restart the
+		// same way, a crash loop that keeps the governor down until a person
+		// moves the file (#591). A supervised run moves it aside and starts
+		// empty instead, the way a missing file starts; a one-shot run still
+		// exits 1 below.
+		dst, qerr := bzloop.QuarantineState(path, time.Now())
+		if qerr != nil {
+			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, "loop: quarantining the corrupt state file:", qerr)
+			return 1
+		}
+		newLogger(stderr).Error("guard state file is corrupt; moved it aside and starting from an empty state, so re-admit budgets, comment and action dedupe, and the ledger have reset", "path", path, "quarantined", dst, "cause", err)
+		st, fresh, err, quarantined = bzloop.NewState(), true, nil, dst
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -118,8 +141,12 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		// guards silently reset: every re-admit budget, comment and action
 		// dedupe key, and the ledger start empty. One warning and one gauge
 		// make the reset visible, so an operator can tell a restart that lost
-		// the file from a genuine first run.
+		// the file from a genuine first run. A quarantined corrupt file
+		// resets the guards the same way, so it sets the same gauge; it has
+		// already logged its own error line.
 		watchlog.metrics.recordStateFresh()
+	}
+	if *apply && fresh && quarantined == "" {
 		newLogger(stderr).Warn("guard state file is missing, starting from an empty state; if this is a restart rather than a first run, re-admit budgets, comment and action dedupe, and the ledger have reset", "path", path)
 	}
 	if *metricsAddr != "" {

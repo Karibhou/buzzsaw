@@ -1,6 +1,7 @@
 package loop_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,11 +90,63 @@ func TestLoadStateFresh(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := loop.LoadStateFresh(bad); err == nil || fresh {
-		t.Errorf("corrupt state should error without fresh, got fresh=%t err=%v", fresh, err)
+	if _, fresh, err := loop.LoadStateFresh(bad); err == nil || fresh || !errors.Is(err, loop.ErrStateCorrupt) {
+		t.Errorf("corrupt state should error as ErrStateCorrupt without fresh, got fresh=%t err=%v", fresh, err)
 	}
-	if _, fresh, err := loop.LoadStateFresh(dir); err == nil || fresh {
-		t.Errorf("reading a directory should error without fresh, got fresh=%t err=%v", fresh, err)
+	if _, fresh, err := loop.LoadStateFresh(dir); err == nil || fresh || errors.Is(err, loop.ErrStateCorrupt) {
+		t.Errorf("reading a directory should error without fresh and not as corrupt, got fresh=%t err=%v", fresh, err)
+	}
+}
+
+// TestLoadStateFreshCorruptInputs covers the files a host crash between the
+// data write and the rename can leave: every one that does not parse is
+// reported as ErrStateCorrupt, the error a supervised run quarantines.
+func TestLoadStateFreshCorruptInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"zero length", ""},
+		{"partial", `{"version":1,"prs":{"41":{"readmits":2`},
+		{"not json", "{not json"},
+		{"wrong type", `{"version":"one"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := loop.LoadStateFresh(path); !errors.Is(err, loop.ErrStateCorrupt) {
+				t.Errorf("err = %v, want ErrStateCorrupt", err)
+			}
+		})
+	}
+}
+
+// TestQuarantineState moves a corrupt file aside under a stamped name that
+// keeps its content, leaving the state path free for a fresh save.
+func TestQuarantineState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	const body = `{"version":1,"prs":{"41"`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, 1, 1, 4, 5, 6, 7, time.UTC)
+	dst, err := loop.QuarantineState(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := path + ".corrupt-20270101T040506.000000007Z"; dst != want {
+		t.Errorf("quarantined to %s, want %s", dst, want)
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != body {
+		t.Errorf("quarantined content = %q, %v; want the original", b, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state path still exists after quarantine: %v", err)
+	}
+	if _, err := loop.QuarantineState(path, now); err == nil {
+		t.Error("quarantining a missing file should error")
 	}
 }
 

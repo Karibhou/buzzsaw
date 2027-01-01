@@ -797,6 +797,107 @@ func TestRunLoopExitsOnStateSaveFailure(t *testing.T) {
 	}
 }
 
+// corruptStatePath returns a state path holding the zero-length file a host
+// crash between the data write and the rename can leave.
+func corruptStatePath(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestRunLoopSupervisedQuarantinesCorruptState proves the fix for the crash
+// loop of #591: a supervised run whose state file does not parse moves it
+// aside, starts empty, keeps watching, and states the guard reset on
+// /metrics the way a missing file does.
+func TestRunLoopSupervisedQuarantinesCorruptState(t *testing.T) {
+	dir := t.TempDir()
+	killFile := filepath.Join(dir, "kill")
+	t.Setenv(bzloop.KillFileEnv, killFile)
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(idleLoopGitHub{})
+	t.Cleanup(ts.Close)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen: %v", err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+
+	state := corruptStatePath(t)
+	events := filepath.Join(dir, "events.jsonl")
+	stderr := newSyncBuffer()
+	done := loopExit([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+		"-apply", "-watch", "-interval", "100ms", "-no-cache",
+		"-state", state, "-metrics-addr", addr, "-events", events}, stderr)
+	waitRounds(t, done, events, 2, stderr)
+
+	quarantined, err := filepath.Glob(state + ".corrupt-*")
+	if err != nil || len(quarantined) != 1 {
+		t.Fatalf("quarantined files = %v (%v), want exactly one", quarantined, err)
+	}
+	if !strings.Contains(stderr.String(), "guard state file is corrupt") || !strings.Contains(stderr.String(), quarantined[0]) {
+		t.Errorf("the quarantine must be logged with its new name:\n%s", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "guard state file is missing") {
+		t.Errorf("a quarantined file must not also warn that the file is missing:\n%s", stderr.String())
+	}
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(mb), "buzzsaw_loop_state_fresh_start 1") {
+		t.Errorf("a quarantined state must report state_fresh_start in:\n%s", mb)
+	}
+
+	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireExitOne(t, done, stderr)
+	// the rounds saved a valid state over the quarantined one
+	if _, err := bzloop.LoadState(state); err != nil {
+		t.Errorf("state after the run does not load: %v", err)
+	}
+}
+
+// TestRunLoopUnsupervisedExitsOnCorruptState keeps the exit for runs no
+// supervisor restarts: they report the corrupt file and leave it in place.
+func TestRunLoopUnsupervisedExitsOnCorruptState(t *testing.T) {
+	t.Setenv(bzloop.KillFileEnv, "")
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(idleLoopGitHub{})
+	t.Cleanup(ts.Close)
+
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"dry run", nil},
+		{"one round", []string{"-apply"}},
+		{"watch without metrics address", []string{"-apply", "-watch"}},
+		{"metrics address without watch", []string{"-apply", "-metrics-addr", "127.0.0.1:0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := corruptStatePath(t)
+			stderr := newSyncBuffer()
+			args := append([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+				"-interval", "100ms", "-no-cache", "-state", state}, tc.extra...)
+			requireExitOne(t, loopExit(args, stderr), stderr)
+			if !strings.Contains(stderr.String(), state) {
+				t.Errorf("the corrupt file must be named on stderr:\n%s", stderr.String())
+			}
+			if q, _ := filepath.Glob(state + ".corrupt-*"); len(q) != 0 {
+				t.Errorf("an unsupervised run must not move the file aside, got %v", q)
+			}
+		})
+	}
+}
+
 // TestRunWarnsAboutUnreadPRs spends the API budget before any PR is read: the
 // run still exits 0, so the warning is what says nothing was examined.
 func TestRunWarnsAboutUnreadPRs(t *testing.T) {

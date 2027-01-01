@@ -23,7 +23,18 @@ const (
 	// credit; MaxLedger caps the count as a second bound.
 	LedgerRetention = 90 * 24 * time.Hour
 	MaxLedger       = 5000
+
+	// corruptSuffix names a quarantined state file: path + corruptSuffix +
+	// a UTC timestamp in corruptStampLayout.
+	corruptSuffix      = ".corrupt-"
+	corruptStampLayout = "20060102T150405.000000000Z"
 )
+
+// ErrStateCorrupt marks a state file that exists and was read but does not
+// parse, such as the zero-length or partial file a host crash can leave. A
+// supervised caller can quarantine it with QuarantineState and start empty;
+// other callers report it.
+var ErrStateCorrupt = errors.New("state file is corrupt")
 
 // PRState is what the loop remembers about one PR between runs. It exists so
 // the guards (max re-admits, cool-down, one comment per diagnosis) hold across
@@ -151,7 +162,7 @@ func LoadStateFresh(path string) (*State, bool, error) {
 	}
 	st := NewState()
 	if err := json.Unmarshal(b, st); err != nil {
-		return nil, false, fmt.Errorf("loop: state file %s: %w", path, err)
+		return nil, false, fmt.Errorf("loop: state file %s: %w: %w", path, ErrStateCorrupt, err)
 	}
 	if st.PRs == nil {
 		st.PRs = map[int]*PRState{}
@@ -159,9 +170,24 @@ func LoadStateFresh(path string) (*State, bool, error) {
 	return st, false, nil
 }
 
-// Save writes the state atomically.
+// QuarantineState moves the state file at path aside to
+// path.corrupt-<UTC stamp>, so its content survives for diagnosis while the
+// caller starts from an empty state, and returns the new name.
+func QuarantineState(path string, now time.Time) (string, error) {
+	dst := path + corruptSuffix + now.UTC().Format(corruptStampLayout)
+	if err := os.Rename(path, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// Save writes the state atomically and durably: the temp file is synced
+// before the rename and the directory after it, so a host crash leaves
+// either the old file or the new one, not a zero-length or partial file at
+// path.
 func (s *State) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), stateDirMode); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, stateDirMode); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
@@ -169,8 +195,41 @@ func (s *State) Save(path string) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, stateFileMode); err != nil {
+	if err := writeSynced(tmp, b); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// writeSynced writes b to name and syncs it to storage before closing.
+func writeSynced(name string, b []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stateFileMode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir syncs dir so a rename inside it is durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		d.Close()
+		return err
+	}
+	return d.Close()
 }

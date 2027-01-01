@@ -336,7 +336,7 @@ spec:
             severity: warning
           annotations:
             summary: Buzzsaw loop restarted with its guard state lost
-            description: The loop started from a missing state file, so re-admit budgets, comment and action dedupe and the ledger were reset. The state file is probably not on a persistent volume.
+            description: The loop started from a missing state file or moved a corrupt one aside, so re-admit budgets, comment and action dedupe and the ledger were reset. Check the start log to see whether the file was missing (not on a persistent volume) or quarantined as corrupt.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstatefreshstart
         - alert: BuzzsawLoopEventLogErrors
           expr: increase(buzzsaw_loop_event_log_errors_total[30m]) > 0
