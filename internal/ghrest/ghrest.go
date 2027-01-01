@@ -1,8 +1,8 @@
 // Package ghrest is the single owner of the GitHub REST access contract:
 // request headers, JSON bodies, the error shape, retries, rate-limit waiting
 // and the shared core rate budget. Every caller of the GitHub REST API (the
-// merge queue forge, the capacity issue filer and the workflow-dispatch
-// trigger) goes through Client.Do, so a contract change (an auth header, an
+// merge queue forge, the capacity issue filer, the workflow-dispatch trigger
+// and the ghactions read path) goes through Client.Do, so a contract change (an auth header, an
 // API version bump, a retry policy, a different API root, rate-budget
 // participation) lands in one place instead of being repeated per caller.
 //
@@ -44,8 +44,10 @@ const (
 	// quotes, so a bloated error page cannot flood the caller's log.
 	MaxErrBody = 300
 
-	httpTimeout        = 30 * time.Second
-	defaultMaxAttempts = 3
+	httpTimeout = 30 * time.Second
+	// DefaultMaxAttempts is how many attempts one call makes on a transport
+	// error or a 5xx response when MaxAttempts is unset.
+	DefaultMaxAttempts = 3
 	baseBackoff        = time.Second
 	// DefaultMaxRateWait is the longest rate-limit reset a caller waits out
 	// before the call fails. It is the merge queue's policy: a reset further
@@ -54,7 +56,9 @@ const (
 	// secondaryLimitWait is how long to wait when GitHub's secondary limits
 	// answer without a machine-readable header.
 	secondaryLimitWait = time.Minute
-	rateLimitSlack     = 2 * time.Second
+	// RateLimitSlack is added to an advertised reset time before a call
+	// resumes, so it does not land a moment before the budget refills.
+	RateLimitSlack = 2 * time.Second
 	// rateWaitLogThreshold is how long a rate-limit wait must run before it
 	// is logged; shorter waits are normal pacing and would only add noise.
 	rateWaitLogThreshold = 30 * time.Second
@@ -120,8 +124,13 @@ type Client struct {
 	// Retries, when set, counts retried transport errors and 5xx responses.
 	Retries RetryObserver
 	// MaxAttempts caps the attempts one call makes on a transport error or a
-	// 5xx response; 0 means defaultMaxAttempts, 1 means no retry.
+	// 5xx response; 0 means DefaultMaxAttempts, 1 means no retry.
 	MaxAttempts int
+	// RetryRateLimited makes a call that hits a spent rate limit wait out the
+	// reset (up to MaxRateWait) and try again within its MaxAttempts, instead
+	// of failing and leaving the wait to the next call. The ghactions read
+	// path sets it, so one spent budget does not abort a whole measurement.
+	RetryRateLimited bool
 	// MaxRateWait caps how long a spent rate limit is waited out before the
 	// call fails. 0 fails at once, for callers that retry on their own
 	// schedule (the capacity filer's tick); DefaultMaxRateWait waits out any
@@ -151,7 +160,8 @@ type Client struct {
 // status.
 //
 // Writes are refused on a dry-run client. A spent rate limit fails the call
-// once noted, and the next call waits out the reset up to MaxRateWait.
+// once noted (or, with RetryRateLimited, is retried), and the next attempt
+// waits out the reset up to MaxRateWait.
 // Transport errors and 5xx responses are retried up to MaxAttempts times
 // with exponential backoff.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) (int, error) {
@@ -225,10 +235,16 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (int,
 			if !limited {
 				return resp.StatusCode, newAPIError(resp.StatusCode, b, tok)
 			}
-			// The limit is spent: fail this call; the next call waits out the
-			// reset instead of burning requests that can only fail.
-			return resp.StatusCode, fmt.Errorf("github %s: rate limited until %s: %w",
+			// The limit is spent: fail this call, or with RetryRateLimited try
+			// again; either way the next attempt waits out the reset instead of
+			// burning requests that can only fail.
+			limitErr := fmt.Errorf("github %s: rate limited until %s: %w",
 				path, until.Format(time.RFC3339), newAPIError(resp.StatusCode, b, tok))
+			if c.RetryRateLimited && attempt < attempts-1 {
+				lastErr = limitErr
+				continue
+			}
+			return resp.StatusCode, limitErr
 		case resp.StatusCode >= 500:
 			lastErr = newAPIError(resp.StatusCode, b, tok)
 			if attempt < attempts-1 {
@@ -300,7 +316,7 @@ func (c *Client) noteRateLimit(resp *http.Response, body []byte) (time.Time, boo
 		until = c.now().Add(time.Duration(ra) * time.Second)
 	} else if resp.Header.Get("X-RateLimit-Remaining") == "0" {
 		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			until = time.Unix(reset, 0).Add(rateLimitSlack)
+			until = time.Unix(reset, 0).Add(RateLimitSlack)
 		}
 	}
 	if until.IsZero() && strings.Contains(strings.ToLower(string(body)), "rate limit") {
@@ -334,7 +350,7 @@ func (c *Client) waitRateLimit(ctx context.Context) error {
 	}
 	if d > rateWaitLogThreshold {
 		c.logf("github: rate budget spent, waiting %s until reset at %s (measured from response headers)",
-			d.Round(time.Second), until.Format(time.RFC3339))
+			d.Round(time.Second), until.UTC().Format(time.RFC3339))
 	}
 	return c.sleep(ctx, d)
 }
@@ -398,7 +414,7 @@ func (c *Client) maxAttempts() int {
 	if c.MaxAttempts > 0 {
 		return c.MaxAttempts
 	}
-	return defaultMaxAttempts
+	return DefaultMaxAttempts
 }
 
 func (c *Client) now() time.Time {

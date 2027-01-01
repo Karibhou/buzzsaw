@@ -2,17 +2,15 @@ package ghactions
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/envknob"
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 	"github.com/hivecommons/buzzsaw/internal/ghtoken"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
@@ -24,13 +22,8 @@ type API interface {
 }
 
 const (
-	defaultBaseURL    = "https://api.github.com"
-	maxAttempts       = 5
-	baseBackoff       = time.Second
-	maxRateLimitWait  = 15 * time.Minute
-	requestTimeout    = 60 * time.Second
-	rateLimitSlack    = time.Second
-	httpStatusLimited = 429
+	defaultBaseURL   = ghrest.DefaultBaseURL
+	maxRateLimitWait = ghrest.DefaultMaxRateWait
 )
 
 // waitLogThreshold is the shortest rate-limit wait worth a log line; below it
@@ -109,8 +102,12 @@ func (r *Retries) Snapshot() (transport, upstream uint64) {
 // NewClient builds counts into; serve exposes it at /metrics.
 var DefaultRetries = &Retries{}
 
-// Client is a minimal authenticated GitHub REST client with retry and
-// rate-limit handling.
+// Client is the GitHub REST client of the measure, diagnose and serve read
+// path. The transport (headers, JSON decoding, retries, rate-limit waiting,
+// budget and retry accounting, credential redaction in error bodies) is
+// ghrest.Client.Do, the single owner of that contract; Client adds only the
+// RateFloor pre-call wait on the shared core budget. Set the fields before
+// the first Get: the ghrest client is built from them once.
 type Client struct {
 	BaseURL string
 	Token   string
@@ -133,6 +130,9 @@ type Client struct {
 	budget *Budget
 	// retries is the shared retry accounting this client counts into.
 	retries *Retries
+
+	restOnce sync.Once
+	rest     *ghrest.Client
 }
 
 // RateLimit returns the core rate-limit budget this client shares: the
@@ -161,7 +161,7 @@ func (c *Client) throttle(ctx context.Context) error {
 	if !known || remaining > c.RateFloor {
 		return nil
 	}
-	wait := reset.Sub(c.Now()) + rateLimitSlack
+	wait := reset.Sub(c.Now()) + ghrest.RateLimitSlack
 	if wait <= 0 {
 		return nil
 	}
@@ -186,34 +186,9 @@ func (c *Client) logWait(reason string, wait time.Duration, reset time.Time) {
 	c.Logf("%s: waiting %s, rate limit resets at %s", reason, wait.Round(time.Second), reset.UTC().Format(time.RFC3339))
 }
 
-// logRetry reports one retried attempt at debug verbosity, naming the path,
-// the failure and the backoff, so raising BUZZSAW_LOG_LEVEL=debug shows an
-// upstream degradation as it happens instead of only as slow requests or
-// 502s. The retry is always counted regardless of the log level.
-func (c *Client) logRetry(path string, attempt int, cause string) {
-	if c.Debugf == nil {
-		return
-	}
-	c.Debugf("github %s: attempt %d of %d failed: %s; retrying in %s", path, attempt+1, maxAttempts, cause, backoff(attempt))
-}
-
-func (c *Client) observe(resp *http.Response) {
-	// Search and other resources have their own small budgets; tracking them
-	// here would make every core call wait for a reset it does not need.
-	if res := resp.Header.Get("X-RateLimit-Resource"); res != "" && res != "core" {
-		return
-	}
-	rem, err1 := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
-	reset, err2 := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
-	if err1 != nil || err2 != nil {
-		return
-	}
-	c.budget.Observe(rem, time.Unix(reset, 0))
-}
-
 // NewClient builds a client for api.github.com.
 func NewClient(token string) *Client {
-	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: oplog.Warnf, Debugf: oplog.Debugf, budget: DefaultBudget, retries: DefaultRetries}
+	return &Client{BaseURL: defaultBaseURL, Token: token, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: oplog.Warnf, Debugf: oplog.Debugf, budget: DefaultBudget, retries: DefaultRetries}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -229,92 +204,35 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // Get implements API.
 func (c *Client) Get(ctx context.Context, path string, v any) error {
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if err := c.throttle(ctx); err != nil {
-			return err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/"+strings.TrimPrefix(path, "/"), nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		req.Header.Set("User-Agent", "buzzsaw")
-		if c.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.Token)
-		}
-		resp, err := c.HTTP.Do(req)
-		if err != nil {
-			lastErr = err
-			c.retries.ObserveTransportError()
-			c.logRetry(path, attempt, err.Error())
-			if serr := c.Sleep(ctx, backoff(attempt)); serr != nil {
-				return serr
-			}
-			continue
-		}
-		body, rerr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if rerr != nil {
-			lastErr = rerr
-			continue
-		}
-		switch {
-		case resp.StatusCode == http.StatusOK:
-			c.observe(resp)
-			return json.Unmarshal(body, v)
-		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == httpStatusLimited:
-			wait, reset, limited := c.rateLimitWait(resp)
-			if !limited {
-				return fmt.Errorf("github %s: %d: %s", path, resp.StatusCode, trim(body))
-			}
-			if wait > maxRateLimitWait {
-				return fmt.Errorf("github rate limit: reset in %s exceeds max wait %s", wait.Round(time.Second), maxRateLimitWait)
-			}
-			c.logWait("github rate limited", wait, reset)
-			lastErr = fmt.Errorf("rate limited, waiting %s", wait.Round(time.Second))
-			if serr := c.Sleep(ctx, wait); serr != nil {
-				return serr
-			}
-		case resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("github %s: %d", path, resp.StatusCode)
-			c.retries.ObserveUpstreamError()
-			c.logRetry(path, attempt, resp.Status)
-			if serr := c.Sleep(ctx, backoff(attempt)); serr != nil {
-				return serr
-			}
-		default:
-			return fmt.Errorf("github %s: %d: %s", path, resp.StatusCode, trim(body))
-		}
+	if err := c.throttle(ctx); err != nil {
+		return err
 	}
-	return fmt.Errorf("github %s: giving up after %d attempts: %w", path, maxAttempts, lastErr)
+	_, err := c.restClient().Do(ctx, http.MethodGet, path, nil, v)
+	var apiErr *ghrest.APIError
+	if errors.As(err, &apiErr) && err == error(apiErr) {
+		// A bare APIError does not name the request; the caller's log should.
+		return fmt.Errorf("github %s: %w", path, err)
+	}
+	return err
 }
 
-// rateLimitWait reports how long to wait when the response is a rate limit,
-// and the reset time the response named, if any.
-func (c *Client) rateLimitWait(resp *http.Response) (wait time.Duration, reset time.Time, limited bool) {
-	if ra := resp.Header.Get("Retry-After"); ra != "" {
-		if s, err := strconv.Atoi(ra); err == nil {
-			return time.Duration(s)*time.Second + rateLimitSlack, time.Time{}, true
+// restClient builds, once, the ghrest client that carries every request,
+// wired to this client's shared budget and retry accounting.
+func (c *Client) restClient() *ghrest.Client {
+	c.restOnce.Do(func() {
+		c.rest = &ghrest.Client{
+			BaseURL:          c.BaseURL,
+			Token:            c.Token,
+			HTTP:             c.HTTP,
+			Budget:           c.budget,
+			Retries:          c.retries,
+			MaxRateWait:      maxRateLimitWait,
+			RetryRateLimited: true,
+			Log:              c.Logf,
+			Debugf:           c.Debugf,
+			Sleep:            c.Sleep,
+			Now:              c.Now,
 		}
-	}
-	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-		if r, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			w := time.Unix(r, 0).Sub(c.Now())
-			return max(w, 0) + rateLimitSlack, time.Unix(r, 0), true
-		}
-	}
-	return 0, time.Time{}, false
-}
-
-func backoff(attempt int) time.Duration { return baseBackoff << attempt }
-
-func trim(b []byte) string {
-	const maxLen = 200
-	s := strings.TrimSpace(string(b))
-	if len(s) > maxLen {
-		return s[:maxLen]
-	}
-	return s
+	})
+	return c.rest
 }

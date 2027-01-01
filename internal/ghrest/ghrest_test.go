@@ -276,8 +276,8 @@ func TestRetries(t *testing.T) {
 		if _, err := c.Do(context.Background(), http.MethodGet, "/x", nil, nil); err == nil {
 			t.Fatal("want an error")
 		}
-		if retries.transport != defaultMaxAttempts-1 {
-			t.Fatalf("transport=%d want %d", retries.transport, defaultMaxAttempts-1)
+		if retries.transport != DefaultMaxAttempts-1 {
+			t.Fatalf("transport=%d want %d", retries.transport, DefaultMaxAttempts-1)
 		}
 		if retries.upstream != 0 {
 			t.Fatalf("upstream=%d", retries.upstream)
@@ -554,4 +554,53 @@ func TestBudgetObservation(t *testing.T) {
 			t.Fatalf("budget=%+v", b)
 		}
 	})
+}
+
+// TestRetryRateLimited covers the opt-in that keeps a spent rate limit inside
+// one call: the call waits out the reset and tries again within MaxAttempts,
+// and fails with the rate-limit error once the attempts run out.
+func TestRetryRateLimited(t *testing.T) {
+	limited := func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", "1030")
+		w.WriteHeader(http.StatusForbidden)
+	}
+	ok := func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }
+	for _, tc := range []struct {
+		name      string
+		responses []func(http.ResponseWriter)
+		wantErr   bool
+		wantSleep int
+	}{
+		{"limit then ok", []func(http.ResponseWriter){limited, ok}, false, 1},
+		{"limit on every attempt", []func(http.ResponseWriter){limited}, true, DefaultMaxAttempts - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.responses[min(calls, len(tc.responses)-1)](w)
+				calls++
+			}))
+			defer srv.Close()
+			var slept []time.Duration
+			c := &Client{BaseURL: srv.URL, RetryRateLimited: true, MaxRateWait: DefaultMaxRateWait,
+				Now:   func() time.Time { return time.Unix(1000, 0) },
+				Sleep: func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }}
+			var out struct{ OK bool }
+			_, err := c.Do(context.Background(), http.MethodGet, "x", nil, &out)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr && !strings.Contains(err.Error(), "rate limited until") {
+				t.Fatalf("err = %v, want the rate-limit error", err)
+			}
+			if !tc.wantErr && !out.OK {
+				t.Fatal("response not decoded")
+			}
+			want := 30*time.Second + RateLimitSlack
+			if len(slept) != tc.wantSleep || slept[0] != want {
+				t.Fatalf("slept = %v, want %d waits of %s", slept, tc.wantSleep, want)
+			}
+		})
+	}
 }

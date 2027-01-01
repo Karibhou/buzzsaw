@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/ghrest"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
@@ -160,13 +161,13 @@ func TestClientRetries(t *testing.T) {
 	}{
 		{"server error then ok", []func(http.ResponseWriter){
 			func(w http.ResponseWriter) { w.WriteHeader(502) },
-			respOK}, false, baseBackoff},
+			respOK}, false, time.Second},
 		{"primary rate limit waits until reset", []func(http.ResponseWriter){
 			respRateLimited("1030", 403),
-			respOK}, false, 30*time.Second + rateLimitSlack},
+			respOK}, false, 30*time.Second + ghrest.RateLimitSlack},
 		{"retry-after", []func(http.ResponseWriter){
 			respRetryAfter("5", 429),
-			respOK}, false, 5*time.Second + rateLimitSlack},
+			respOK}, false, 5 * time.Second},
 		{"plain 403 fails fast", []func(http.ResponseWriter){func(w http.ResponseWriter) { w.WriteHeader(403) }}, true, 0},
 		{"reset too far away", []func(http.ResponseWriter){respRateLimited("999999", 403)}, true, 0},
 	}
@@ -343,7 +344,7 @@ func TestClientRateLimitBuckets(t *testing.T) {
 			}
 		}
 		srv.Close()
-		if len(slept) != tc.sleeps || (tc.sleeps == 1 && slept[0] != 30*time.Second+rateLimitSlack) {
+		if len(slept) != tc.sleeps || (tc.sleeps == 1 && slept[0] != 30*time.Second+ghrest.RateLimitSlack) {
 			t.Errorf("resource %q: slept=%v, want %d sleeps (search has its own budget)", tc.resource, slept, tc.sleeps)
 		}
 	}
@@ -432,12 +433,12 @@ func TestClientCountsAndLogsRetries(t *testing.T) {
 	}{
 		{"one 5xx then ok", []func(w http.ResponseWriter){
 			func(w http.ResponseWriter) { w.WriteHeader(502) },
-			respOK}, false, false, 0, 1, "github x: attempt 1 of 5 failed: 502 Bad Gateway; retrying in 1s"},
+			respOK}, false, false, 0, 1, "github x: attempt 1 of 3 failed: 502 Bad Gateway; retrying in 1s"},
 		{"two 5xx then ok", []func(w http.ResponseWriter){
 			func(w http.ResponseWriter) { w.WriteHeader(500) },
 			func(w http.ResponseWriter) { w.WriteHeader(503) },
-			respOK}, false, false, 0, 2, "attempt 2 of 5 failed: 503"},
-		{"transport errors exhaust the attempts", []func(w http.ResponseWriter){respOK}, true, true, maxAttempts, 0, "attempt 5 of 5 failed"},
+			respOK}, false, false, 0, 2, "attempt 2 of 3 failed: 503"},
+		{"transport errors exhaust the attempts", []func(w http.ResponseWriter){respOK}, true, true, ghrest.DefaultMaxAttempts - 1, 0, "attempt 2 of 3 failed"},
 		{"rate limit wait counts as neither", []func(w http.ResponseWriter){
 			respRateLimited("1030", 403),
 			respOK}, false, false, 0, 0, ""},
@@ -487,11 +488,11 @@ func TestClientLogsLongRateLimitWaits(t *testing.T) {
 		{"429 with distant reset logs wait and reset time", []func(w http.ResponseWriter){
 			respRateLimited("1040", 429),
 			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
-		}, 0, 1, "github rate limited: waiting 41s, rate limit resets at 1970-01-01T00:17:20Z"},
+		}, 0, 1, "github: rate budget spent, waiting 42s until reset at 1970-01-01T00:17:22Z (measured from response headers)"},
 		{"long retry-after without a reset logs the wait only", []func(w http.ResponseWriter){
 			respRetryAfter("60", 429),
 			respOK,
-		}, 0, 1, "github rate limited: waiting 1m1s"},
+		}, 0, 1, "github: rate budget spent, waiting 1m0s until reset at 1970-01-01T00:17:40Z (measured from response headers)"},
 		{"short retry-after stays silent", []func(w http.ResponseWriter){
 			respRetryAfter("5", 429),
 			respOK,
@@ -502,7 +503,7 @@ func TestClientLogsLongRateLimitWaits(t *testing.T) {
 				w.Header().Set("X-RateLimit-Reset", "1045")
 				fmt.Fprint(w, `{"ok":true}`)
 			},
-		}, 10, 2, "github rate limit low: waiting 46s, rate limit resets at 1970-01-01T00:17:25Z"},
+		}, 10, 2, "github rate limit low: waiting 47s, rate limit resets at 1970-01-01T00:17:25Z"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -586,5 +587,32 @@ func TestEnvKnobsWarnOnInvalidValue(t *testing.T) {
 			}
 			testutil.WantWarns(t, log, 1, tt.env, "bogus", "keeping default "+strconv.Itoa(tt.def))
 		})
+	}
+}
+
+// TestClientErrorNamesPathAndRedactsToken covers the error a non-2xx response
+// produces: it names the request path, and a body that echoes the request's
+// credential reaches the caller redacted, through ghrest's one redaction
+// contract.
+func TestClientErrorNamesPathAndRedactsToken(t *testing.T) {
+	srv := responseServer([]func(w http.ResponseWriter){func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found","echo":"Bearer tok"}`)
+	}}, nil)
+	defer srv.Close()
+	var slept []time.Duration
+	err := newTestClient(srv, &slept).Get(context.Background(), "repos/o/r", &struct{}{})
+	if err == nil {
+		t.Fatal("want an error for a 404")
+	}
+	if ghrest.Status(err) != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (err %v)", ghrest.Status(err), err)
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "github repos/o/r: ") || !strings.Contains(msg, "Not Found") {
+		t.Fatalf("err = %q, want the path and the body's reason", msg)
+	}
+	if strings.Contains(msg, "tok\"") || strings.Contains(msg, "Bearer tok") {
+		t.Fatalf("err = %q leaks the token", msg)
 	}
 }
