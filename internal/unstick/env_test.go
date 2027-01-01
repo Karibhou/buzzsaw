@@ -1,61 +1,11 @@
 package unstick
 
 import (
-	"bytes"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/hivecommons/buzzsaw/internal/oplog"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
-
-func TestEnvIntFallsBackUnlessPositiveInteger(t *testing.T) {
-	const name = "BUZZSAW_TEST_ENV_INT"
-	cases := []struct {
-		name string
-		val  string
-		want int
-	}{
-		{"unset", "", 7},
-		{"positive", "12", 12},
-		{"zero", "0", 7},
-		{"negative", "-3", 7},
-		{"garbage", "many", 7},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Setenv(name, c.val)
-			if got := EnvInt(name, 7); got != c.want {
-				t.Fatalf("EnvInt(%q) = %d, want %d", c.val, got, c.want)
-			}
-		})
-	}
-}
-
-func TestEnvDurFallsBackUnlessPositiveDuration(t *testing.T) {
-	const name = "BUZZSAW_TEST_ENV_DUR"
-	def := 3 * time.Minute
-	cases := []struct {
-		name string
-		val  string
-		want time.Duration
-	}{
-		{"unset", "", def},
-		{"positive", "45s", 45 * time.Second},
-		{"zero", "0s", def},
-		{"negative", "-1m", def},
-		{"garbage", "soon", def},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Setenv(name, c.val)
-			if got := EnvDur(name, def); got != c.want {
-				t.Fatalf("EnvDur(%q) = %v, want %v", c.val, got, c.want)
-			}
-		})
-	}
-}
 
 func TestResolveIntervalPrefersArgumentThenEnvThenDefault(t *testing.T) {
 	t.Setenv(IntervalEnv, "")
@@ -89,25 +39,31 @@ func TestTTLReadsEnvOrDefault(t *testing.T) {
 	}
 }
 
-func TestEnvRejectedValueWarnsOnce(t *testing.T) {
-	var buf bytes.Buffer
-	defer oplog.Swap(oplog.New(&buf, slog.LevelDebug))()
-	t.Setenv("BUZZSAW_TEST_WARN_INT", "1.0")
-	t.Setenv("BUZZSAW_TEST_WARN_DUR", "2 hr")
-	t.Setenv("BUZZSAW_TEST_WARN_OK", "3")
-	for i := 0; i < 2; i++ {
-		EnvInt("BUZZSAW_TEST_WARN_INT", 6)
-		EnvDur("BUZZSAW_TEST_WARN_DUR", time.Minute)
-		EnvInt("BUZZSAW_TEST_WARN_OK", 6)
-		EnvInt("BUZZSAW_TEST_WARN_UNSET", 6)
-	}
-	out := buf.String()
-	if n := strings.Count(out, "level=WARN"); n != 2 {
-		t.Fatalf("want 2 warnings, got %d:\n%s", n, out)
-	}
-	for _, want := range []string{"BUZZSAW_TEST_WARN_INT", "1.0", "BUZZSAW_TEST_WARN_DUR", "2 hr", "keeping default"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("log missing %q:\n%s", want, out)
+func TestConfigFillReadsEnvKnobsAndWarnsOnce(t *testing.T) {
+	log, restore := testutil.CaptureLog()
+	defer restore()
+
+	t.Setenv(BatchEnv, "1.0")
+	t.Setenv(BudgetEnv, "0")
+	t.Setenv(IntervalEnv, "2 hr")
+	t.Setenv(OwnerAckEnv, "  hive  ")
+
+	for range 2 {
+		var cfg Config
+		cfg.fill()
+		if cfg.MaxPerInterval != defaultBatch {
+			t.Fatalf("MaxPerInterval = %d, want %d", cfg.MaxPerInterval, defaultBatch)
+		}
+		if cfg.Budget != defaultBudget {
+			t.Fatalf("Budget = %d, want %d", cfg.Budget, defaultBudget)
+		}
+		if cfg.Interval != defaultInterval {
+			t.Fatalf("Interval = %v, want %v", cfg.Interval, defaultInterval)
+		}
+		if cfg.OwnerAck != "hive" {
+			t.Fatalf("OwnerAck = %q, want %q", cfg.OwnerAck, "hive")
 		}
 	}
+
+	testutil.WantWarns(t, log, 3, "ignoring invalid", "keeping default")
 }

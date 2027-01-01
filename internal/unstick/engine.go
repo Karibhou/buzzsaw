@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
-	"strconv"
 	"sync"
 	"time"
 
-	"github.com/hivecommons/buzzsaw/internal/oplog"
-
 	"github.com/hivecommons/buzzsaw/internal/diskcache"
+	"github.com/hivecommons/buzzsaw/internal/envknob"
 )
 
 // SchemaVersion is bumped on breaking changes to Report.
@@ -39,47 +36,6 @@ const (
 	confDecimals    = 100.0
 )
 
-func envInt(name string, def int) int {
-	return envPositive(name, def, "a positive integer", strconv.Atoi)
-}
-
-func envDur(name string, def time.Duration) time.Duration {
-	return envPositive(name, def, "a positive Go duration such as 9m", time.ParseDuration)
-}
-
-// envPositive parses name with parse and keeps def when it is unset, empty,
-// unparsable or not positive; a set but rejected value is warned about.
-func envPositive[T int | time.Duration](name string, def T, want string, parse func(string) (T, error)) T {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return def
-	}
-	if v, err := parse(raw); err == nil && v > 0 {
-		return v
-	}
-	warnRejected(name, raw, want, def)
-	return def
-}
-
-// warned remembers the name and value pairs already reported, so a knob read
-// on every round logs its rejected value once per process, not once per read.
-var warned sync.Map
-
-// warnRejected logs one warning naming the variable, the rejected value and
-// the default kept, so an operator is not left believing a typo took effect.
-func warnRejected(name, raw, want string, def any) {
-	if _, dup := warned.LoadOrStore(name+"="+raw, true); dup {
-		return
-	}
-	oplog.Warnf("ignoring %s=%q: want %s; keeping default %v", name, raw, want, def)
-}
-
-// EnvInt reads a positive integer from the environment, or returns def.
-func EnvInt(name string, def int) int { return envInt(name, def) }
-
-// EnvDur reads a positive duration from the environment, or returns def.
-func EnvDur(name string, def time.Duration) time.Duration { return envDur(name, def) }
-
 // ResolveInterval returns the pacing interval after defaults: a positive d
 // stands, else IntervalEnv, else the built-in default. The watch loops size
 // their /healthz probe window from the same resolved value their rounds wait.
@@ -87,11 +43,11 @@ func ResolveInterval(d time.Duration) time.Duration {
 	if d > 0 {
 		return d
 	}
-	return envDur(IntervalEnv, defaultInterval)
+	return envknob.PositiveDuration(IntervalEnv, defaultInterval)
 }
 
 // TTL is the serve-side result cache lifetime.
-func TTL() time.Duration { return envDur(TTLEnv, defaultTTL) }
+func TTL() time.Duration { return envknob.PositiveDuration(TTLEnv, defaultTTL) }
 
 // DefaultInterval is the pacing interval used when neither the interval flag
 // nor IntervalEnv sets one, so callers can derive bounds from the interval a
@@ -124,14 +80,14 @@ func (c *Config) fill() {
 		c.Base = "main"
 	}
 	if c.OwnerAck == "" {
-		c.OwnerAck = os.Getenv(OwnerAckEnv)
+		c.OwnerAck = envknob.String(OwnerAckEnv, "")
 	}
 	if c.MaxPerInterval <= 0 {
-		c.MaxPerInterval = envInt(BatchEnv, defaultBatch)
+		c.MaxPerInterval = envknob.PositiveInt(BatchEnv, defaultBatch)
 	}
 	c.Interval = ResolveInterval(c.Interval)
 	if c.Budget <= 0 {
-		c.Budget = envInt(BudgetEnv, defaultBudget)
+		c.Budget = envknob.PositiveInt(BudgetEnv, defaultBudget)
 	}
 	if c.RateFloor <= 0 {
 		c.RateFloor = defaultFloor

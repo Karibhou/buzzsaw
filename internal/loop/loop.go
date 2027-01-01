@@ -125,10 +125,10 @@ func (c *Config) fill() {
 		c.Base = "main"
 	}
 	if c.MaxReadmits <= 0 {
-		c.MaxReadmits = unstick.EnvInt(MaxReadmitsEnv, defaultMaxReadmits)
+		c.MaxReadmits = envknob.PositiveInt(MaxReadmitsEnv, defaultMaxReadmits)
 	}
 	if c.Cooldown <= 0 {
-		c.Cooldown = unstick.EnvDur(CooldownEnv, defaultCooldown)
+		c.Cooldown = envknob.PositiveDuration(CooldownEnv, defaultCooldown)
 	}
 	if len(c.Allow) == 0 {
 		c.Allow = DefaultAllow
