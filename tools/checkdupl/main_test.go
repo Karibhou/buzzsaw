@@ -47,3 +47,31 @@ func TestFindingKey(t *testing.T) {
 		})
 	}
 }
+
+func TestCompare(t *testing.T) {
+	match := func(key string) finding { return finding{line: "line " + key, key: key} }
+	for _, tc := range []struct {
+		name      string
+		baseline  []string
+		matches   []finding
+		wantNew   []string
+		wantStale []string
+	}{
+		{"all covered", []string{"a", "b"}, []finding{match("a"), match("b")}, nil, nil},
+		{"new match", []string{"a"}, []finding{match("a"), match("b")}, []string{"line b"}, nil},
+		{"stale entry", []string{"a", "c", "b"}, []finding{match("a")}, nil, []string{"b", "c"}},
+		{"stale repeated entry", []string{"a", "a"}, []finding{match("a")}, nil, []string{"a"}},
+		{"new and stale", []string{"c"}, []finding{match("b")}, []string{"line b"}, []string{"c"}},
+		{"blank baseline line", []string{""}, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotNew, gotStale := compare(tc.baseline, tc.matches)
+			if fmt.Sprint(gotNew) != fmt.Sprint(tc.wantNew) {
+				t.Errorf("new = %q, want %q", gotNew, tc.wantNew)
+			}
+			if fmt.Sprint(gotStale) != fmt.Sprint(tc.wantStale) {
+				t.Errorf("stale = %q, want %q", gotStale, tc.wantStale)
+			}
+		})
+	}
+}

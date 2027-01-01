@@ -1,4 +1,5 @@
-// Command checkdupl fails lint when dupl reports a match absent from the baseline.
+// Command checkdupl fails lint when dupl reports a match absent from the
+// baseline, or when a baseline entry matches no current duplicate.
 package main
 
 import (
@@ -38,19 +39,16 @@ func run(printBaseline bool) error {
 		return fmt.Errorf("run dupl: %w", err)
 	}
 
-	baseline := make(map[string]int)
+	var baselineKeys []string
 	if !printBaseline {
 		data, err := os.ReadFile(baselineFile)
 		if err != nil {
 			return err
 		}
-		for _, key := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			baseline[key]++
-		}
+		baselineKeys = strings.Split(strings.TrimSpace(string(data)), "\n")
 	}
 
-	var keys []string
-	var foundNew bool
+	var matches []finding
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		if line == "" {
 			continue
@@ -59,26 +57,69 @@ func run(printBaseline bool) error {
 		if err != nil {
 			return err
 		}
-		switch {
-		case printBaseline:
-			keys = append(keys, key)
-		case baseline[key] > 0:
-			baseline[key]--
-		default:
-			fmt.Fprintln(os.Stderr, line)
-			foundNew = true
-		}
+		matches = append(matches, finding{line: line, key: key})
 	}
 	if printBaseline {
+		keys := make([]string, 0, len(matches))
+		for _, match := range matches {
+			keys = append(keys, match.key)
+		}
 		sort.Strings(keys)
 		for _, key := range keys {
 			fmt.Println(key)
 		}
+		return nil
 	}
-	if foundNew {
+
+	newLines, stale := compare(baselineKeys, matches)
+	for _, line := range newLines {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	for _, key := range stale {
+		fmt.Fprintf(os.Stderr, "stale baseline entry: %s\n", key)
+	}
+	switch {
+	case len(newLines) > 0 && len(stale) > 0:
+		return fmt.Errorf("new Go duplication detected and %d stale %s entries", len(stale), baselineFile)
+	case len(newLines) > 0:
 		return fmt.Errorf("new Go duplication detected")
+	case len(stale) > 0:
+		return fmt.Errorf("%d stale %s entries match no current duplicate; remove them", len(stale), baselineFile)
 	}
 	return nil
+}
+
+// finding is one dupl match: its raw output line and its baseline key.
+type finding struct {
+	line string
+	key  string
+}
+
+// compare matches current dupl findings against the baseline keys. It returns
+// the output lines of findings the baseline does not cover and, sorted, the
+// baseline keys no current finding consumed. A key listed n times in the
+// baseline covers n findings.
+func compare(baselineKeys []string, matches []finding) (newLines, stale []string) {
+	baseline := make(map[string]int)
+	for _, key := range baselineKeys {
+		if key != "" {
+			baseline[key]++
+		}
+	}
+	for _, match := range matches {
+		if baseline[match.key] > 0 {
+			baseline[match.key]--
+			continue
+		}
+		newLines = append(newLines, match.line)
+	}
+	for key, count := range baseline {
+		for range count {
+			stale = append(stale, key)
+		}
+	}
+	sort.Strings(stale)
+	return newLines, stale
 }
 
 func findingKey(line string) (string, error) {

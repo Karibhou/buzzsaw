@@ -79,7 +79,10 @@ edits either source file without regenerating the output. Regenerate it with
 unrelated line shifts do not invalidate them.
 
 When removing an existing duplicate, run `go run ./tools/checkdupl -print-baseline`
-and remove the obsolete entries from `.dupl-baseline`. Fix any newly reported
+and remove the obsolete entries from `.dupl-baseline`. The check fails on a
+baseline entry that no current match uses and prints it as
+`stale baseline entry: <key>`, so a forgotten entry cannot later excuse the
+same duplicate coming back. Fix any newly reported
 matches by sharing the implementation where appropriate. Review baseline changes
 alongside the source to make sure they only remove obsolete entries.
 
